@@ -14,8 +14,8 @@ import { expect, test } from "@playwright/test";
 //
 // Scope: this file keeps what needs the REAL registry and a real browser — root membership,
 // the surface a row opens, the per-group quota against the groups this console actually
-// registers, and the utility-bar entry point. Ranking, dedupe, header contiguity, keyword
-// hits, the uncapped query path, frecency writes (typed and browsed) and the
+// registers, and that the chord (not a utility-bar pill) is the desktop way in. Ranking,
+// dedupe, header contiguity, keyword hits, the uncapped query path, frecency writes (typed and browsed) and the
 // aria-activedescendant contract are pinned against fixture registries in
 // src/app/palette/rootView.test.ts.
 
@@ -145,47 +145,20 @@ test("the empty list keeps every group, even once recents have taken most of it"
   await expect(page.getByRole("option", { name: "Open…" })).toBeVisible();
 });
 
-// ── The visible way in (ADR 0057 findings 03/04) ──────────────────────────────────────
-// Everything above is reachable ONLY by a chord until these exist. The pair of cases is the
-// pair of shells: the desktop utility bar, and the chat-first mobile header (the mobile half
-// lives in mobile.spec.ts — the `mobile` project is the only one that runs a device profile).
+// ── The way in (ADR 0057; utility-bar pill removed 2026-11-28) ─────────────────────────
+// The desktop utility bar no longer carries a palette pill — the palette is being
+// redesigned, so the bar holds only Settings, the Feed and plugin widgets. The chord is the
+// desktop way in and must keep working. The mobile header's Search commands button is out
+// of scope here and stays pinned in mobile.spec.ts.
 
-test("the utility bar offers the palette, after Settings, as a bare icon", async ({ page }) => {
-  await page.goto("/app/", { waitUntil: "load" });
-  const btn = page.getByTestId("palette-widget");
-  await expect(btn).toBeVisible();
-
-  // NO visible text. The bar is a row of glyphs and this is a peer of them, not the one
-  // control that carries a label — a chord rendered on the face made it read as a different
-  // class of thing. Asserted rather than left to styling, because "add the combo back, it's
-  // more discoverable" is a reasonable-sounding change that would quietly undo the decision.
-  await expect(btn).toHaveText("");
-
-  // The chord still travels for assistive tech, in the WAI-ARIA token grammar rather than the
-  // display glyphs — and read from the BINDING, so it follows a rebind. Matched on shape, not
-  // a literal: the serializer emits Meta on macOS and Control elsewhere, so a fixed string
-  // would be green on one CI runner and red on another.
-  await expect(btn).toHaveAttribute("aria-keyshortcuts", /\+K$/);
-
-  // Settings keeps the far-left slot; the palette follows it.
-  const order = await page
-    .locator('[data-testid="settings-widget"], [data-testid="palette-widget"]')
-    .evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-  expect(order).toEqual(["settings-widget", "palette-widget"]);
+test("the utility bar has no palette pill, and the chord still opens the palette", async ({ page }) => {
+  await expect(page.locator(".app-shell-main")).toBeVisible();
+  // Settings is still there, so an absent pill is a real absence, not an unmounted bar.
+  await expect(page.getByTestId("settings-widget")).toBeVisible();
+  await expect(page.getByTestId("palette-widget")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Search commands" })).toHaveCount(0);
 
   await expect(page.locator(PANEL)).toHaveCount(0);
-  await btn.click();
+  await openPalette(page);
   await expect(page.locator(PANEL)).toBeVisible();
-});
-
-test("the button's label never collides with the Settings ▸ Keyboard row", async ({ page }) => {
-  // A REGRESSION PIN, not a style check. "Command palette" is the `palette.toggle` binding's
-  // label, which Settings ▸ Keyboard renders; the dialog PORTALS over the shell rather than
-  // unmounting it, and Playwright visibility ignores occlusion. So a button that put those
-  // words on screen would make `getByText("Command palette", { exact: true })` resolve to two
-  // nodes and break `keybindings.spec.ts` — a spec with nothing to do with this button. The
-  // words live in `aria-label`, which getByText does not match.
-  await page.goto("/app/", { waitUntil: "load" });
-  await expect(page.getByText("Command palette", { exact: true })).toHaveCount(0);
-  await expect(page.getByTestId("palette-widget")).toHaveAttribute("aria-label", "Search commands");
 });

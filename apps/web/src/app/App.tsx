@@ -131,7 +131,6 @@ import { applyNavIntent, openView, useForwardedPaletteNotices, usePaletteRegistr
 import type { NavIntent } from "./usePaletteRegistry";
 import { pluginCommandSources } from "./pluginPaletteCommands";
 import "./chatTabPalette"; // core's live ⌘K rows: one per open chat tab (side effect)
-import { PaletteButton } from "./PaletteButton";
 import { PaletteChat } from "./PaletteChat";
 import { CORE_SURFACES } from "./coreSurfaces";
 import { SurfaceHost, type SurfaceMeta } from "../shell/SurfaceHost";
@@ -1527,9 +1526,9 @@ function WorkspaceApp({ runtime }: { runtime: RuntimeStatus | null }) {
                     <Settings2 size={14} />
                   </Button>
                 </Tooltip>
-                {/* The palette's only visible way in (ADR 0057) — an icon pill, AFTER Settings:
-                    that one keeps the far-left slot operators already reach for by position. */}
-                <PaletteButton />
+                {/* No palette pill here (2026-11-28): the command palette is being redesigned,
+                    so the desktop bar stops offering it and ⌘⇧K (palette.toggle) is the way in.
+                    PaletteButton.tsx stays on disk, unmounted, for the redesign to reuse. */}
                 <DecisionsWidget onOpen={() => useUI.getState().openSurfaceModal("work", { section: "decisions" })} />
                 {/* Widgets (bottom-left): background subagents (ADR 0050 Phase 3) and the
                     unified feed (#3029) — one pill merging the former inbox + read-only
