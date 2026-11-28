@@ -446,8 +446,13 @@ export function ChatMessageView({
               <span>Stopped</span>
             </span>
           ) : null}
-          {showUsage ? <UsageFooter usage={message.usage} context={message.contextWindow} /> : null}
-          {sentStamp ? <SentTimestamp stamp={sentStamp} /> : null}
+          {/* With the usage stats on, the sent time folds INTO the usage hover card (one popover
+              for the whole footer); with them off it stands alone with its own tooltip. */}
+          {showUsage ? (
+            <UsageFooter usage={message.usage} context={message.contextWindow} sent={sentStamp ?? undefined} />
+          ) : sentStamp ? (
+            <SentTimestamp stamp={sentStamp} />
+          ) : null}
         </div>
       ) : null}
       {actions && message.role === "assistant" && !revealStreaming && message.content ? (
@@ -1060,12 +1065,15 @@ function UsageTip({
   context,
   usage,
   subscription,
+  sent,
 }: {
   ctxTokens?: number;
   threshold?: number;
   context?: ContextWindow;
   usage?: TurnUsage;
   subscription: boolean;
+  /** The turn's sent time, when the footer folds it into this card (see UsageFooter). */
+  sent?: SentStamp;
 }) {
   const compaction =
     context == null
@@ -1102,27 +1110,43 @@ function UsageTip({
           sub={costTipSub(subscription)}
         />
       ) : null}
+      {sent ? <TipRow label="Sent" value={sent.full} /> : null}
       <p className="chat-usage-tip-note">{usageTipNote(subscription)}</p>
     </div>
   );
 }
 
+type SentStamp = { label: string; full: string };
+
+/** The sent-time clock chip itself: `Clock` icon + concise local time, with the full local
+ *  sent date-and-time as its accessible name. Focusable (`tabIndex=0`) in both modes — it is the
+ *  keyboard way into whichever tooltip wraps it (its own, or the usage card's, whose
+ *  `.chat-usage` trigger is not itself focusable, so the popover still has ONE tab stop). */
+function SentChip({ stamp }: { stamp: SentStamp }) {
+  return (
+    <span className="chat-sent-time" tabIndex={0} aria-label={`Sent ${stamp.full}`}>
+      <Clock size={13} aria-hidden />
+      <span className="chat-sent-time-label">{stamp.label}</span>
+    </span>
+  );
+}
+
 /** The sent-time footer widget (#3458) — a quiet clock chip on a SETTLED assistant message
  *  (never a user bubble: the time lives only in the answer's footer), showing a concise local time with the full local sent date-and-time behind the DS
- *  `Tooltip` on pointer hover or keyboard focus. The caller passes a valid `sentTimestamp` result
+ *  `Tooltip` on pointer hover or keyboard focus. Two modes: with the usage stats OFF this
+ *  standalone widget renders, with its own tooltip; with them ON the caller renders no
+ *  `SentTimestamp` and instead hands the stamp to `UsageFooter`, which puts the same chip
+ *  inside its trigger and a "Sent" row in its hover card — one popover, not two. The caller passes a valid `sentTimestamp` result
  *  and renders nothing when there isn't one, so a turn saved before timestamps existed (or with a
  *  zero/invalid `createdAt`) shows no widget rather than a wrong or `Invalid Date` value. The chip
  *  sits in the message's footer meta row beside the usage stats (`.chat-msg-meta`); it keeps the
  *  `Clock` icon, and the duration stat uses `Timer`, so the two never read as the same thing.
  *  Rendered only after the specialized-card early returns, so report/schedule/server-result cards
  *  keep their own timestamp treatment. */
-function SentTimestamp({ stamp }: { stamp: { label: string; full: string } }) {
+function SentTimestamp({ stamp }: { stamp: SentStamp }) {
   return (
     <Tooltip label={stamp.full} side="top" align="start">
-      <span className="chat-sent-time" tabIndex={0} aria-label={`Sent ${stamp.full}`}>
-        <Clock size={13} aria-hidden />
-        <span className="chat-sent-time-label">{stamp.label}</span>
-      </span>
+      <SentChip stamp={stamp} />
     </Tooltip>
   );
 }
@@ -1130,8 +1154,11 @@ function SentTimestamp({ stamp }: { stamp: { label: string; full: string } }) {
 /** The per-turn footer under an assistant answer: a context-window meter (fill ⊙, with a
  *  "/ threshold" bar when compaction is token-based) · output ↓ · cost. The full breakdown is
  *  a rich hover card. Honest about scope: `contextTokens` is the live prompt size; the cost is
- *  summed across the turn's calls (see ContextWindow / TurnUsage). */
-function UsageFooter({ usage, context }: { usage?: TurnUsage; context?: ContextWindow }) {
+ *  summed across the turn's calls (see ContextWindow / TurnUsage). Given `sent` (the usage stats
+ *  are on and the turn has a valid sent time), the sent-time chip rides as the LAST item in the
+ *  row with no tooltip of its own, and the hover card gains a final "Sent" row — so the whole
+ *  footer opens one popover. Without `sent`, the caller shows the standalone `SentTimestamp`. */
+function UsageFooter({ usage, context, sent }: { usage?: TurnUsage; context?: ContextWindow; sent?: SentStamp }) {
   // Only the TRUE context-window fill (peak prompt). The old fallback to the turn's
   // summed input was the wrong axis entirely — a 38-call turn "sums" to millions while
   // the window sits at a fraction of that — so pre-context-v1 history now shows no
@@ -1146,7 +1173,7 @@ function UsageFooter({ usage, context }: { usage?: TurnUsage; context?: ContextW
   const subscription = isSubscriptionProvider(rt?.model?.provider);
 
   return (
-    <Tooltip label={<UsageTip ctxTokens={ctxTokens} threshold={threshold} context={context} usage={usage} subscription={subscription} />} side="top" align="start">
+    <Tooltip label={<UsageTip ctxTokens={ctxTokens} threshold={threshold} context={context} usage={usage} subscription={subscription} sent={sent} />} side="top" align="start">
       <div className="chat-usage">
         {ctxTokens != null ? (
           <span className="chat-usage-item" aria-label="context window">
@@ -1179,6 +1206,7 @@ function UsageFooter({ usage, context }: { usage?: TurnUsage; context?: ContextW
             {fmtCost(usage.costUsd)}
           </span>
         ) : null}
+        {sent ? <SentChip stamp={sent} /> : null}
       </div>
     </Tooltip>
   );
