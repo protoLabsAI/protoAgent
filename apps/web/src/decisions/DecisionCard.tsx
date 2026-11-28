@@ -134,6 +134,26 @@ const CHECK_DELAYS_MS = [1000, 2000, 3000, 5000];
 
 const TERMINAL: ReadonlySet<DecisionRow["state"]> = new Set(["answered", "expired", "cancelled", "withdrawn"]);
 
+/** The frozen sentence for a settled record (§5.5–5.6): the transcript card's one muted line,
+ *  and the Home decision pointer's outcome once the decision is settled. Answered reads
+ *  "You chose …" (or "You replied in chat" for a typed answer: the reply is the user bubble
+ *  right below, so the line does not repeat it); expired and withdrawn keep the panel's closed
+ *  text. `agent` defaults to the record's own agent name. */
+export function decisionOutcomeLine(record: DecisionRow, agent: string = record.agent || "An agent"): string {
+  if (record.state === "answered") {
+    if (record.answer_kind === "text") return `You replied in chat · ${formatGivenAt(record.answered_at)}`;
+    const chosen = record.answer_label ?? record.answer ?? "an option";
+    return `You chose "${chosen}" · ${formatGivenAt(record.answered_at)}`;
+  }
+  if (record.state === "expired") {
+    const when = record.expires_at ? formatGivenAt(record.expires_at) : "the deadline";
+    return `No answer by ${when}, so ${agent} went ahead and ${record.default_action_text}.`;
+  }
+  // withdrawn / cancelled — "no longer needed"
+  const reason = record.withdraw_reason?.trim();
+  return `${agent} doesn't need this any more.${reason ? ` ${reason}` : ""}`;
+}
+
 /** Longest typed answer quoted in the "Already answered in chat" callout (#5668 spec v5 §4). */
 const TYPED_ANSWER_MAX = 80;
 // Counted and cut by code point, so an emoji at the cut is never split into a lone surrogate.
@@ -349,25 +369,6 @@ export function DecisionCard({
     );
   }
 
-  // The frozen transcript sentence for a settled record (§5.5–5.6): one plain muted line, never
-  // a callout. Answered reads "You chose …" (or "You replied in chat" for a typed answer: the
-  // reply is the user bubble right below, so the line does not repeat it); expired and withdrawn
-  // keep the panel's closed text.
-  function transcriptLine(record: DecisionRow) {
-    if (record.state === "answered") {
-      if (record.answer_kind === "text") return `You replied in chat · ${formatGivenAt(record.answered_at)}`;
-      const chosen = record.answer_label ?? record.answer ?? "an option";
-      return `You chose "${chosen}" · ${formatGivenAt(record.answered_at)}`;
-    }
-    if (record.state === "expired") {
-      const when = record.expires_at ? formatGivenAt(record.expires_at) : "the deadline";
-      return `No answer by ${when}, so ${agent} went ahead and ${record.default_action_text}.`;
-    }
-    // withdrawn / cancelled — "no longer needed"
-    const reason = record.withdraw_reason?.trim();
-    return `${agent} doesn't need this any more.${reason ? ` ${reason}` : ""}`;
-  }
-
   // The options are showing, so the footer carries their secondary actions.
   let answerable = false;
   let body: ReactNode;
@@ -382,7 +383,7 @@ export function DecisionCard({
     // Keep the local successful send visible; historical and externally closed cards use the record.
     body = (
       <p style={muted} aria-live="polite">
-        {transcriptLine(decision)}
+        {decisionOutcomeLine(decision, agent)}
       </p>
     );
   } else if (phase.kind === "answeredElsewhere") {
@@ -392,7 +393,7 @@ export function DecisionCard({
     body = isTranscript ? (
       // A 409 under us in a transcript freezes on the returned record's frozen line, not the callout.
       <p ref={result} tabIndex={-1} style={muted} aria-live="polite">
-        {transcriptLine(record)}
+        {decisionOutcomeLine(record, agent)}
       </p>
     ) : (
       <div ref={result} tabIndex={-1} aria-live="polite">

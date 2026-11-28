@@ -8,6 +8,8 @@ import { openView } from "../app/palette/nav";
 import { openDocument } from "../docviewer";
 import type { ChatMessage, HomeEntry } from "../lib/types";
 import { useUI } from "../state/uiStore";
+import { decisionOutcomeLine } from "../decisions/DecisionCard";
+import { useDecision } from "../decisions/useDecisions";
 import { openWorkGroup } from "./ChatStatusRail";
 import { loadFullScheduledResult } from "./fullScheduledResult";
 import { quoteEntry, replyContext, replyToHomeEntry, type HomeReply } from "./homeReply";
@@ -50,6 +52,12 @@ function safeHref(link: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/** The decision id a pointer names (`decision-<id>`), or null when it names none. */
+function pointedDecisionId(home: HomeEntry): string | null {
+  const id = home.notice_id ?? "";
+  return id.startsWith(DECISION_PREFIX) && id.length > DECISION_PREFIX.length ? id.slice(DECISION_PREFIX.length) : null;
 }
 
 /** Whether the entry points at a decision waiting for the operator. */
@@ -113,20 +121,44 @@ export function homeEntryReply(message: ChatMessage, home: HomeEntry): HomeReply
   };
 }
 
-export function HomeAlertCard({
-  message,
-  home,
-  sessionId,
-}: {
+type HomeAlertCardProps = {
   message: ChatMessage;
   home: HomeEntry;
   /** Home's session — the chat this card sits in. Reply writes into its composer; without it
    *  (a render outside a chat) the card offers no Reply. */
   sessionId?: string;
+};
+
+export function HomeAlertCard(props: HomeAlertCardProps) {
+  const decisionId = isDecisionPointer(props.home) ? pointedDecisionId(props.home) : null;
+  // Only a pointer naming a decision reads the decisions store; every other entry never
+  // subscribes to it (so it makes no decisions request).
+  return decisionId ? <DecisionPointerCard {...props} decisionId={decisionId} /> : <HomeAlertCardView {...props} outcome={null} />;
+}
+
+/** A decision pointer follows its live record (loaded once, then `decision.changed` through the
+ *  shared store): once settled it shows the outcome instead of asking for an answer. Loading,
+ *  missing (404) and pending records render the waiting card. */
+function DecisionPointerCard({ decisionId, ...props }: HomeAlertCardProps & { decisionId: string }) {
+  const { record } = useDecision(decisionId);
+  const outcome = record && record.state !== "pending" ? decisionOutcomeLine(record) : null;
+  return <HomeAlertCardView {...props} outcome={outcome} />;
+}
+
+function HomeAlertCardView({
+  message,
+  home,
+  sessionId,
+  outcome,
+}: HomeAlertCardProps & {
+  /** A settled decision's outcome line; null while the decision waits (or for any other entry). */
+  outcome: string | null;
 }) {
   const { title, body, link } = homeEntryText(message.content);
-  const urgent = home.importance === "high";
   const decision = isDecisionPointer(home);
+  const settled = decision && outcome != null;
+  // A settled decision no longer needs the operator, so it drops the "Urgent" ask.
+  const urgent = home.importance === "high" && !settled;
   // A decision is answered on its own card ("Answer"), never by a free-text reply here.
   const canReply = !decision && Boolean(sessionId);
   const source = sourceTarget(home, link);
@@ -172,6 +204,11 @@ export function HomeAlertCard({
           ) : null}
         </div>
         {body ? <p className="pl-home-alert-body">{body}</p> : null}
+        {settled ? (
+          <p className="pl-home-alert-body pl-home-alert-outcome" aria-live="polite">
+            {outcome}
+          </p>
+        ) : null}
         {source || decision || canReply ? (
           <div className="pl-home-alert-actions">
             {source ? (
@@ -179,7 +216,7 @@ export function HomeAlertCard({
                 {source.label}
               </a>
             ) : null}
-            {decision ? (
+            {decision && !settled ? (
               <Button variant="primary" size="sm" onClick={() => source?.open?.()}>
                 Answer
               </Button>
