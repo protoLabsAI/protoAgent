@@ -15,6 +15,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.263.0] - 2026-11-28
+
+### Added
+- **A scaffolded standalone plugin repo can cut a release from birth (#5823).** `scaffold_plugin(..., with_tests=True)` now also writes `.github/workflows/release.yml` (the thin caller of release-tools' `plugin-release.yml@v2`, fork-guarded to `protoLabsAI/<id>` and triggered by a `chore: release vX.Y.Z` merge or workflow_dispatch), a `README.md` covering install, tests and the release ritual, and a `.gitignore`; the manifest gains `repository` and a `min_protoagent_version` set to the running core's version, and the CI `test` job gets a `timeout-minutes` bound. Plugins scaffolded without tests (bundled inside protoAgent) and comms plugins are unchanged. Refs #5816.
+
+### Changed
+- **Technical details is a compact text toggle instead of a full-width card (#5815).** In a Work item's detail, each run under Recent runs, an instance-wide instruction's detail and Settings ▸ Storage, the collapsed "Technical details" is now one small muted line with a chevron — no border, background or card padding — so run history and item details show the useful information first. It is still closed by default, opens per run (never shared between runs), works by pointer and keyboard with a visible focus ring and `aria-expanded`, grows to a 44 px touch target on touch screens, and reveals exactly the same fields and Copy buttons as before. Other accordions keep their current look.
+
+- **Your name and organization are set once for the whole machine, and every agent is told who it works for (#5813).**
+  Settings → Operator & access → Operator and Organization are now box-wide: set them on the
+  main instance and every agent on this machine inherits them, and each agent's prompt gets one
+  line ("You work for Josh at protoLabs."). Before, Operator was saved for one agent only and no
+  prompt ever used it. On upgrade, a name already saved on the main instance moves up to the
+  machine by itself. An agent can still set its own, or blank Operator to get no line.
+  Settings also says where each value comes from only when that tells you something: "From this
+  machine", "Set for this agent" (with what the machine uses and a "Use machine value" button),
+  "Every agent on this machine" (with which agents set their own), or "Built-in". An empty
+  setting nobody set no longer reads "inherited from default". Fixes #5812.
+
+### Fixed
+- **Fleet diagnostics preserves crash evidence after restarts (#5824).** Read the saved exit with `read="last_exit"` or `read="exit"`, including up to 200 redacted log lines, and follow the previous-exit hint from current logs. Fixes #5798.
+
+- **Delegation accepts tool names quoted as content (#5819).** Ignore markdown blockquotes and closed double-quoted spans in the missing-tools guard; task and individual task_batch items can use allow_missing_tools=true to dispatch with a warning without changing the subagent’s tools. Fixes #5799.
+
+- **Keep workflow uv pins aligned to prevent lockfile format churn (#5821).** Dependabot attribution and desktop builds now use the same uv version as release preparation and CI. A regression test names mismatched or missing workflow pins so partial bumps fail before merging. Fixes #5814.
+
+- **A scaffolded standalone plugin stays green on its first CI run (#5817).** `scaffold_plugin(..., with_tests=True)` now pins `ruff==0.15.10` in `requirements-dev.txt` and CI installs only from that file, so a newer ruff's extra rules can't turn a fresh repo red; the scaffolded `pyproject.toml` excludes the vendored `tests/_plugin_testkit.py` from ruff so `ruff format .` never reflows it. The generated `__init__.py`, the test conftest, the building-plugins skill and the testkit header now state the rule that a module-level relative import in the root `__init__.py` breaks every test: keep `__init__.py` importable standalone and do relative imports inside `register()`. Refs #5816.
+
+- **A crashed fleet member's exit record keeps the last 200 lines of its final run (#5820).** The supervisor used to keep only the last 2000 characters of the dead process's log, often less than one Python traceback, so the crash cause was lost. The tail is now line-based (200 lines, bounded at 32000 characters, still only this run's output and still redacted). Refs #5798.
+
+- **Release PRs preserve the lockfile format (#5818).** Pin uv to 0.12.22 in checks, release preparation, and Windows duration collection so re-locking retains main's lock revision 5 instead of downgrading it to revision 3. Refs #5814.
+
 ## [0.262.0] - 2026-11-27
 
 ### Added
