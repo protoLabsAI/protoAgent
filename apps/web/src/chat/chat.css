@@ -284,6 +284,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A settled decision pointer's outcome line: muted, like the transcript card's frozen line. */
+.pl-home-alert-outcome {
+  color: var(--pl-color-fg-muted);
+}
 /* Home dividers (#5545) — "Today" / "Yesterday" / the date, and "N new" above the first unread
    entry. Plain muted text a reader skims past: not a system row, not a rule. */
 .pl-home-divider {

@@ -8,6 +8,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, HomeEntry } from "../lib/types";
 import { api } from "../lib/api";
 import { useUI } from "../state/uiStore";
+import { decisionsApi, type DecisionRow } from "../lib/api/decisions";
+import { ApiError } from "../lib/api/http";
+import { decisionOutcomeLine } from "../decisions/DecisionCard";
+
+// The decision bus, driven by hand so a test can deliver `decision.changed` to the shared store.
+const bus = vi.hoisted(() => ({ listeners: new Map<string, Set<(d: Record<string, unknown>) => void>>() }));
+vi.mock("../lib/events", async (original) => ({
+  ...(await original<typeof import("../lib/events")>()),
+  onTopic: (topic: string, fn: (d: Record<string, unknown>) => void) => {
+    const set = bus.listeners.get(topic) ?? new Set();
+    set.add(fn);
+    bus.listeners.set(topic, set);
+    return () => set.delete(fn);
+  },
+  onConnectionChange: () => () => {},
+}));
+vi.mock("../lib/notify", () => ({ notifyIfHidden: vi.fn() }));
 
 const openNotice = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../app/NoticeClickWatch", () => ({ openNotice }));
@@ -79,11 +96,16 @@ beforeEach(() => {
   vi.mocked(saveDraft).mockClear();
   vi.mocked(saveDraftContext).mockClear();
   sessionStorage.clear();
+  // No decisions server here: the pending list is empty and a single read never settles, so a
+  // decision pointer stays "loading" unless a test serves its record.
+  vi.spyOn(decisionsApi, "listDecisions").mockResolvedValue({ decisions: [], pending: 0 });
+  vi.spyOn(decisionsApi, "getDecision").mockRejectedValue(new Error("offline"));
 });
 
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
 });
 
 describe("HomeAlertCard", () => {
@@ -342,6 +364,126 @@ describe("HomeAlertCard — Reply", () => {
   it("shows no Reply outside a chat (no session to write the draft into)", () => {
     render(fleetDown, FLEET_TEXT);
     expect(button("Reply")).toBeUndefined();
+  });
+});
+
+describe("HomeAlertCard — decision outcome", () => {
+  // The shared decisions store is a module singleton, so each case uses its own decision id.
+  const ANSWERED_AT = "2026-11-19T14:30:00Z";
+  const row = (id: string, patch: Partial<DecisionRow> = {}): DecisionRow => ({
+    id,
+    session_id: "s1",
+    agent: "sol",
+    question: "Ship the release tonight?",
+    options: [{ id: "yes", label: "Ship it" }, { id: "no", label: "Wait" }],
+    created_at: "2026-11-19T14:00:00Z",
+    state: "pending",
+    answer: null,
+    answered_at: null,
+    expires_at: null,
+    default_option: null,
+    thread_id: "t1",
+    interrupt_id: "",
+    context: "",
+    default_action: null,
+    withdraw_reason: null,
+    answered_by: null,
+    answered_surface: null,
+    default_action_text: "carry on without this step",
+    answer_label: null,
+    ...patch,
+  });
+  const pointer = (id: string): HomeEntry => ({ ...decision, notice_id: `decision-${id}` });
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const outcomeLine = () => container.querySelector(".pl-home-alert-outcome");
+  const urgentBadge = () => [...container.querySelectorAll(".pl-badge")].find((b) => b.textContent === "Urgent");
+
+  async function renderPointer(id: string, record: DecisionRow | Error) {
+    const get = vi.mocked(decisionsApi.getDecision);
+    if (record instanceof Error) get.mockRejectedValue(record);
+    else get.mockResolvedValue(record);
+    render(pointer(id), DECISION_TEXT);
+    await settle();
+    return get;
+  }
+
+  function expectWaiting() {
+    expect(urgentBadge()).not.toBeUndefined();
+    expect(button("Answer")).not.toBeUndefined();
+    expect(sourceLink()!.textContent).toBe("Decision");
+    expect(outcomeLine()).toBeNull();
+  }
+
+  it("renders a pending record exactly as the waiting card, read by the pointer's id", async () => {
+    const get = await renderPointer("p1", row("p1"));
+    expect(get).toHaveBeenCalledWith("p1");
+    expectWaiting();
+    expect(container.querySelector("h3")!.textContent).toBe("Ship the release tonight?");
+  });
+
+  it('shows "You chose" for an option answer, with no Answer or Urgent, and keeps the Decision link', async () => {
+    const record = row("a1", { state: "answered", answer: "yes", answer_label: "Ship it", answer_kind: "option", answered_at: ANSWERED_AT });
+    await renderPointer("a1", record);
+    const line = outcomeLine()!;
+    expect(line.textContent).toBe(decisionOutcomeLine(record));
+    expect(line.textContent).toMatch(/^You chose "Ship it" · \S/);
+    expect(button("Answer")).toBeUndefined();
+    expect(urgentBadge()).toBeUndefined();
+    expect(sourceLink()!.textContent).toBe("Decision");
+    expect(sourceLink()!.getAttribute("href")).toBe("?notice=decision-a1");
+    click(sourceLink()!);
+    expect(openNotice).toHaveBeenCalledWith("decision-a1");
+  });
+
+  it("shows the shared outcome line for a text answer, an expiry and a withdrawal", async () => {
+    const cases: [string, Partial<DecisionRow>, RegExp][] = [
+      ["t1", { state: "answered", answer: "hold off", answer_kind: "text", answered_at: ANSWERED_AT }, /^You replied in chat · \S/],
+      ["e1", { state: "expired", expires_at: ANSWERED_AT }, /^No answer by .+, so sol went ahead and carry on without this step\.$/],
+      ["w1", { state: "withdrawn", withdraw_reason: "Already shipped." }, /^sol doesn't need this any more\. Already shipped\.$/],
+      ["c1", { state: "cancelled" }, /^sol doesn't need this any more\.$/],
+    ];
+    for (const [id, patch, expected] of cases) {
+      const record = row(id, patch);
+      await renderPointer(id, record);
+      expect(outcomeLine()!.textContent).toBe(decisionOutcomeLine(record));
+      expect(outcomeLine()!.textContent).toMatch(expected);
+      expect(button("Answer")).toBeUndefined();
+      expect(urgentBadge()).toBeUndefined();
+    }
+  });
+
+  it("switches a card on screen from waiting to answered on decision.changed, without a remount", async () => {
+    const get = await renderPointer("live1", row("live1"));
+    expectWaiting();
+    const card = article();
+    get.mockResolvedValue(row("live1", { state: "answered", answer: "no", answer_label: "Wait", answered_at: ANSWERED_AT }));
+    await act(async () => {
+      for (const fn of bus.listeners.get("decision.changed") ?? []) fn({ id: "live1", state: "answered" });
+    });
+    await settle();
+    expect(article()).toBe(card);
+    expect(outcomeLine()!.textContent).toMatch(/^You chose "Wait" · /);
+    expect(button("Answer")).toBeUndefined();
+    expect(urgentBadge()).toBeUndefined();
+  });
+
+  it("keeps the waiting card for a 404 record and one not loaded yet", async () => {
+    await renderPointer("gone1", new ApiError(404, "not found"));
+    expectWaiting();
+    vi.mocked(decisionsApi.getDecision).mockReturnValue(new Promise(() => {}));
+    render(pointer("slow1"), DECISION_TEXT);
+    await settle();
+    expectWaiting();
+  });
+
+  it("never reads the decisions API for a scheduler, fleet-health or watch entry", async () => {
+    render(fleetDown, FLEET_TEXT);
+    render({ kind: "review", importance: "normal", source: "scheduler", notice_id: "n-2" }, `${HEAD("review", "scheduler", "normal")}\nScheduled run digest completed.`);
+    render({ kind: "notify", importance: "normal", source: "watch", notice_id: "w-1" }, "Watch fired");
+    await settle();
+    expect(decisionsApi.getDecision).not.toHaveBeenCalled();
+    expect(decisionsApi.listDecisions).not.toHaveBeenCalled();
+    expect(button("Answer")).toBeUndefined();
   });
 });
 
