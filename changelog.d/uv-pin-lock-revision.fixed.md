@@ -1,0 +1,1 @@
+- **Release PRs preserve the lockfile format.** Pin uv to 0.12.22 in checks, release preparation, and Windows duration collection so re-locking retains main's lock revision 5 instead of downgrading it to revision 3. Refs #5814.

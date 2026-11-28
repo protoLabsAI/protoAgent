@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           # Must match checks.yml (lint/tests/windows-python-tests) and prepare-release.yml.
-          version: "0.11.29"
+          version: "0.12.22"
       - name: Install dependencies (from uv.lock)
         # Identical to checks.yml windows-python-tests, so the measured environment is
         # the one the shards run in.
