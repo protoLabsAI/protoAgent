@@ -142,7 +142,7 @@ async def test_fleet_diagnostics_bound_tool_refuses_non_read_actions_without_htt
 
     assert out["ok"] is False
     assert out["error"] == "unsupported_read"
-    assert "only supports read='logs', read='task', or read='exit'" in out["detail"]
+    assert "only supports read='logs', read='task', read='exit', or read='last_exit'" in out["detail"]
     assert "runtime control" in out["detail"]
     assert out["member"] == "Alpha"
 
@@ -709,9 +709,10 @@ async def test_exit_missing_and_refused_members(exit_store, member, error):
 
 async def test_exit_read_is_latest_redacted_bounded_and_does_not_collect(exit_store, monkeypatch):
     secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    tail = "\n".join(f"line {i}: tok {secret} " + "Z" * 60 for i in range(200))
     exit_store._save_exits([
         {"id": "alpha", "pid": 1, "collected": True},
-        {"id": "alpha", "pid": 2, "log_tail": f"tok {secret} " + "Z" * 100},
+        {"id": "alpha", "pid": 2, "log_tail": tail},
         {"id": "other", "pid": 3, "collected": True},
     ])
     history = {"attempts": [123.0, 456.0], "gave_up": True}
@@ -722,8 +723,17 @@ async def test_exit_read_is_latest_redacted_bounded_and_does_not_collect(exit_st
     out = await tool.ainvoke({"member": "Alpha", "read": "exit"})
     record = out["exit"]
     assert out["ok"] and record["pid"] == 2
-    assert record["log_tail"] == "tok [REDACTED] ZZZ"
-    assert record["tool_truncated"] is True and secret not in json.dumps(out)
+    expected = tail.replace(secret, "[REDACTED]")
+    assert record["log_tail"] == expected and len(expected) > 4000
+    assert "tool_truncated" not in record and secret not in json.dumps(out)
+    assert await tool.ainvoke({"member": "Alpha", "read": "last_exit"}) == out
+    for lines, count in [(20, 20), (0, 1), (999, 200)]:
+        limited = (await tool.ainvoke({"member": "Alpha", "read": "exit", "lines": lines}))["exit"]
+        assert limited["log_tail"] == "\n".join(expected.splitlines()[-count:])
+        assert limited.get("tool_truncated", False) == (count < 200)
+    monkeypatch.setattr(fd, "_EXIT_TAIL_CAP", 50)
+    limited = (await tool.ainvoke({"member": "Alpha", "read": "last_exit"}))["exit"]
+    assert limited["tool_truncated"] and limited["log_tail"] == expected[-50:]
     assert record["restarts"] == history
     assert record["exit_code"] is None and record["signal"] is None
     assert before == [p.read_bytes() for p in (exit_store._exits_path(), exit_store._restart_path())]
@@ -734,6 +744,32 @@ async def test_exit_read_is_latest_redacted_bounded_and_does_not_collect(exit_st
     assert (await fd.read_member_exit("Alpha"))["exit"]["restart_history_unreadable"] is True
     exit_store._exits_path().write_text("broken")
     assert (await fd.read_member_exit("Alpha"))["exit"] is None
+
+
+@pytest.mark.parametrize("case", ["missing", "broken", "failure", "remote", "host", "same_pid", "future", "no_process"])
+async def test_logs_without_previous_exit_preserve_response(exit_store, monkeypatch, case):
+    exit_store._save_state({"alpha": {"pid": 20, "started_at": "2026-11-28T12:00:00+00:00"}})
+    record = {"id": "alpha", "pid": 10, "at": "2026-11-28T11:59:00+00:00"}
+    if case == "same_pid":
+        record["pid"] = 20
+    if case == "future":
+        record["at"] = "2026-11-28T13:00:00+00:00"
+    if case == "no_process":
+        exit_store._save_state({})
+    if case != "missing":
+        exit_store._save_exits([record])
+    if case == "broken":
+        exit_store._exits_path().write_text("broken")
+    if case in {"failure", "remote", "host"}:
+        def fail(_slug):
+            raise OSError("unreadable")
+        monkeypatch.setattr(exit_store, "last_exit", fail)
+    body = {"lines": [], "note": "destination note"}
+    _install_http(monkeypatch, body=body)
+    member = {"remote": "Remote", "host": "main"}.get(case, "Alpha")
+    out = await fd.read_member_logs(member)
+    assert out["ok"] and out["logs"] == body
+    assert "previous_exit" not in out and "note" not in out
 
 
 # Share the existing real member fixture: a tiny HTTP child started by the supervisor.
@@ -773,8 +809,18 @@ async def test_exit_tool_reports_sigkill_after_watchdog_restart(exit_member, mon
     assert record["signal"] == 9 and record["exit_code"] is None
     assert record["at"] and record["detected_by"] == "status"
     assert "member booted" in record["log_tail"] and "sk-ant-api03" not in record["log_tail"]
-    assert len(record["log_tail"]) <= fd._TOOL_TEXT_CAP
+    assert len(record["log_tail"]) <= fd._EXIT_TAIL_CAP
     assert len(record["restarts"]["attempts"]) == 1
+    _install_http(monkeypatch, body={"lines": [], "note": "member note"})
+    from runtime.state import STATE
+
+    monkeypatch.setattr(STATE, "active_port", 7870)
+    logs = await tool.ainvoke({"member": "m", "read": "logs"})
+    assert logs["ok"] and logs["previous_exit"] == {
+        key: record[key] for key in ("at", "exit_code", "signal", "pid")
+    }
+    assert 'read="last_exit"' in logs["note"]
+    assert logs["logs"]["note"] == "member note"
     assert [x["pid"] for x in supervisor.collect_exits()] == [pids[0]]
     assert supervisor.collect_exits() == []
 
