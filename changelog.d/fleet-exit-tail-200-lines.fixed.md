@@ -1,0 +1,1 @@
+- **A crashed fleet member's exit record keeps the last 200 lines of its final run.** The supervisor used to keep only the last 2000 characters of the dead process's log, often less than one Python traceback, so the crash cause was lost. The tail is now line-based (200 lines, bounded at 32000 characters, still only this run's output and still redacted). Refs #5798.
