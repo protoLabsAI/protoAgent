@@ -23,8 +23,9 @@ re-mounts the router with the new code (retiring #942's "the first mount wins") 
 reconcile restarts or reloads the surfaces.
 
 So ``restart_recommended`` is set by one thing: a background surface the reload could
-not replace or end (``_restart_needed``) — a stop that didn't finish in the grace period,
-or a surface left on its ``reload(cfg)`` hook across a code change. Uninstalling a plugin
+not replace or end (``_restart_needed``): a stop that didn't finish in the grace period,
+or a replacement that failed to start. A code change restarts a surface even when it has a
+``reload(cfg)`` hook (#5822). Uninstalling a plugin
 that is live without being in ``plugins.enabled`` (no reload runs) is flagged too.
 tests/test_plugin_lifecycle_real_process.py proves the live half against a real server.
 """

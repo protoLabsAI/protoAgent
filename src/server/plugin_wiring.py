@@ -27,7 +27,9 @@ the scheduler) and ``_apply_settings_changes`` (the settings-apply path).
 """
 
 import asyncio
+import contextlib
 import logging
+import sys
 import weakref
 
 from runtime.state import STATE
@@ -405,6 +407,80 @@ def _surface_key(spec_or_handle) -> tuple:
     return (spec_or_handle.get("plugin_id"), spec_or_handle.get("name"))
 
 
+def _generation_changed(h: dict, s: dict) -> bool:
+    """True when ``s`` was registered from a re-exec'd copy of the plugin running ``h``
+    (a reinstall or update purged and reloaded its modules, #5822). Both sides must
+    carry the loader's ``modules`` snapshot; the entry package object is the
+    generation's identity."""
+    old_mods, new_mods = h.get("modules") or {}, s.get("modules") or {}
+    if not old_mods or not new_mods:
+        return False
+    entry = _entry_module_name(old_mods)
+    return entry in new_mods and old_mods[entry] is not new_mods[entry]
+
+
+def _generation_subtree(pkg, prefix: str) -> dict:
+    """Every module of one plugin generation, walked from its entry package object.
+
+    The loader's snapshot is taken at ``register()``; a submodule imported lazily
+    later (on surface start) is missing from it. Python binds each imported submodule
+    as an attribute of its parent package, so the old package object still reaches
+    its own generation's submodules after the purge dropped them from ``sys.modules``."""
+    found: dict = {}
+    stack = [pkg]
+    while stack:
+        mod = stack.pop()
+        name = getattr(mod, "__name__", "")
+        if name in found or not (name == prefix or name.startswith(prefix + ".")):
+            continue
+        found[name] = mod
+        stack.extend(v for v in list(vars(mod).values()) if isinstance(v, type(sys)))
+    return found
+
+
+def _entry_module_name(mods: dict) -> str:
+    """The plugin's entry package name in a ``modules`` snapshot: the prefix every
+    other key extends (``protoagent_plugin_x`` under ``protoagent_plugin_x.gateway``)."""
+    return min(mods, key=len)
+
+
+@contextlib.contextmanager
+def _own_generation_modules(h: dict):
+    """Run an old surface's callback against the modules it was registered from.
+
+    After a reinstall, ``sys.modules`` holds the plugin's NEW code while the old
+    surface still runs. Its ``stop`` doing a lazy ``from .gateway import stop`` would
+    resolve the new module, stop nothing, and leak the old tasks: the Discord delivery
+    loop that double-posted every DM (#5822). This puts the old subtree back for the
+    duration and restores whatever was there before. Another task importing the plugin
+    during the window would see the old code; it is one stop call, on the loop."""
+    snapshot = h.get("modules") or {}
+    if not snapshot:
+        yield
+        return
+    prefix = _entry_module_name(snapshot)
+    mods = _generation_subtree(snapshot[prefix], prefix)
+    for n, m in snapshot.items():
+        mods.setdefault(n, m)
+
+    def _ours(n: str) -> bool:
+        return n == prefix or n.startswith(prefix + ".")
+
+    current = {n: m for n, m in list(sys.modules.items()) if _ours(n)}
+    if all(current.get(n) is m for n, m in mods.items()):
+        yield  # nothing was swapped out from under it
+        return
+    for n in current:
+        sys.modules.pop(n, None)
+    sys.modules.update(mods)
+    try:
+        yield
+    finally:
+        for n in [n for n in list(sys.modules) if _ours(n)]:
+            sys.modules.pop(n, None)
+        sys.modules.update(current)
+
+
 def _plan_surface_reconcile(handles: list, wanted: list) -> tuple[list, list, list, list]:
     """Pure diff for surface hot-reload — no I/O, so it's unit-testable.
 
@@ -425,7 +501,9 @@ def _plan_surface_reconcile(handles: list, wanted: list) -> tuple[list, list, li
       ever tell it — so stop it and start it again from the new spec. A surface with a
       ``reload`` hook opted into reconfiguring itself live and keeps that path; one whose
       ``stop`` is unchanged (module-level functions, a long-lived singleton) is the same
-      surface and is left running.
+      surface and is left running. A survivor whose plugin was RE-EXEC'D (reinstall or
+      update: the loader's ``modules`` snapshot names a new entry package, #5822) is
+      restarted even with a ``reload`` hook, because that hook is the old code's.
     """
     running = {_surface_key(h): h for h in handles}
     wanted_by = {_surface_key(s): s for s in wanted}
@@ -447,7 +525,10 @@ def _plan_surface_reconcile(handles: list, wanted: list) -> tuple[list, list, li
             and callable(new_stop)
             and old_stop != new_stop  # ``!=`` not ``is not``: a fresh bound method of the SAME object is equal
         )
-        if orphaned:
+        # A re-exec'd plugin (#5822) is a new generation even with a ``reload`` hook:
+        # the hook is the OLD code's closure, so reloading would keep the surface on the
+        # old generation forever and never adopt the new registration.
+        if orphaned or _generation_changed(h, s):
             to_restart.append((h, s))
         else:
             to_reload.append(h)
@@ -508,9 +589,10 @@ def _reload_plugin_surfaces(new_config) -> None:
         stop_cb = h.get("stop")
         if callable(stop_cb):
             try:
-                res = stop_cb()
-                if asyncio.iscoroutine(res):
-                    await res
+                with _own_generation_modules(h):
+                    res = stop_cb()
+                    if asyncio.iscoroutine(res):
+                        await res
             except Exception:
                 log.exception("[plugins] surface %s %s failed", h.get("name"), what)
                 stop_ok = False
@@ -557,6 +639,7 @@ def _reload_plugin_surfaces(new_config) -> None:
                 "start": s.get("start"),
                 "stop": s.get("stop"),
                 "reload": s.get("reload"),
+                "modules": s.get("modules"),  # its code generation (#5822)
                 "handle": res,
             }
         )

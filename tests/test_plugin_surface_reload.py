@@ -450,3 +450,118 @@ async def test_a_surface_that_cannot_be_restored_is_reported_down(monkeypatch, c
 
     assert STATE.plugin_surface_handles == []
     assert "is DOWN" in caplog.text
+
+
+# ── #5822: a reinstall re-execs the plugin while its surface runs ──────────────
+
+
+def test_plan_restarts_a_reload_hook_survivor_whose_plugin_was_re_execd():
+    # Same hooks, but the loader's module snapshot names a new entry package: the old
+    # reload hook is the old code's, so the surface must restart onto the new code.
+    old_pkg, new_pkg = object(), object()
+
+    def hook(*_a):
+        return None
+
+    running = [{**_handle("p", "s", stop=hook, reload=hook), "modules": {"protoagent_plugin_p": old_pkg}}]
+    wanted = [{**_spec("p", "s", stop=hook, reload=hook), "modules": {"protoagent_plugin_p": new_pkg}}]
+    _, _, to_reload, to_restart = ai._plan_surface_reconcile(running, wanted)
+    assert to_reload == [] and len(to_restart) == 1
+
+    same = [{**_spec("p", "s", stop=hook, reload=hook), "modules": {"protoagent_plugin_p": old_pkg}}]
+    _, _, to_reload, to_restart = ai._plan_surface_reconcile(running, same)
+    assert len(to_reload) == 1 and to_restart == []
+
+
+# A Discord-shaped plugin: its lifecycle hooks import the worker LAZILY, and the worker
+# runs a side task (the delivery loop) besides the task it hands the host.
+_LAZY_PLUGIN = """
+def register(registry):
+    def _start():
+        from .worker import start
+        return start()
+
+    async def _stop():
+        from .worker import stop
+        await stop()
+
+    async def _reload(cfg):
+        from .worker import start, stop
+        await stop()
+        start()
+
+    registry.register_surface(_start, stop=_stop, reload=_reload, name="gateway")
+"""
+
+_LAZY_WORKER = """
+import asyncio
+
+GEN = {gen}
+_tasks = []
+
+
+async def _idle():
+    await asyncio.Event().wait()
+
+
+def start():
+    side = asyncio.ensure_future(_idle())
+    main = asyncio.ensure_future(_idle())
+    _tasks[:] = [side, main]
+    return main
+
+
+async def stop():
+    for t in _tasks:
+        t.cancel()
+    _tasks.clear()
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_reinstall_stops_the_old_generation_against_its_own_modules(tmp_path, monkeypatch):
+    import sys
+
+    from graph.config import LangGraphConfig
+    from graph.plugins import loader as plugin_loader
+
+    d = tmp_path / "lazygw"
+    d.mkdir()
+    (d / "protoagent.plugin.yaml").write_text("id: lazygw\nname: lazygw\nversion: 0.1.0\nenabled: true\n")
+    (d / "__init__.py").write_text(_LAZY_PLUGIN)
+    (d / "worker.py").write_text(_LAZY_WORKER.format(gen=1))
+    monkeypatch.setattr(plugin_loader, "_plugin_roots", lambda config: [tmp_path])
+    worker_name = plugin_loader._plugin_module_name("lazygw") + ".worker"
+
+    async def _drain():
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    try:
+        boot = plugin_loader.load_plugins(LangGraphConfig())
+        [spec] = [s for s in boot.surfaces if s["plugin_id"] == "lazygw"]
+        handles = [{**spec, "handle": spec["start"]()}]
+        old_worker = sys.modules[worker_name]
+        old_side = old_worker._tasks[0]
+        monkeypatch.setattr(STATE, "plugin_surfaces_started", True, raising=False)
+        monkeypatch.setattr(STATE, "plugin_surface_handles", handles, raising=False)
+
+        # Reinstall: new code on disk, purge, reload (what the installer/update path does).
+        # Different size, so a same-second rewrite can't be served from a stale .pyc.
+        (d / "worker.py").write_text(_LAZY_WORKER.format(gen=2) + "# reinstalled\n")
+        plugin_loader.purge_plugin_modules("lazygw")
+        reloaded = plugin_loader.load_plugins(LangGraphConfig())
+        monkeypatch.setattr(STATE, "plugin_surfaces", reloaded.surfaces, raising=False)
+        ai._reload_plugin_surfaces(object())
+        await _drain()
+
+        new_worker = sys.modules[worker_name]
+        assert new_worker is not old_worker and new_worker.GEN == 2  # new code is live again
+        assert old_side.done(), "the old generation's side task leaked past the reinstall"
+        assert old_worker._tasks == []
+        assert len(new_worker._tasks) == 2 and not any(t.done() for t in new_worker._tasks)
+        [h] = STATE.plugin_surface_handles
+        assert h["stop"] is reloaded.surfaces[0]["stop"]  # adopted the new registration
+        await new_worker.stop()
+    finally:
+        plugin_loader.purge_plugin_modules("lazygw")

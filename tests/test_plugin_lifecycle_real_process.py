@@ -372,7 +372,7 @@ def test_a_surface_that_wont_stop_still_recommends_a_restart(live):
     assert body["restart_recommended"] is True, body
 
 
-def test_a_surface_kept_on_its_reload_hook_across_an_update_recommends_a_restart(live):
+def test_a_surface_with_a_reload_hook_moves_to_the_new_code_on_an_update(live):
     srv, repos, log = live
     pid = "probereload"
     repo = _make_repo(repos, pid, _RELOADING)
@@ -381,20 +381,23 @@ def test_a_surface_kept_on_its_reload_hook_across_an_update_recommends_a_restart
     assert body["restart_recommended"] is False
     _wait_for(lambda: "start v1" in _lines(log, pid), "v1 surface start")
 
-    # The router serves v2, but the reconcile keeps the running v1 surface and only calls
-    # its (old) reload hook — v2's surface code isn't running, so a restart is needed.
+    # An update re-execs the plugin, so the v1 reload hook is old code (#5822): the
+    # reconcile stops v1 and starts v2 instead of reloading v1 in place, and no process
+    # restart is needed.
     _write_generation(repo, pid, "v2", _RELOADING)
     status, body = srv.call("POST", f"/api/plugins/{pid}/update")
     assert status == 200, body
     _wait_for(_serves(srv, pid, "v2"), "v2 route after update")
+    _wait_for(lambda: "start v2" in _lines(log, pid), "v2 surface start")
     lines = _lines(log, pid)
-    assert "stop v1" not in lines and "start v2" not in lines and "reload v1" in lines, lines
-    assert body["restart_recommended"] is True, body
+    assert "reload v1" not in lines, lines
+    assert lines.index("stop v1") < lines.index("start v2"), lines
+    assert body["restart_recommended"] is False, body
 
-    # Uninstall still ends it cleanly — nothing left to restart for.
+    # Uninstall ends the v2 surface cleanly.
     status, body = srv.call("DELETE", f"/api/plugins/{pid}")
     assert status == 200, body
-    _wait_for(lambda: _lines(log, pid)[-1:] == ["stop v1"], "surface stop on uninstall")
+    _wait_for(lambda: _lines(log, pid)[-1:] == ["stop v2"], "surface stop on uninstall")
     assert body["restart_recommended"] is False, body
 
 

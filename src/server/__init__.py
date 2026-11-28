@@ -1023,6 +1023,7 @@ def _main():
                         "start": s.get("start"),  # a failed restart falls back to it (#3593)
                         "stop": s.get("stop"),
                         "reload": s.get("reload"),
+                        "modules": s.get("modules"),  # its code generation (#5822)
                         "handle": res,
                     }
                 )
