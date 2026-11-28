@@ -419,3 +419,68 @@ def test_shutdown_all_preserves_current_run_crash_evidence(member, monkeypatch, 
         ]
         assert "member booted" in exits[0]["log_tail"]
     assert supervisor.collect_exits() == []
+
+
+# A chatty stand-in member: prints ``count`` lines tagged with its run, the last one
+# ``last_len`` chars long, then binds its port and idles until killed.
+_CHATTY = """
+import socket, sys, time
+port, tag, count, last_len = int(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+for i in range(1, count + 1):
+    print(f"{tag} line {i:03d}", flush=True)
+if last_len:
+    print("x" * (last_len - 3) + "END", flush=True)
+s = socket.socket(); s.bind(("127.0.0.1", port)); s.listen()
+time.sleep(600)
+"""
+
+
+@pytest.fixture
+def chatty(tmp_path, monkeypatch):
+    """Start the chatty member ``c`` with ``run(tag, count, last_len)``; returns its pid.
+    Every started pid is killed at teardown."""
+    monkeypatch.setenv("PROTOAGENT_WORKSPACES_DIR", str(tmp_path / "ws"))
+    monkeypatch.setattr(supervisor, "_is_our_agent", lambda pid: True)
+    monkeypatch.setattr(supervisor, "_PORT_RELEASE_GRACE_SECONDS", 3.0)
+    supervisor._health.clear()
+    supervisor._probe_cache.clear()
+    port = _free_port()
+    argv: list[str] = []
+    monkeypatch.setattr(manager, "run_exec", lambda ident, passthrough: ({}, list(argv)))
+    manager.create("c", port=port)
+    pids: list[int] = []
+
+    def run(tag: str, count: int, last_len: int = 0) -> int:
+        argv[:] = [sys.executable, "-c", _CHATTY, str(port), tag, str(count), str(last_len)]
+        pids.append(supervisor.start("c")["pid"])
+        return pids[-1]
+
+    try:
+        yield run
+    finally:
+        for pid in pids:
+            kill_tree(pid)
+        supervisor._health.clear()
+
+
+def test_exit_tail_keeps_the_last_200_lines_of_the_final_run(chatty):
+    _kill(chatty("run1", 300))
+    supervisor.status()
+    supervisor.collect_exits()
+    _kill(chatty("run2", 300))  # same append-mode agent.log, after run 1's 300 lines
+    supervisor.status()
+    (rec,) = supervisor.collect_exits()
+    lines = rec["log_tail"].splitlines()
+    assert len(rec["log_tail"]) > 2000  # well past the old char cap
+    assert lines == [f"run2 line {i:03d}" for i in range(101, 301)]
+    assert "run1" not in rec["log_tail"]
+
+
+def test_exit_tail_bounds_one_oversized_line(chatty):
+    ceiling = supervisor._EXIT_LOG_TAIL_CHARS
+    _kill(chatty("big", 5, last_len=ceiling + 5000))
+    supervisor.status()
+    (rec,) = supervisor.collect_exits()
+    assert 0 < len(rec["log_tail"]) <= ceiling
+    assert rec["log_tail"].endswith("END")  # the newest text survives the cut
+    assert len(json.dumps(supervisor._load_exits())) < 2 * ceiling

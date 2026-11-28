@@ -269,8 +269,11 @@ _seen_alive: set[tuple[str, object]] = set()
 
 #: Exit records kept beside fleet.json (oldest dropped first), collected or not.
 _EXITS_KEEP = 50
-#: Chars of the member's own log kept on an exit record.
-_EXIT_LOG_TAIL_CHARS = 2000
+#: Lines of the member's own log kept on an exit record: enough for a whole Python
+#: traceback and the lines that led up to it (#5798).
+_EXIT_LOG_TAIL_LINES = 200
+#: Ceiling on those lines' chars, so one huge line cannot bloat fleet-exits.json.
+_EXIT_LOG_TAIL_CHARS = 32000
 
 
 def _exits_path() -> Path:
@@ -313,15 +316,33 @@ def _exit_log_tail(rec: dict) -> str:
         offset = max(offset, log_path.stat().st_size - 4 * _EXIT_LOG_TAIL_CHARS)
     except OSError:
         return ""
-    tail = _log_tail_since(log_path, offset, _EXIT_LOG_TAIL_CHARS)
+    tail = _last_lines(_log_tail_since(log_path, offset, 4 * _EXIT_LOG_TAIL_CHARS))
     if not tail:
         return ""
     try:
         from graph.middleware.redaction import redact
 
-        return str(redact(tail))
+        # Scrubbing may lengthen a line; the ceiling still holds.
+        return str(redact(tail))[-_EXIT_LOG_TAIL_CHARS:]
     except Exception:  # noqa: BLE001 — fail closed
         return ""
+
+
+def _last_lines(text: str) -> str:
+    """The newest ``_EXIT_LOG_TAIL_LINES`` lines of ``text`` that fit in
+    ``_EXIT_LOG_TAIL_CHARS``. A newest line longer than the ceiling keeps its end
+    (cut from its start) rather than leaving nothing."""
+    kept: list[str] = []
+    used = 0
+    for line in reversed(text.splitlines()[-_EXIT_LOG_TAIL_LINES:]):
+        cost = len(line) + (1 if kept else 0)
+        if used + cost > _EXIT_LOG_TAIL_CHARS:
+            if not kept:
+                kept.append(line[-_EXIT_LOG_TAIL_CHARS:])
+            break
+        kept.append(line)
+        used += cost
+    return "\n".join(reversed(kept))
 
 
 def _is_boot_leftover(key: str, rec: dict) -> bool:
