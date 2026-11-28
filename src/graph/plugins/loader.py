@@ -272,6 +272,19 @@ def _plugin_module_name(plugin_id: str) -> str:
 _LOADED_MODULES: dict[str, tuple[str, object]] = {}
 
 
+def plugin_module_subtree(plugin_id: str) -> dict:
+    """The plugin's live modules (entry package and its submodules), by ``sys.modules`` name.
+
+    A surface spec carries this snapshot (``"modules"``), which identifies its code
+    generation. A reinstall purges and re-execs the package while the old surface
+    still runs, so the old generation's ``stop`` must run against these modules, not
+    the new ones: a lazy ``from .x import y`` in it would otherwise resolve the NEW
+    ``x``, stop nothing, and leak the old surface's tasks (#5822).
+    """
+    prefix = _plugin_module_name(plugin_id)
+    return {n: m for n, m in list(sys.modules.items()) if n == prefix or n.startswith(prefix + ".")}
+
+
 def purge_plugin_modules(plugin_id: str) -> None:
     """Drop a plugin's module subtree from ``sys.modules`` so the next reload
     re-execs every file from disk. The loader re-execs the entry ``__init__`` each
@@ -1316,8 +1329,11 @@ def load_plugins(config, *, core_tool_names: set[str] | None = None) -> PluginLo
         # forgot register_router" / a path typo that fails silently today.
         _warn_unserved_views(manifest, registry.routers)
         _warn_unserved_commands(manifest, registry.routers)
-        for s in registry.surfaces:
-            result.surfaces.append({"plugin_id": manifest.id, **s})
+        if registry.surfaces:
+            # The code generation each surface was registered from (#5822).
+            modules = plugin_module_subtree(manifest.id)
+            for s in registry.surfaces:
+                result.surfaces.append({"plugin_id": manifest.id, "modules": modules, **s})
         result.subagents.extend(registry.subagents)
         result.middleware.extend(registry.middleware)  # ADR 0032
         result.late_tool_factories.extend(registry.late_tool_factories)  # late-tools seam
