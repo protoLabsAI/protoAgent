@@ -68,14 +68,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const pill = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
-const modal = (section: string) => expect(useUI.getState().surfaceModal).toEqual({
-  viewId: "work", state: { section },
-});
 function emit(topic: string) {
   act(() => (mocks.listeners.get(topic) ?? []).forEach((fn) => fn({})));
 }
 
-it.each([0, 2])("routes background jobs to Work with %i running jobs", async (running) => {
+it.each([0, 2])("renders no background pill with %i running jobs", async (running) => {
   vi.spyOn(api, "background").mockResolvedValue({
     enabled: true,
     jobs: Array.from({ length: running }, (_, i) => ({
@@ -83,11 +80,7 @@ it.each([0, 2])("routes background jobs to Work with %i running jobs", async (ru
     })),
   });
   await act(async () => root.render(<BackgroundJobs />));
-  const button = pill("background-jobs-pill");
-  expect(button.querySelector(".pl-count")?.textContent ?? null).toBe(running ? "2" : null);
-  expect(button.querySelector(".pl-dot--pulse") !== null).toBe(running > 0);
-  await act(async () => button.click());
-  modal("background");
+  expect(pill("background-jobs-pill")).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
@@ -147,7 +140,7 @@ it("keeps plugin utility widgets opening their own dialog", () => {
 });
 
 
-it("keeps earlier tool outputs and live progress in the background detail opened from the pill", async () => {
+it("keeps earlier tool outputs and live progress in Work while the background bridge renders no pill", async () => {
   const job = { id: "job-1", status: "running" as const, subagent_type: "coder", description: "Build the report" };
   vi.spyOn(api, "background").mockResolvedValue({ enabled: true, jobs: [job] });
   const empty = { items: [], status: "ready" as const, error: null, loadedAt: 1, retry: vi.fn() };
@@ -175,7 +168,12 @@ it("keeps earlier tool outputs and live progress in the background detail opened
   progress({ phase: "tool_end", tool: "read_file", tool_call_id: "read", output: "Earlier file contents" });
   progress({ phase: "tool_start", tool: "run_tests", tool_call_id: "tests" });
   progress({ job_id: "other-job", phase: "tool_start", tool: "unrelated_tool", tool_call_id: "other" });
-  await act(async () => pill("background-jobs-pill").click());
+  expect(pill("background-jobs-pill")).toBeNull();
+  expect(useBackgroundProgress.getState().jobs[job.id]).toMatchObject([
+    { tool: "read_file", done: true, output: "Earlier file contents" },
+    { tool: "run_tests", done: false },
+  ]);
+  act(() => useUI.getState().openSurfaceModal("work", { section: "background" }));
   await act(async () => container.querySelector<HTMLButtonElement>(".work-row")!.click());
   const feed = () => container.querySelector(".bg-jobs-feed")!;
   expect(feed().textContent).toContain("read_file");
@@ -190,7 +188,7 @@ it("keeps earlier tool outputs and live progress in the background detail opened
   expect(feed().querySelectorAll("button")).toHaveLength(2);
   // Switching sections and returning retains the same history.
   act(() => useUI.getState().closeSurfaceModal());
-  await act(async () => pill("background-jobs-pill").click());
+  act(() => useUI.getState().openSurfaceModal("work", { section: "background" }));
   await act(async () => container.querySelector<HTMLButtonElement>(".work-row")!.click());
   act(() => feed().querySelectorAll<HTMLButtonElement>("button").forEach((button) => button.click()));
   expect(feed().textContent).toContain("Test failed: missing fixture");
