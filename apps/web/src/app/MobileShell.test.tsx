@@ -265,11 +265,13 @@ describe("phone Work entry points", () => {
     }
   });
 
-  it("routes phone decision notifications to Work after closing Sessions", () => {
+  // Desktop too: the utility bar no longer mounts the Decisions dialog, so a notification's
+  // openPanel() must land on Work at every width rather than open an unrendered dialog.
+  it.each([true, false])("routes decision notifications to Work after closing Sessions (mobile=%s)", (isMobile) => {
     const body = /useLayoutEffect\(\(\) => \{\n(    if \(decisions.panelOpen \|\| surfaceModal\)[\s\S]*?)\n  \},/.exec(appSource)![1];
     const calls: unknown[] = [];
     new Function("decisions", "surfaceModal", "isMobile", "setSessionSheetRequested", "useUI", body)(
-      { panelOpen: true, closePanel: () => calls.push("close decisions") }, null, true,
+      { panelOpen: true, closePanel: () => calls.push("close decisions") }, null, isMobile,
       (open: boolean) => calls.push(["sessions", open]),
       { getState: () => ({ openSurfaceModal: (...args: unknown[]) => calls.push(args) }) },
     );

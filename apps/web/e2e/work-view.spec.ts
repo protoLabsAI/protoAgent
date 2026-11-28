@@ -132,8 +132,11 @@ test("task delete confirms inline and Undo restores the row", async ({ page }) =
   await expect(modalView(page).getByRole("heading", { name: "Work item 12", exact: true })).toBeVisible();
 });
 
-test("Decisions pill opens Needs you; Open Work resets to Overview", async ({ page }) => {
-  await page.getByTestId("decisions-widget").click();
+test("Work: Decisions opens Needs you; Open Work resets to Overview", async ({ page }) => {
+  // The utility bar has no Decisions pill (decisions live in Work's Needs you lane).
+  await expect(page.getByTestId("settings-widget")).toBeVisible();
+  await expect(page.getByTestId("decisions-widget")).toHaveCount(0);
+  await openWorkWindow(page, "Work: Decisions");
   await expect(modalView(page).getByRole("button", { name: /Work sections/ })).toHaveAccessibleName("Needs you Work sections");
   await expect(modalView(page).locator(".work-row", { hasText: "Ship the Work view?" })).toBeVisible();
   await page.keyboard.press("Escape");

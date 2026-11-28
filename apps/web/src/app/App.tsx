@@ -26,7 +26,6 @@ import { ChatAttendance } from "./ChatAttendance";
 import { PluginChangeWatch } from "./PluginChangeWatch";
 import { ServerTurnWatch } from "./ServerTurnWatch";
 import { BackgroundJobs } from "./BackgroundJobs";
-import { DecisionsWidget } from "../decisions/DecisionsWidget";
 import { useDecisions } from "../decisions/useDecisions";
 import { ProtoLabsIcon } from "./ProtoLabsIcon";
 import { bootGatePhase, bootGateReady, BOOT_STUCK_MS, BOOT_FAILED_MS } from "./bootGate";
@@ -443,11 +442,13 @@ function WorkspaceApp({ runtime }: { runtime: RuntimeStatus | null }) {
   const sessionSheetOpen = sessionSheetRequested && !decisions.panelOpen && !surfaceModal;
   useLayoutEffect(() => {
     if (decisions.panelOpen || surfaceModal) setSessionSheetRequested(false);
-    if (isMobile && decisions.panelOpen) {
+    // Decisions live in Work at every width: the utility bar no longer mounts the legacy
+    // Decisions dialog, so a notification's openPanel() lands on Work's Needs you section.
+    if (decisions.panelOpen) {
       decisions.closePanel();
       useUI.getState().openSurfaceModal("work", { section: "decisions" });
     }
-  }, [decisions.panelOpen, decisions.closePanel, isMobile, surfaceModal]);
+  }, [decisions.panelOpen, decisions.closePanel, surfaceModal]);
   const setSessionSheetOpen = (open: boolean) => {
     if (open) decisions.closePanel();
     setSessionSheetRequested(open);
@@ -1528,8 +1529,10 @@ function WorkspaceApp({ runtime }: { runtime: RuntimeStatus | null }) {
                 </Tooltip>
                 {/* No palette pill here (2026-11-28): the command palette is being redesigned,
                     so the desktop bar stops offering it and ⌘⇧K (palette.toggle) is the way in.
-                    PaletteButton.tsx stays on disk, unmounted, for the redesign to reuse. */}
-                <DecisionsWidget onOpen={() => useUI.getState().openSurfaceModal("work", { section: "decisions" })} />
+                    PaletteButton.tsx stays on disk, unmounted, for the redesign to reuse.
+                    No Decisions pill either (2026-11-28): Work's Needs you lane already lists
+                    pending decisions, so the bar doesn't offer a second entry point.
+                    DecisionsWidget.tsx stays on disk, unmounted. */}
                 {/* Widgets (bottom-left): background subagents (ADR 0050 Phase 3) and the
                     unified feed (#3029) — one pill merging the former inbox + read-only
                     Activity feeds. Background jobs open their Work section; the feed opens

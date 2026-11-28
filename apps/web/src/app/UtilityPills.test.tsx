@@ -14,17 +14,18 @@ const mocks = vi.hoisted(() => {
       listeners.set(topic, (listeners.get(topic) ?? []).filter((f) => f !== fn));
     };
   };
-  return { listeners, subscribe, pendingCount: 2, openPanel: vi.fn() };
+  return { listeners, subscribe };
 });
 vi.mock("../lib/events", () => ({
   onServerEvent: mocks.subscribe,
   onTopic: mocks.subscribe,
   onConnectionChange: () => () => {},
 }));
+// Work sections imported below can reach the shared decisions hook; keep it inert.
 vi.mock("../decisions/useDecisions", () => ({
   useDecisions: () => ({
-    decisions: [], pendingCount: mocks.pendingCount, top: null, loaded: true,
-    panelOpen: false, openPanel: mocks.openPanel, closePanel: vi.fn(), answer: vi.fn(),
+    decisions: [], pendingCount: 0, top: null, loaded: true,
+    panelOpen: false, openPanel: vi.fn(), closePanel: vi.fn(), answer: vi.fn(),
   }),
 }));
 vi.mock("@protolabsai/ui/overlays", async (original) => ({
@@ -39,7 +40,6 @@ vi.mock("../docviewer", () => ({ openDocument: vi.fn() }));
 
 import { api } from "../lib/api";
 import { useUI } from "../state/uiStore";
-import { DecisionsWidget } from "../decisions/DecisionsWidget";
 import { ActivityWidget } from "../activity/ActivityWidget";
 import { BackgroundJobs } from "./BackgroundJobs";
 import { UtilityWidget } from "./UtilityWidget";
@@ -57,8 +57,6 @@ beforeEach(() => {
   useUI.setState({ surfaceModal: null, backgroundJobsRequest: 0 });
   useBackgroundProgress.setState({ jobs: {} });
   localStorage.clear();
-  mocks.pendingCount = 2;
-  mocks.openPanel.mockClear();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -76,21 +74,6 @@ const modal = (section: string) => expect(useUI.getState().surfaceModal).toEqual
 function emit(topic: string) {
   act(() => (mocks.listeners.get(topic) ?? []).forEach((fn) => fn({})));
 }
-
-it("routes the Decisions utility entry to Work and preserves pending badges", () => {
-  const render = () => root.render(
-    <DecisionsWidget onOpen={() => useUI.getState().openSurfaceModal("work", { section: "decisions" })} />,
-  );
-  act(render);
-  expect(pill("decisions-widget").querySelector(".pl-count")?.textContent).toBe("2");
-  act(() => pill("decisions-widget").click());
-  modal("decisions");
-  expect(mocks.openPanel).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  mocks.pendingCount = 0;
-  act(render);
-  expect(pill("decisions-widget").querySelector(".pl-count")).toBeNull();
-});
 
 it.each([0, 2])("routes background jobs to Work with %i running jobs", async (running) => {
   vi.spyOn(api, "background").mockResolvedValue({

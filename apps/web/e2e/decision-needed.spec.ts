@@ -53,6 +53,19 @@ async function setup(page: Page, rows: DecisionRow[], result: "sent" | "answered
   return answers;
 }
 
+// Decisions live in Work (the utility bar has no Decisions pill): open Needs you from the
+// palette's "Work: Decisions" row and confirm the bar offers no second entry point.
+async function openNeedsYou(page: Page) {
+  await expect(page.getByTestId("settings-widget")).toBeVisible();
+  await expect(page.getByTestId("decisions-widget")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+Shift+k");
+  await page.locator(".pl-cmdk-commands__input").fill("Work: Decisions");
+  await page.getByRole("option", { name: "Work: Decisions", exact: true }).click();
+  const work = page.locator('.work-view[data-frame="modal"]');
+  await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
+  return work;
+}
+
 async function screenshot(page: Page, name: string) {
   // Opt-in tracked review evidence; ordinary CI runs only assertions.
   if (process.env.DECISION_SCREENSHOTS) {
@@ -68,29 +81,18 @@ for (const mode of ["light", "dark"] as const) {
       await page.route("**/api/theme", (route) => route.fulfill({ json: { theme: { mode, overrides: {} } } }));
     });
 
-    test("quiet pill and empty Work Needs you group", async ({ page }) => {
+    test("empty Work Needs you group", async ({ page }) => {
       await setup(page, []);
       await page.goto("/app/");
-      const pill = page.getByRole("button", { name: "Decisions, nothing waiting", exact: true });
-      await expect(pill).toBeVisible();
-      await expect(pill).not.toContainText("0");
-      await screenshot(page, `${mode}-quiet`);
-      await pill.click();
-      const work = page.locator('.work-view[data-frame="modal"]');
-      await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
+      const work = await openNeedsYou(page);
       await expect(work).toContainText("Nothing needs you.");
       await screenshot(page, `${mode}-empty`);
     });
 
-    test("three agents and hover preview", async ({ page }) => {
+    test("three agents in Work Needs you", async ({ page }) => {
       await setup(page, [decision(), decision("two", "protoDesigner"), decision("three", "protoReviewer")]);
       await page.goto("/app/");
-      const pill = page.getByRole("button", { name: "Decisions, 3 waiting on you" });
-      await pill.hover();
-      await expect(page.getByRole("tooltip")).toContainText("and 2 more");
-      await pill.click();
-      const work = page.locator('.work-view[data-frame="modal"]');
-      await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
+      const work = await openNeedsYou(page);
       await expect(work.locator(".work-row")).toHaveCount(3);
       await work.locator(".work-row").first().click();
       await expect(work.getByRole("article")).toHaveCount(1);
@@ -102,13 +104,9 @@ for (const mode of ["light", "dark"] as const) {
         await page.clock.setFixedTime(new Date("2026-11-10T12:00:00Z"));
         const answers = await setup(page, [decision()], result);
         await page.goto("/app/");
-        const pill = page.getByRole("button", { name: "Decisions, 1 waiting on you" });
-        await pill.hover();
-        await expect(page.getByRole("tooltip")).toContainText("Ship the release after the checks pass?");
-        if (result === "sent") await screenshot(page, `${mode}-pending-hover`);
-        await pill.click();
-        const dialog = page.locator('.work-view[data-frame="modal"]');
-        await expect(dialog.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
+        const dialog = await openNeedsYou(page);
+        await expect(dialog.locator(".work-row")).toContainText("Ship the release after the checks pass?");
+        if (result === "sent") await screenshot(page, `${mode}-pending`);
         await dialog.locator(".work-row").click();
         await dialog.getByRole("button", { name: "Ship the release", exact: true }).click();
         const copy = { sent: 'Sent: "Ship the release".', answered: 'Already answered:',
@@ -128,7 +126,7 @@ for (const mode of ["light", "dark"] as const) {
         }
         expect(answers).toEqual([{ option_id: "ship", surface: "console" }]);
         if (result === "error") await expect(dialog.getByRole("button", { name: "Ship the release", exact: true })).toBeEnabled();
-        else await expect(page.getByRole("button", { name: "Decisions, nothing waiting", exact: true })).toBeVisible();
+        else await expect(dialog.locator(".work-row", { hasText: "Ship the release after the checks pass?" })).toHaveCount(0);
         await screenshot(page, `${mode}-${result}`);
       });
     }
@@ -139,14 +137,13 @@ test("dismiss clears a pending decision from its card (#5107)", async ({ page })
   await page.setViewportSize({ width: 1440, height: 900 });
   const calls = await setup(page, [decision()]);
   await page.goto("/app/");
-  await page.getByRole("button", { name: "Decisions, 1 waiting on you" }).click();
-  const dialog = page.locator('.work-view[data-frame="modal"]');
+  const dialog = await openNeedsYou(page);
   await dialog.locator(".work-row").click();
   await dialog.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(dialog).toContainText("Dismissed. protoEngineer won't wait on this any more.");
   await expect(dialog.locator(".pl-alert")).toHaveCount(0);
   expect(calls).toEqual([{ cancel: "decision-one" }]);
-  await expect(page.getByRole("button", { name: "Decisions, nothing waiting", exact: true })).toBeVisible();
+  await expect(dialog.locator(".work-row", { hasText: "Ship the release after the checks pass?" })).toHaveCount(0);
 });
 
 for (const width of [1440, 768, 390]) {
@@ -180,17 +177,14 @@ for (const width of [1440, 768, 390]) {
       if (matching.length !== 1) throw new Error(`Expected one notification, got ${matching.length}`);
       matching[0].onclick?.();
     });
-    if (width < 768) {
-      const work = page.getByRole("dialog", { name: "Work", exact: true });
-      await expect(work).toBeVisible();
-      await expect(work).toHaveClass(/pl-drawer--full/);
-      await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
-      await expect(work.locator(".work-row")).toContainText("Ship the release after the checks pass?");
-      await expect(page.getByRole("dialog", { name: "Chats", exact: true })).toHaveCount(0);
-    } else {
-      await expect(page.getByRole("dialog", { name: "Decisions waiting on you" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Open Work", exact: true })).toHaveCount(0);
-    }
+    // Every width lands on Work's Needs you — the legacy Decisions dialog is no longer mounted.
+    const work = page.getByRole("dialog", { name: /^Work/ });
+    await expect(work).toBeVisible();
+    if (width < 768) await expect(work).toHaveClass(/pl-drawer--full/);
+    await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
+    await expect(work.locator(".work-row")).toContainText("Ship the release after the checks pass?");
+    await expect(page.getByRole("dialog", { name: "Decisions waiting on you" })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Chats", exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -238,8 +232,7 @@ for (const reply of [false, true]) {
         history: [{ role: "ROLE_USER", parts: [{ text: "Demo source question" }] }] }],
     } }));
     await page.goto("/app/");
-    await page.getByRole("button", { name: "Decisions, 1 waiting on you" }).click();
-    const work = page.locator('.work-view[data-frame="modal"]');
+    const work = await openNeedsYou(page);
     await work.locator(".work-row").click();
     if (reply) await work.getByRole("button", { name: "Reply in chat instead" }).click();
     else await work.getByRole("link", { name: "Open chat: protoEngineer" }).click();
