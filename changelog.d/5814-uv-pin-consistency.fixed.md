@@ -1,1 +1,0 @@
-- **Keep workflow uv pins aligned to prevent lockfile format churn.** Dependabot attribution and desktop builds now use the same uv version as release preparation and CI. A regression test names mismatched or missing workflow pins so partial bumps fail before merging. Fixes #5814.

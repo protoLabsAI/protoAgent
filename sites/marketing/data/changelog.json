@@ -1,5 +1,20 @@
 [
   {
+    "version": "v0.263.0",
+    "date": "2026-11-28",
+    "changes": [
+      "A scaffolded standalone plugin repo can cut a release from birth (#5823).",
+      "Technical details is a compact text toggle instead of a full-width card (#5815).",
+      "Your name and organization are set once for the whole machine, and every agent is told who it works for (#5813).",
+      "Fleet diagnostics preserves crash evidence after restarts (#5824).",
+      "Delegation accepts tool names quoted as content (#5819).",
+      "Keep workflow uv pins aligned to prevent lockfile format churn (#5821).",
+      "A scaffolded standalone plugin stays green on its first CI run (#5817).",
+      "A crashed fleet member's exit record keeps the last 200 lines of its final run (#5820).",
+      "Release PRs preserve the lockfile format (#5818)."
+    ]
+  },
+  {
     "version": "v0.262.0",
     "date": "2026-11-27",
     "changes": [
