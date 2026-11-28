@@ -308,8 +308,8 @@ test suite + CI + requirements-dev + pyproject** so the repo is green from birth
 
 The suite ships a **vendored testkit** (`tests/_plugin_testkit.py`, a verbatim copy of
 `graph/plugins/testkit.py`) so it depends on no running host. The testkit loads the plugin
-as a **package**, so you can unit-test the REAL engine modules — relative imports and all —
-not just `register()`:
+as a **package**, so you can unit-test the REAL engine modules (which may use relative
+imports among themselves), not just `register()`:
 
 ```python
 def test_engine(plugin):            # `plugin` = the loaded package (conftest fixture)
@@ -317,6 +317,17 @@ def test_engine(plugin):            # `plugin` = the loaded package (conftest fi
     engine = importlib.import_module(plugin.__name__ + ".engine")
     assert engine.classify([...]) == ...
 ```
+
+**One rule for the root `__init__.py`: keep `__init__.py` importable standalone; do relative
+imports inside `register()`.** pytest imports the plugin root's `__init__.py` on its own (the
+root is the rootdir, so it has no parent package) before the testkit's `load_plugin` runs, so
+a module-level `from . import engine` there fails EVERY test with `ImportError: attempted
+relative import with no known parent package` — `--import-mode=importlib` doesn't help.
+Put `from . import engine` inside `register()` instead.
+
+The vendored testkit is excluded from ruff (`extend-exclude` in the scaffolded `pyproject.toml`)
+so `ruff format .` never reflows it, and `requirements-dev.txt` pins `ruff==0.15.10` so CI
+doesn't go red when a newer ruff adds rules — bump it deliberately.
 
 `install_host_stubs()` (run in the conftest) registers stand-ins for `graph.*` / `knowledge.*`
 so a module that imports the host loads with no host present — monkeypatch a seam to assert

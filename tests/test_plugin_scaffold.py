@@ -121,6 +121,29 @@ def test_scaffold_with_tests_is_shippable(tmp_path):
     assert ci["jobs"]["test"]["runs-on"] == "ubuntu-latest"
 
 
+def test_scaffold_pins_ruff_and_states_import_rule(tmp_path):
+    """#5816: ruff is pinned (CI installs only from requirements-dev.txt), the vendored
+    testkit is excluded from ruff, and the root-__init__ relative-import rule is stated."""
+    import tomllib
+
+    import yaml
+
+    scaffold.scaffold_plugin("Pinned Lint", with_tests=True, target_dir=str(tmp_path))
+    pdir = tmp_path / "pinned-lint"
+    reqs = (pdir / "requirements-dev.txt").read_text().splitlines()
+    assert "ruff==0.15.10" in reqs
+    ci = yaml.safe_load((pdir / ".github" / "workflows" / "ci.yml").read_text())
+    installs = [s["run"] for s in ci["jobs"]["test"]["steps"] if "pip install" in s.get("run", "")]
+    assert installs == ["pip install -r requirements-dev.txt"]
+    pyproject = tomllib.loads((pdir / "pyproject.toml").read_text())
+    assert "tests/_plugin_testkit.py" in pyproject["tool"]["ruff"]["extend-exclude"]
+    rule = "keep ``__init__.py`` importable standalone"
+    for rel in ("__init__.py", "tests/conftest.py"):
+        text = " ".join((pdir / rel).read_text().split()).lower()  # tolerate wraps + case
+        assert rule in text and "relative imports inside ``register()``" in text, rel
+        assert "relative imports and all" not in text, rel
+
+
 @pytest.mark.platform_sensitive
 @pytest.mark.parametrize("with_view", [False, True, "basic", "bus"], ids=["default", "view", "basic", "bus"])
 def test_scaffolded_suite_passes_end_to_end(tmp_path, with_view):

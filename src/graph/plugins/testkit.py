@@ -22,6 +22,11 @@ both in-repo (``from graph.plugins.testkit import load_plugin``) AND vendored ve
 a standalone plugin's CI (the scaffolder copies this file to ``tests/_plugin_testkit.py``).
 The package naming mirrors ``graph/plugins/loader.py`` so tests exercise the SAME import
 paths the runtime uses — keep the two in sync.
+
+Rule for the plugin's ROOT ``__init__.py``: keep ``__init__.py`` importable standalone;
+do relative imports inside ``register()``. pytest imports the root ``__init__.py`` on its
+own (no parent package) before ``load_plugin`` runs, so a module-level ``from . import x``
+there fails every test. Sibling modules may use relative imports among themselves.
 """
 
 from __future__ import annotations
