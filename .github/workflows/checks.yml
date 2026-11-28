@@ -194,7 +194,7 @@ jobs:
         with:
           # Pinned like ruff/import-linter above: uv's lock output is version-dependent.
           # uv 0.12.22 is the first stable release that writes revision 5. The pin must
-          # write the same lock revision as main; 0.11.29 downgraded it to 3 in release
+          # write the same lock revision as main; the old pin downgraded it to 3 in release
           # PRs (#5814). An unpinned latest can also rewrite dependency markers, so the
           # lockfile thrashes based on whose uv ran last and the gate catches the drift.
           # To bump: change EVERY pin together — here, prepare-release.yml,
