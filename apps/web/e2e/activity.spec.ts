@@ -81,9 +81,14 @@ test("Feed pill opens one newest-first merged list with queued, live and persist
   await expect(page.getByTestId("activity-badge")).toBeVisible();
 });
 
-test("Decisions pill opens the Work Needs you group", async ({ page }) => {
+test("Work: Decisions opens the Work Needs you group; the utility bar has no Decisions pill", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
-  await page.getByTestId("decisions-widget").click();
+  await expect(page.getByTestId("activity-widget")).toBeVisible();
+  await expect(page.getByTestId("decisions-widget")).toHaveCount(0);
+  await expect(page.getByTestId("header-menu")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Shift+k");
+  await page.locator(".pl-cmdk-commands__input").fill("Work: Decisions");
+  await page.getByRole("option", { name: "Work: Decisions", exact: true }).click();
   const work = page.locator('.work-view[data-frame="modal"]');
   await expect(work).toBeVisible();
   await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");

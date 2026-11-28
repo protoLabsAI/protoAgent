@@ -258,16 +258,24 @@ test.describe("background job decisions against the real backend", () => {
 
       // The console against the real backend, in a FRESH chat the jobs never touched.
       await page.goto(`${base}/app/`);
-      const pill = page.getByRole("button", { name: "Decisions, 2 waiting on you" });
-      await expect(pill).toBeVisible({ timeout: 30_000 });
+      // Decisions live in Work (the utility bar has no Decisions pill): the docked Work rail's
+      // Needs you lane is the fleet-wide marker.
+      const railNeedsYou = page.locator('.work-view[data-frame="rail"]')
+        .getByRole("region", { name: "Needs you", exact: true });
+      const railRow = (q: string) => railNeedsYou.locator(".work-row", { hasText: q });
+      await expect(railRow("Ship the alpha release?")).toBeVisible({ timeout: 30_000 });
+      await expect(railRow("Ship the beta release?")).toBeVisible();
 
-      // The approved fleet-wide Needs-you marker stays visible from ANOTHER chat.
+      // The fleet-wide Needs-you lane stays populated from ANOTHER chat.
       await page.locator(".pl-tabbar > .pl-tabbar__add").click();
-      await expect(page.getByRole("button", { name: "Decisions, 2 waiting on you" })).toBeVisible();
+      await expect(railRow("Ship the alpha release?")).toBeVisible();
+      await expect(railRow("Ship the beta release?")).toBeVisible();
 
       // Open Work: both job-session decisions are listed, with neutral meta copy and
       // no error banner — without ever opening either job session.
-      await pill.click();
+      await page.keyboard.press("ControlOrMeta+Shift+k");
+      await page.locator(".pl-cmdk-commands__input").fill("Work: Decisions");
+      await page.getByRole("option", { name: "Work: Decisions", exact: true }).click();
       const work = page.locator('.work-view[data-frame="modal"]');
       await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Needs you");
       const alphaRow = work.locator(".work-row", { hasText: "Ship the alpha release?" });
@@ -290,7 +298,7 @@ test.describe("background job decisions against the real backend", () => {
       expect(gateway.resumes[0]).toContain("alpha");
       expect(gateway.resumes[0]).not.toContain("E2E-DECISION beta");
       expect(gateway.parks.length).toBe(2);
-      await expect(page.getByRole("button", { name: "Decisions, 1 waiting on you" })).toBeVisible();
+      await expect(railRow("Ship the beta release?")).toBeVisible();
 
       const after = await (await page.request.get(`${base}/api/decisions?state=pending`)).json();
       expect(after.pending).toBe(1);
