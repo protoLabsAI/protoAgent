@@ -78,6 +78,10 @@ _READ_TIMEOUT = 25.0
 # blow the model's context. #3168 bounds the SET (line count); this bounds a single field.
 _TOOL_TEXT_CAP = 4000
 
+# Match the supervisor saved-exit ceiling, independently of per-message caps.
+_EXIT_TAIL_LINES = 200
+_EXIT_TAIL_CAP = 32_000
+
 # Task-path bounds. A task's history/artifacts are unbounded in the store and its text fields
 # are caller-supplied, so #3168 caps each on the member side — these mirror those caps so the
 # tool holds the SAME ceiling even against a member that does not (an older member predating the
@@ -475,6 +479,14 @@ async def read_member_logs(member: str, lines: Any = _DEFAULT_LINES) -> dict[str
 
         payload["ok"] = True
         payload["logs"] = _bound_lines(redact(result.get("body")), clamped)
+        if target.local:
+            import asyncio
+
+            previous = await asyncio.to_thread(_previous_exit, target.slug)
+            if previous is not None:
+                payload["previous_exit"] = previous
+                hint = 'Saved evidence from the previous process is available with read="last_exit".'
+                payload["note"] = f"{note} {hint}" if note else hint
     else:
         payload["ok"] = False
         payload["error"] = result.get("error")
@@ -533,7 +545,27 @@ async def read_member_task(member: str, task_id: str) -> dict[str, Any]:
     return payload
 
 
-async def read_member_exit(member: str) -> dict[str, Any]:
+def _previous_exit(slug: str) -> dict[str, Any] | None:
+    """Inspect saved evidence without collecting it or changing runtime state."""
+    from graph.fleet import supervisor
+    from graph.middleware.redaction import redact
+
+    try:
+        with supervisor._state_lock():
+            current = supervisor._load_state().get(slug) or {}
+        record = supervisor.last_exit(slug)
+        # The replacement starts after its predecessor exits, not before.
+        if (not record or not current.get("pid") or record.get("pid") == current["pid"]
+                or not record.get("at") or not current.get("started_at")
+                or record["at"] > current["started_at"]):
+            return None
+        return redact({key: record.get(key) for key in ("at", "exit_code", "signal", "pid")})
+    except Exception:  # noqa: BLE001 — optional evidence must not break the log read
+        log.debug("[fleet-diagnostics] previous exit read failed", exc_info=True)
+        return None
+
+
+async def read_member_exit(member: str, lines: Any = _DEFAULT_LINES) -> dict[str, Any]:
     """Read a local member's saved last exit, bounded and redacted at this boundary."""
     import asyncio
 
@@ -552,8 +584,11 @@ async def read_member_exit(member: str) -> dict[str, Any]:
 
             record = redact(record)
             tail = str(record.get("log_tail") or "")
-            record["log_tail"] = _redacted_preview(tail)
-            if len(tail) > _TOOL_TEXT_CAP:
+            clamped, _ = _clamp_lines(lines)
+            selected = tail.splitlines(keepends=True)[-min(clamped, _EXIT_TAIL_LINES):]
+            bounded = "".join(selected)[-_EXIT_TAIL_CAP:]
+            record["log_tail"] = bounded
+            if bounded != tail:
                 record["tool_truncated"] = True
         return {**payload, "ok": True, "exit": record}
     except Exception:  # noqa: BLE001 — fail closed, never return raw evidence

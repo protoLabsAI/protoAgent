@@ -697,8 +697,8 @@ def _build_fleet_diagnostics_tool() -> list:
         Args:
             member: Fleet member display name or id from the configured roster.
             read: ``"logs"`` for recent logs, ``"task"`` for one exact task, or
-                ``"exit"`` for a local member's last saved exit and restart attempts.
-            lines: Recent log line count for ``read="logs"``; clamped by the diagnostics layer.
+                ``"exit"`` (alias ``"last_exit"``) for a local member's last saved exit and restart attempts.
+            lines: Log line count; clamped to 1–1000 for logs and 1–200 for exit/last_exit.
             task_id: Exact A2A task id for ``read="task"``.
 
         Returns a compact dict with either diagnostics data or a structured refusal/error.
@@ -710,9 +710,9 @@ def _build_fleet_diagnostics_tool() -> list:
             return await read_member_logs(member, lines)
         if mode in {"task", "tasks"}:
             return await read_member_task(member, task_id)
-        if mode == "exit":
-            return await read_member_exit(member)
-        detail = "fleet_diagnostics only supports read='logs', read='task', or read='exit'. It has no runtime control actions."
+        if mode in {"exit", "last_exit"}:
+            return await read_member_exit(member, lines)
+        detail = "fleet_diagnostics only supports read='logs', read='task', read='exit', or read='last_exit'. It has no runtime control actions."
         return {
             "ok": False,
             "error": "unsupported_read",
