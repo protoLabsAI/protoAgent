@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.263.1",
+    "date": "2026-11-28",
+    "changes": [
+      "The sent time joins the usage hover card when chat usage stats are on (#5827).",
+      "A plugin reinstalled while its surface runs no longer leaves the old surface's tasks running (#5826).",
+      "A Claude session no longer drops to the fallback model for good after the agent asks a decision (#5828).",
+      "Home's decision card shows the outcome once the decision is settled (#5829)."
+    ]
+  },
+  {
     "version": "v0.263.0",
     "date": "2026-11-28",
     "changes": [

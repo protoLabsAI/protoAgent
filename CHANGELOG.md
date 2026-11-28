@@ -15,6 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.263.1] - 2026-11-28
+
+### Changed
+- **The sent time joins the usage hover card when chat usage stats are on (#5827).** With Settings ▸ Chat usage stats showing, the clock chip under an answer now sits inside the usage row and its full date-and-time appears as a "Sent" row in the same hover card, so the footer opens one popover instead of two. With the stats off, the standalone sent-time chip and its own tooltip are unchanged.
+
+### Fixed
+- **A plugin reinstalled while its surface runs no longer leaves the old surface's tasks running (#5826).**
+  A reinstall or update re-execs the plugin's modules while its surface is still up. The surface
+  reconcile used to call the old code's `reload` hook. Any lazy `from .x import y` in the old
+  `stop` then resolved the new module, so the old tasks were never stopped. On the hub this left a
+  second Discord delivery loop running, and every proactive DM was posted twice. A re-exec'd
+  plugin's surface now restarts onto the new registration, and the old generation's `stop` runs
+  against its own modules (#5822).
+
+- **A Claude session no longer drops to the fallback model for good after the agent asks a decision (#5828).** The closing reply after `request_decision` is a Claude 5 call with no tools bound, and langchain-anthropic then stores it as `["", {thinking}, "text"]`. The `""` replays as an empty text block, which Anthropic rejects (`messages: text content blocks must be non-empty`) on every later call in that session, so each turn paid a failed request and was answered by the fallback model. The anthropic-oauth client now drops whitespace-only text blocks from every request, which also heals sessions already saved with one.
+
+- **Home's decision card shows the outcome once the decision is settled (#5829).** A decision pointer in Home now follows the decision's live record: after it is answered, expires or is withdrawn, the card drops the "Answer" button and the Urgent badge and shows the same outcome line the chat transcript uses ("You chose …", "You replied in chat", "No answer by …", "… doesn't need this any more"), updating live on `decision.changed`. The "Decision" link stays.
+
 ## [0.263.0] - 2026-11-28
 
 ### Added
