@@ -127,6 +127,37 @@ _TOKEN_TTL_S = 30.0
 _token_cache: tuple[str, float] | None = None
 
 
+def _is_empty_text(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "text" and not str(block.get("text") or "").strip()
+
+
+def drop_empty_text_blocks(payload: dict) -> dict:
+    """Return ``payload`` without whitespace-only ``text`` blocks in ``messages``.
+
+    Anthropic rejects them (``messages: text content blocks must be non-empty``). One gets
+    into the history whenever a Claude 5 reply streams with no tools bound — the
+    post-``request_decision`` closing call is one — because langchain-anthropic then coerces
+    text deltas to strings while the always-on thinking still arrives as a block, so the
+    merged message is ``["", {thinking}, "text"]`` and ``""`` replays as an empty text
+    block. Fixing it on the wire also heals sessions already checkpointed with one. A
+    message left with no blocks keeps a single placeholder so the turn order stays valid.
+    New containers only; the stored history is untouched.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return payload
+    out: list[Any] = []
+    changed = False
+    for msg in messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, list) and any(_is_empty_text(b) for b in content):
+            kept = [b for b in content if not _is_empty_text(b)]
+            msg = {**msg, "content": kept or [{"type": "text", "text": "(no text)"}]}
+            changed = True
+        out.append(msg)
+    return {**payload, "messages": out} if changed else payload
+
+
 def current_oauth_token(*, force: bool = False) -> str:
     """The Claude OAuth access token, re-resolved at most every :data:`_TOKEN_TTL_S`.
 
@@ -337,6 +368,12 @@ try:
             """
             payload = super()._get_request_payload(*args, **kwargs)
             payload["system"] = shape_oauth_system(payload.get("system"))
+            # No empty text block ever reaches Anthropic: one in the checkpointed history is a
+            # 400 on every later call, so the session silently lives on the fallback model.
+            try:
+                payload = drop_empty_text_blocks(payload)
+            except Exception:  # noqa: BLE001 — a scrub must never be what fails a turn
+                log.warning("[anthropic-oauth] empty-text scrub skipped", exc_info=True)
             # Every inline image inside Anthropic's limits (a 400 on one oversized image in
             # the checkpointed history otherwise poisons the session for good). Builds new
             # containers, so the stored history is untouched; never breaks a request.
