@@ -985,6 +985,12 @@ _FENCED_BLOCK_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 
+_BLOCKQUOTE_LINE_RE = re.compile(r"^[ ]{0,3}>[^\r\n]*", re.MULTILINE)
+_QUOTED_SPAN_RE = re.compile(r'"[^"\r\n]*"|“[^”\r\n]*”')
+# A fence opener left over once closed blocks are gone: it is UNCLOSED, so everything from
+# it on stays fully scanned — quote/blockquote stripping must not reach inside it.
+_UNCLOSED_FENCE_RE = re.compile(r"^[ ]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
+
 
 def _prompt_missing_tools(prompt: str, lead_tool_names, sub_tool_names) -> list[str]:
     """Lead tool names a delegation PROMPT asks for that the subagent was never bound (#4327).
@@ -1001,9 +1007,16 @@ def _prompt_missing_tools(prompt: str, lead_tool_names, sub_tool_names) -> list[
     Closed fenced code blocks (``` … ``` / ``~~~ … ~~~``, any language tag) are skipped:
     they carry quoted DATA — JSON, logs, diffs — not a request to call a tool. Without
     that, a self-improvement review was refused because the finished goal's JSON record
-    happened to name ``request_decision`` (#5677). An unclosed fence hides nothing.
+    happened to name ``request_decision`` (#5677). Markdown blockquote lines and
+    same-line closed double quotes (straight or curly) also carry data (#5799).
+    Unclosed fences or quotes hide nothing — not even a closed quote or blockquote inside
+    an unclosed fence (#5677); single backticks remain explicit references.
     """
     text = _FENCED_BLOCK_RE.sub("\n", prompt or "")
+    unclosed = _UNCLOSED_FENCE_RE.search(text)
+    head, tail = (text[: unclosed.start()], text[unclosed.start() :]) if unclosed else (text, "")
+    head = _BLOCKQUOTE_LINE_RE.sub("", head)
+    text = _QUOTED_SPAN_RE.sub(" ", head) + tail
     gap = {str(n) for n in lead_tool_names} - {str(n) for n in sub_tool_names}
     hits: list[tuple[int, str]] = []
     for name in gap:
@@ -1020,7 +1033,14 @@ def _prompt_missing_tools(prompt: str, lead_tool_names, sub_tool_names) -> list[
 
 
 def _dispatch_tool_gap(
-    config, subagent_type: str, prompt: str, tool_map: dict, lead_tool_names, *, background: bool = False
+    config,
+    subagent_type: str,
+    prompt: str,
+    tool_map: dict,
+    lead_tool_names,
+    *,
+    background: bool = False,
+    allow_missing_tools: bool = False,
 ) -> str | None:
     """Extend the prompt scan with the same inherited reads used by dispatch."""
     sub_config = SUBAGENT_REGISTRY.get(subagent_type)
@@ -1034,13 +1054,19 @@ def _dispatch_tool_gap(
     missing = _prompt_missing_tools(prompt, lead_tool_names, sub_names)
     if not missing:
         return None
+    if allow_missing_tools:
+        return (
+            f"Warning: subagent '{subagent_type}' is missing tool(s) {', '.join(missing)}; "
+            "dispatching with allow_missing_tools=true override. Its toolset is unchanged."
+        )
     its = ", ".join(sorted(sub_names)) or "(none)"
     return (
         f"Not dispatched: subagent '{subagent_type}' does not have tool(s) "
         f"{', '.join(missing)} that the prompt asks for. Its tools: {its}. "
         "Do the step yourself, or pick a subagent that has them. If the prompt only "
         'mentions them without asking for them (e.g. "don\'t use X"), re-send it without '
-        f"naming those tools. Write tools must be named in subagents.{subagent_type}.tools."
+        f"naming those tools. Write tools must be named in subagents.{subagent_type}.tools. "
+        "If the prompt only mentions these tools as content, re-send with allow_missing_tools=true."
     )
 
 
@@ -2026,6 +2052,7 @@ def _build_task_tools(
         prompt: str,
         subagent_type: _SubagentType = "researcher",
         run_in_background: bool = False,
+        allow_missing_tools: bool = False,
         state: Annotated[Any, InjectedState] = None,
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> str:
@@ -2035,6 +2062,8 @@ def _build_task_tools(
             description: short summary.
             prompt: self-contained instructions.
             subagent_type: registered role.
+            allow_missing_tools: dispatch despite missing tools, with a warning (default False).
+                Does not grant tools; use when tool names are only prompt content.
             run_in_background: True for long independent work — returns a job id and the result
                 arrives on a later turn (when background execution is available). Meanwhile keep
                 working or yield; do not poll or spawn a duplicate.
@@ -2046,9 +2075,18 @@ def _build_task_tools(
         # graph fenced by its effective tools. Both paths resolve inherited reads
         # from the final objects, including filesystem and late plugin tools.
         will_detach = run_in_background and background_mgr is not None
-        gap = _dispatch_tool_gap(config, subagent_type, prompt, dispatch_tool_map(), lead_vocab, background=will_detach)
-        if gap:
+        gap = _dispatch_tool_gap(
+            config,
+            subagent_type,
+            prompt,
+            dispatch_tool_map(),
+            lead_vocab,
+            background=will_detach,
+            allow_missing_tools=allow_missing_tools,
+        )
+        if gap and not allow_missing_tools:
             return gap
+        warning = f"{gap}\n" if gap else ""
 
         async def _spawn_bg() -> str:
             # Resolve the originating session from injected graph state, not the
@@ -2079,9 +2117,9 @@ def _build_task_tools(
             try:
                 job_id = await _spawn_bg()
             except BackgroundSpawnRefused as e:  # its declared tools aren't bound (#4472)
-                return str(e)
+                return warning + str(e)
             return (
-                f"Background agent started: {job_id} ({subagent_type}: {description}). "
+                warning + f"Background agent started: {job_id} ({subagent_type}: {description}). "
                 "It is running detached; you will be notified of the result automatically "
                 "on a later turn. Do NOT poll, re-check, or spawn a duplicate for this — "
                 "Continue independent work; otherwise yield until the result arrives."
@@ -2115,10 +2153,10 @@ def _build_task_tools(
             if inline in done:
                 await _emit_subagent_usage(usage_rows)
                 try:
-                    return inline.result()
+                    return warning + inline.result()
                 except SubagentError as e:
                     return ToolMessage(
-                        content=f"[{e}. Continue without its result.]",
+                        content=warning + f"[{e}. Continue without its result.]",
                         tool_call_id=tool_call_id,
                         status="error",
                     )
@@ -2130,9 +2168,9 @@ def _build_task_tools(
             try:
                 job_id = await _spawn_bg()
             except BackgroundSpawnRefused as e:  # its declared tools aren't bound (#4472)
-                return str(e)
+                return warning + str(e)
             return (
-                f"This '{subagent_type}' delegation ran past the {auto_s:.0f}s inline budget, "
+                warning + f"This '{subagent_type}' delegation ran past the {auto_s:.0f}s inline budget, "
                 f"so I moved it to the background as {job_id}. You'll be notified when it "
                 "finishes. Continue independent work; otherwise yield. Do NOT re-spawn it."
             )
@@ -2163,14 +2201,14 @@ def _build_task_tools(
         )
         delegations.register(session_id, tool_call_id, deleg, label=description)
         try:
-            return await deleg
+            return warning + await deleg
         except asyncio.CancelledError:
             # User-initiated delegation cancel → swallow and let the lead keep going;
             # a turn-level cancel (flag unset) → re-raise so the whole turn unwinds.
             if delegations.was_cancelled(session_id, tool_call_id):
                 return ToolMessage(
                     content=(
-                        f"[delegation cancelled by the user before it finished: "
+                        warning + f"[delegation cancelled by the user before it finished: "
                         f"{subagent_type} — {description}. Continue without its result.]"
                     ),
                     tool_call_id=tool_call_id,
@@ -2181,7 +2219,7 @@ def _build_task_tools(
             # Subagent crashed → close the delegation card as a failure (X) while still
             # handing the lead a readable result so it can continue without it.
             return ToolMessage(
-                content=f"[{e}. Continue without its result.]",
+                content=warning + f"[{e}. Continue without its result.]",
                 tool_call_id=tool_call_id,
                 status="error",
             )
@@ -2203,7 +2241,8 @@ def _build_task_tools(
 
         Args:
             tasks: objects with required ``description`` and ``prompt`` (each standalone) and
-                optional ``subagent_type`` (default researcher).
+                optional ``subagent_type`` (default researcher) and ``allow_missing_tools``
+                (default False; dispatch with a warning without granting tools).
             run_in_background: as for ``task`` — job ids now, results on later turns; do not poll
                 or re-spawn.
 
@@ -2244,10 +2283,21 @@ def _build_task_tools(
                     continue
                 # These specs run detached (full lead graph fenced by the allowlist), so
                 # resolve against the final toolset — not the pre-filesystem snapshot (#4327).
-                gap = _dispatch_tool_gap(config, st, prm, dispatch_tool_map(), lead_vocab, background=True)
-                if gap:
+                allow_missing = spec.get("allow_missing_tools", False) is True
+                gap = _dispatch_tool_gap(
+                    config,
+                    st,
+                    prm,
+                    dispatch_tool_map(),
+                    lead_vocab,
+                    background=True,
+                    allow_missing_tools=allow_missing,
+                )
+                if gap and not allow_missing:
                     lines.append(f"Task {i} ({desc}): {gap}")
                     continue
+                if gap:
+                    lines.append(f"Task {i} ({desc}): {gap}")
                 try:
                     job_id = await background_mgr.spawn(
                         origin_session=session_id,
@@ -2286,14 +2336,21 @@ def _build_task_tools(
                 return f"Error: task '{desc}' is missing 'prompt'."
             # Fail fast (#4327) per item — the offending task returns inline while its
             # siblings still run; the subagent for this spec is never invoked.
+            allow_missing = spec.get("allow_missing_tools", False) is True
             gap = _dispatch_tool_gap(
-                config, spec.get("subagent_type", "researcher"), prm, dispatch_tool_map(), lead_vocab
+                config,
+                spec.get("subagent_type", "researcher"),
+                prm,
+                dispatch_tool_map(),
+                lead_vocab,
+                allow_missing_tools=allow_missing,
             )
-            if gap:
+            if gap and not allow_missing:
                 return gap
+            warning = f"{gap}\n" if gap else ""
             async with sem:
                 try:
-                    return await _run_subagent(
+                    return warning + await _run_subagent(
                         config=config,
                         tool_map=dispatch_tool_map(),
                         available_subagents=available_subagents,
@@ -2308,7 +2365,7 @@ def _build_task_tools(
                     )
                 except SubagentError as e:
                     # One failed delegation is reported inline; the batch goes on.
-                    return f"Error: {e}"
+                    return warning + f"Error: {e}"
 
         results = await asyncio.gather(*(_one(s) for s in tasks), return_exceptions=True)
         await _emit_subagent_usage(usage_rows)
