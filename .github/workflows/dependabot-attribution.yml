@@ -73,7 +73,7 @@ jobs:
           # MUST match checks.yml and prepare-release.yml. uv's lock output is
           # version-dependent, so a different uv here would rewrite uv.lock and the
           # lockfile gate would then fail on a file this workflow itself churned.
-          version: "0.11.29"
+          version: "0.12.22"
 
       - name: Install the bumped dependencies
         # Required for correctness, not speed: a bumped version has no cached license in
