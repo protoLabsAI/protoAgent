@@ -603,14 +603,27 @@ describe("ChatMessageView sent-timestamp footer (#3458)", () => {
     ...over,
   });
 
-  it("puts the sent time in the SAME row as the usage stats under an answer", async () => {
+  it("folds the sent time INTO the usage stats' one hover card under an answer", async () => {
     useUI.setState({ showChatUsage: true });
     try {
       const el = await render({ id: "a3", role: "assistant", content: "Done.", status: "done", createdAt: SENT, usage: usage() });
       const rows = el.querySelectorAll(".chat-msg-meta");
       expect(rows).toHaveLength(1);
-      expect(rows[0].querySelector(".chat-usage")).toBeTruthy();
-      expect(rows[0].querySelector(".chat-sent-time")).toBeTruthy();
+      const usageRow = rows[0].querySelector(".chat-usage");
+      expect(usageRow).toBeTruthy();
+      // The chip sits INSIDE the usage trigger, as its last item (after cost)…
+      expect(usageRow!.querySelector(".chat-sent-time")).toBe(chip(el));
+      expect(usageRow!.lastElementChild).toBe(chip(el));
+      expect(chip(el)!.querySelector(".chat-sent-time-label")?.textContent).toBe(shortLabel);
+      expect(chip(el)!.getAttribute("aria-label")).toBe(`Sent ${fullLabel}`);
+      // …and there is exactly ONE tooltip: the usage card, carrying a "Sent" row.
+      const tips = el.querySelectorAll('[data-testid="tip-label"]');
+      expect(tips).toHaveLength(1);
+      const sentRow = [...tips[0].querySelectorAll(".chat-usage-tip-row")].find(
+        (r) => r.querySelector(".chat-usage-tip-label")?.textContent === "Sent",
+      );
+      expect(sentRow?.querySelector(".chat-usage-tip-value")?.textContent).toBe(fullLabel);
+      expect(tips[0].querySelector(".chat-sent-time")).toBeNull();
       // The duration stat and the sent time no longer share the clock icon.
       expect(el.querySelector('[aria-label="duration"] svg')?.getAttribute("class")).toContain("lucide-timer");
       expect(chip(el)!.querySelector("svg")?.getAttribute("class")).toContain("lucide-clock");
@@ -625,6 +638,20 @@ describe("ChatMessageView sent-timestamp footer (#3458)", () => {
     expect(el.querySelectorAll(".chat-msg-meta")).toHaveLength(1);
     expect(el.querySelector(".chat-usage")).toBeNull();
     expect(chip(el)).toBeTruthy();
+    // Standalone mode keeps its own tooltip with the full time.
+    expect(el.querySelector('[data-testid="tip-label"]')?.textContent).toBe(fullLabel);
+    expect(chip(el)!.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("shows no sent time on a streaming answer even with the usage stats on", async () => {
+    useUI.setState({ showChatUsage: true });
+    try {
+      const el = await render({ id: "s1", role: "assistant", content: "partial", status: "streaming", createdAt: SENT, usage: usage() });
+      expect(chip(el)).toBeNull();
+      expect(el.textContent).not.toContain(fullLabel);
+    } finally {
+      useUI.setState({ showChatUsage: false });
+    }
   });
 
   it("renders no empty meta row when there is neither a sent time nor usage stats", async () => {
