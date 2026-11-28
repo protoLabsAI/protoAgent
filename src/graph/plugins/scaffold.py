@@ -19,7 +19,13 @@ from pathlib import Path
 
 # ── stubs (the worked templates) ────────────────────────────────────────────
 
-_INIT_STUB = '''"""{name} — a protoAgent plugin (scaffolded by plugin-devkit)."""
+_INIT_STUB = '''"""{name} — a protoAgent plugin (scaffolded by plugin-devkit).
+
+Keep ``__init__.py`` importable standalone; do relative imports inside ``register()``.
+pytest imports this file on its own (no parent package) before the test loader runs, so
+a module-level ``from . import engine`` here fails every test. Sibling modules may still
+use relative imports among themselves.
+"""
 
 from langchain_core.tools import tool
 {view_import}
@@ -302,7 +308,7 @@ _CONFTEST_STUB = '''"""Test bootstrap — load the plugin host-free (no protoAge
 Uses the vendored testkit (``_plugin_testkit.py`` — a verbatim copy of protoAgent's
 ``graph/plugins/testkit.py``, dropped here so the suite has zero protoAgent dependency).
 It loads the plugin as a PACKAGE, so your tests can import and exercise the REAL sibling
-modules — relative imports and all — not just ``register()``:
+modules (which may use relative imports among themselves), not just ``register()``:
 
     def test_engine(plugin):
         import importlib
@@ -313,6 +319,12 @@ modules — relative imports and all — not just ``register()``:
 modules (``graph.*`` / ``knowledge.*``) so a plugin module that imports them loads with no
 host; monkeypatch a seam to assert its behaviour. To refresh the vendored copy after a
 protoAgent upgrade, re-run ``scaffold_plugin`` or recopy ``graph/plugins/testkit.py``.
+
+One rule for the plugin ROOT ``__init__.py``: keep ``__init__.py`` importable standalone;
+do relative imports inside ``register()``. pytest imports the root ``__init__.py`` on its
+own (the plugin root is the rootdir, so it has no parent package) before ``load_plugin``
+runs, so a module-level ``from . import engine`` there fails EVERY test with "attempted
+relative import with no known parent package" (``--import-mode=importlib`` doesn't help).
 """
 
 import sys
@@ -381,7 +393,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements-dev.txt ruff
+      - run: pip install -r requirements-dev.txt
       # Lint the whole plugin; format-check only tests/ (the generated starter
       # __init__ is yours to shape). Broaden to `ruff format --check .` once you've
       # run `ruff format .` on your code.
@@ -396,6 +408,9 @@ langchain-core>=0.2
 pyyaml>=6
 httpx>=0.27
 pytest>=8
+# Pinned: a newer ruff adds rules (N999, B008, RUF100, PLW1510 in 0.17.x) that would turn
+# CI red with no change on your side. Bump deliberately.
+ruff==0.15.10
 # pytest-asyncio>=0.23   # uncomment if you add async tests (asyncio_mode below)
 """
 
@@ -413,6 +428,8 @@ pythonpath = ["."]
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+# The vendored testkit must stay byte-identical to protoAgent's copy — never reformat it.
+extend-exclude = ["tests/_plugin_testkit.py"]
 """
 
 
