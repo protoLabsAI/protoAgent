@@ -19,11 +19,12 @@ walkthrough uses `uvx`; it does not require a globally installed `protoagent` co
    standing instructions, grouped by what needs your attention — or inspect
    artifacts and notes beside the conversation.
 
-**Settings**, **Search commands**, and **Feed** are in the bottom-left toolbar.
+**Settings** and **Feed** are in the bottom-left toolbar, plus any widgets your
+plugins add.
 Feed combines pending inbox items and completed agent-initiated work.
 
 Press **⌘⇧K** / **Ctrl-Shift-K** for the
-[command palette](/guides/command-palette), or click the search icon, to jump to a
+[command palette](/guides/command-palette) to jump to a
 surface or Settings section. In a [fleet](/guides/fleet), switch agents or open
 separate windows to work with more than one at once.
 

@@ -1,8 +1,7 @@
 # Command palette (⌘⇧K)
 
-Press **⌘⇧K** on macOS or **Ctrl-Shift-K** on Windows/Linux, or click the
-search icon in the utility bar. On a phone, the icon is beside **+** in the
-header. Type what you want to open or do, then choose a result.
+Press **⌘⇧K** on macOS or **Ctrl-Shift-K** on Windows/Linux. On a phone, tap
+the search icon beside **+** in the header. Type what you want to open or do, then choose a result.
 
 Try `Model` to change connections, `Memory` to inspect recalled context, or a
 chat title to return to that conversation. Press Escape to dismiss the palette.
