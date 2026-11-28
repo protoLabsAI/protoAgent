@@ -178,13 +178,22 @@ def test_scan_flags_a_name_mentioned_both_inside_and_outside_a_fence():
 
 @pytest.mark.parametrize("opener", ["```json", "```", "~~~"])
 def test_unclosed_fence_does_not_hide_later_prose(opener):
-    # Keep these references unquoted: closed JSON strings are now content.
-    prompt = f"Record:\n{opener}\nrequest_decision read_file run_command\nThen use read_file on the result."
+    prompt = f"Record:\n{opener}\n{_FENCED_RECORD}\nThen use read_file on the result."
     assert _prompt_missing_tools(prompt, _FENCE_LEAD, RESEARCHER_TOOLS) == [
         "request_decision",
         "read_file",
         "run_command",
     ]
+
+
+@pytest.mark.parametrize("opener", ["```json", "```", "~~~"])
+def test_unclosed_fence_keeps_quotes_and_blockquotes_inside_it_scanned(opener):
+    # #5799's quote/blockquote strip must not reach into an unclosed fence (#5677).
+    prompt = f'"call read_file" first.\n{opener}\n> use run_command\n"call request_decision"'
+    assert _prompt_missing_tools(prompt, _FENCE_LEAD, RESEARCHER_TOOLS) == ["run_command", "request_decision"]
+    # Quotes BEFORE the unclosed opener are still content; a closed fence earlier is still skipped.
+    closed_then_open = f'```\nread_file\n```\n"use read_file"\n{opener}\n"call run_command"'
+    assert _prompt_missing_tools(closed_then_open, _FENCE_LEAD, RESEARCHER_TOOLS) == ["run_command"]
 
 
 def test_inline_backticks_are_not_a_fence():

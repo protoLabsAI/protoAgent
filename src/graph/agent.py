@@ -987,6 +987,9 @@ _FENCED_BLOCK_RE = re.compile(
 
 _BLOCKQUOTE_LINE_RE = re.compile(r"^[ ]{0,3}>[^\r\n]*", re.MULTILINE)
 _QUOTED_SPAN_RE = re.compile(r'"[^"\r\n]*"|“[^”\r\n]*”')
+# A fence opener left over once closed blocks are gone: it is UNCLOSED, so everything from
+# it on stays fully scanned — quote/blockquote stripping must not reach inside it.
+_UNCLOSED_FENCE_RE = re.compile(r"^[ ]{0,3}(?:`{3,}|~{3,})", re.MULTILINE)
 
 
 def _prompt_missing_tools(prompt: str, lead_tool_names, sub_tool_names) -> list[str]:
@@ -1006,11 +1009,14 @@ def _prompt_missing_tools(prompt: str, lead_tool_names, sub_tool_names) -> list[
     that, a self-improvement review was refused because the finished goal's JSON record
     happened to name ``request_decision`` (#5677). Markdown blockquote lines and
     same-line closed double quotes (straight or curly) also carry data (#5799).
-    Unclosed fences or quotes hide nothing; single backticks remain explicit references.
+    Unclosed fences or quotes hide nothing — not even a closed quote or blockquote inside
+    an unclosed fence (#5677); single backticks remain explicit references.
     """
     text = _FENCED_BLOCK_RE.sub("\n", prompt or "")
-    text = _BLOCKQUOTE_LINE_RE.sub("", text)
-    text = _QUOTED_SPAN_RE.sub(" ", text)
+    unclosed = _UNCLOSED_FENCE_RE.search(text)
+    head, tail = (text[: unclosed.start()], text[unclosed.start() :]) if unclosed else (text, "")
+    head = _BLOCKQUOTE_LINE_RE.sub("", head)
+    text = _QUOTED_SPAN_RE.sub(" ", head) + tail
     gap = {str(n) for n in lead_tool_names} - {str(n) for n in sub_tool_names}
     hits: list[tuple[int, str]] = []
     for name in gap:
