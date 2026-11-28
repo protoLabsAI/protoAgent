@@ -192,16 +192,15 @@ jobs:
           pip install --no-deps -e .
       - uses: astral-sh/setup-uv@v7
         with:
-          # Pinned like ruff/import-linter above, and for a sharper reason: uv's lock
-          # OUTPUT is version-dependent. 0.11.29 and 0.11.13 disagree about how to record
-          # dependency markers (0.11.29 drops `python_full_version < '3.13'` from aiologic
-          # /culsans), so an unpinned `latest` rewrites uv.lock whenever uv ships — the
-          # file then thrashes based on whose uv ran last, and the lockfile check inside
-          # the gate is the thing that notices. 0.11.29 produced the lock currently on main.
-          # To bump: change EVERY pin together — here, prepare-release.yml, and
-          # dependabot-attribution.yml (they must all match), then
-          # run `uv lock` once and commit the result.
-          version: "0.11.29"
+          # Pinned like ruff/import-linter above: uv's lock output is version-dependent.
+          # uv 0.12.22 is the first stable release that writes revision 5. The pin must
+          # write the same lock revision as main; 0.11.29 downgraded it to 3 in release
+          # PRs (#5814). An unpinned latest can also rewrite dependency markers, so the
+          # lockfile thrashes based on whose uv ran last and the gate catches the drift.
+          # To bump: change EVERY pin together — here, prepare-release.yml,
+          # windows-test-durations.yml, dependabot-attribution.yml, and desktop-build.yml —
+          # then run `uv lock` once and commit the result.
+          version: "0.12.22"
       - name: Fast gate (lint only)
         # scripts/gate.py is the ONE repo-owned fast gate — the same command
         # contributors run locally (PROTO.md "Must pass before opening a PR"),
@@ -249,7 +248,7 @@ jobs:
         with:
           # Must match the lint job (and prepare-release.yml): uv's lock output is
           # version-dependent, and `--frozen` compares against what it produced.
-          version: "0.11.29"
+          version: "0.12.22"
       - name: Install dependencies (from uv.lock)
         # PINNED, not resolved: a red PR here means THIS change broke something.
         # CI used to install unpinned while uv.lock held much older versions, so
@@ -349,7 +348,7 @@ jobs:
         with:
           # Must match the lint job (and prepare-release.yml): uv's lock output is
           # version-dependent, and `--frozen` compares against what it produced.
-          version: "0.11.29"
+          version: "0.12.22"
       - name: Install dependencies (from uv.lock)
         # Mirrors the Ubuntu tests job: pinned to the lock (see its note), plus
         # pytest. pytest-split is CI-only and pinned; the committed duration seed
@@ -463,7 +462,7 @@ jobs:
         with:
           # Must match the lint job (and prepare-release.yml): uv's lock output is
           # version-dependent, and `--frozen` compares against what it produced.
-          version: "0.11.29"
+          version: "0.12.22"
       - name: Install dependencies (from uv.lock)
         # Mirror the `tests` job: pinned to the lock, same .venv layout so
         # tests/conftest.py's site.getsitepackages() reorder resolves (#175).
@@ -495,7 +494,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           # Same uv as the other jobs.
-          version: "0.11.29"
+          version: "0.12.22"
       - name: Install the package + test deps (isolated venv)
         working-directory: integrations/zed-acp
         run: |
