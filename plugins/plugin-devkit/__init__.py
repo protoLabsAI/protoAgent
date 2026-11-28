@@ -250,8 +250,9 @@ def _build_scaffold_tool(config: dict | None):
         Use ``with_view="bus"`` for an agent-driven view round trip; True or
         "basic" keeps the basic view. Tests and a usage skill default to on.
 
-        ``with_tests=True`` writes a host-free test suite + CI +
-        requirements-dev + pyproject — use it when scaffolding a STANDALONE-repo
+        ``with_tests=True`` writes a host-free test suite + CI + a release workflow +
+        requirements-dev + pyproject + README + .gitignore, and adds ``repository`` /
+        ``min_protoagent_version`` to the manifest — use it when scaffolding a STANDALONE-repo
         plugin (its own git repo) so it's shippable + green from birth; skip it for a
         plugin bundled inside protoAgent (which rides the host's tests/CI). Pair it
         with ``git_init=True`` for a repo from birth (init + initial commit) when the

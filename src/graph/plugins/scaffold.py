@@ -148,7 +148,7 @@ _BUS_VIEW_STUB = '''
     registry.register_router(data, prefix="/api/plugins/{id}")
 '''
 
-_BUS_PAGE_STUB = '''<!doctype html>
+_BUS_PAGE_STUB = """<!doctype html>
 <html><head><meta charset="utf-8"><title>{name}</title>
 <script>
 window.__base = location.pathname.split('/plugins/')[0];
@@ -181,7 +181,7 @@ async function uploadScreenshot(blob) {{
     return response.json();
 }}
 </script></body></html>
-'''
+"""
 
 _BUS_TEST_STUB = '''"""Agent-driven view contract — runs with the vendored testkit."""
 
@@ -251,7 +251,7 @@ description: >-
   {summary}
 enabled: false
 config_section: {id_us}
-# Event bus (ADR 0039) — topics this plugin broadcasts / listens for (optional, for discovery).
+{release_block}# Event bus (ADR 0039) — topics this plugin broadcasts / listens for (optional, for discovery).
 # An emits entry may also declare its payload shape (typed event contracts, #1636):
 # emits: ["{id_us}.something"]
 #   # - topic: {id_us}.something
@@ -388,6 +388,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -430,6 +431,89 @@ line-length = 120
 target-version = "py311"
 # The vendored testkit must stay byte-identical to protoAgent's copy — never reformat it.
 extend-exclude = ["tests/_plugin_testkit.py"]
+"""
+
+# Release-ready repo (with_tests, #5816) — the manifest's provenance + compat fields.
+# .format(id=, min_version=) — no literal braces.
+_MANIFEST_RELEASE_BLOCK = """# Edit `repository` if this plugin's repo lives somewhere other than protoLabsAI/{id}.
+repository: https://github.com/protoLabsAI/{id}
+min_protoagent_version: "{min_version}"
+"""
+
+# Floor used when the running core's version can't be resolved (e.g. a build with no
+# pyproject or package metadata) — old enough that no real host refuses the plugin.
+_FALLBACK_MIN_VERSION = "0.1.0"
+
+# The thin release caller, modelled on terminal-plugin's. Uses .replace("__ID__", id),
+# NOT .format — the ${{ }} below is GitHub Actions syntax.
+_RELEASE_STUB = """# Release — the thin caller of the shared plugin-release workflow (release-tools@v2).
+#
+# The ritual: bump `version` in protoagent.plugin.yaml AND pyproject.toml, merge a commit
+# titled `chore: release vX.Y.Z` to main (or run this workflow by hand via
+# workflow_dispatch). The reusable workflow tags main HEAD as vX.Y.Z, writes LLM release
+# notes and announces the release; it is idempotent, so a re-run never double-tags.
+# Other pushes to main (feat:, fix:, ci: …) do not release. The repository guard keeps
+# forks from cutting releases.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'protoLabsAI/__ID__' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore: release v'))
+    uses: protoLabsAI/release-tools/.github/workflows/plugin-release.yml@v2
+    secrets: inherit
+"""
+
+# .format(id=, name=, summary=) — no other literal braces.
+_README_STUB = """# {name}
+
+{summary}
+
+A [protoAgent](https://github.com/protoLabsAI/protoAgent) plugin (`{id}`).
+
+## Install
+
+From a running protoAgent, install it from this repo's git URL (pin a release tag):
+
+```bash
+protoagent plugin install https://github.com/protoLabsAI/{id} --ref v0.1.0
+```
+
+or paste the same URL into the console's plugin install. Then enable `{id}`.
+
+## Run the tests
+
+The suite is host-free — it needs no protoAgent checkout:
+
+```bash
+pip install -r requirements-dev.txt && pytest -q
+```
+
+## Release
+
+1. Bump `version` in `protoagent.plugin.yaml` and `pyproject.toml` (keep them equal).
+2. Merge a commit titled `chore: release vX.Y.Z` to `main`.
+
+The Release workflow (`.github/workflows/release.yml`) tags `vX.Y.Z` and publishes the
+release notes. You can also run it by hand from the Actions tab (workflow_dispatch).
+"""
+
+_GITIGNORE_STUB = """__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+dist/
+build/
 """
 
 
@@ -531,6 +615,23 @@ class Scaffolded:
     kind: str = "plugin"  # "plugin" | "comms" | "bundle"
 
 
+def _core_min_version() -> str:
+    """The running core's version as ``X.Y.Z`` — the scaffolded manifest's
+    ``min_protoagent_version``. Reuses the resolver the loader's compat gate reads
+    (``infra.paths.package_version``) so the floor matches what the gate compares
+    against; falls back to ``_FALLBACK_MIN_VERSION`` when it is unresolvable."""
+    try:
+        from infra.paths import package_version
+
+        raw = package_version()
+    except Exception:  # noqa: BLE001 — a scaffold must not fail on version lookup
+        return _FALLBACK_MIN_VERSION
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", (raw or "").strip())
+    if not m or raw.strip().startswith("0.0.0"):
+        return _FALLBACK_MIN_VERSION
+    return ".".join(m.groups())
+
+
 def live_plugins_dir() -> Path:
     """The plugins dir the loader discovers — the default scaffold target."""
     from graph.plugins.installer import live_plugins_dir as _d
@@ -573,7 +674,9 @@ def scaffold_plugin(
     ``with_comms=True`` writes a **communication plugin** (ADR 0029) — a
     ``ChatAdapter`` skeleton on the shared wirer instead of the default tool
     plugin. ``with_tests=True`` also writes a **host-free test suite + CI +
-    requirements-dev + pyproject** so a standalone-repo plugin is green from birth
+    release workflow + requirements-dev + pyproject + README + .gitignore** (and the
+    manifest's ``repository`` / ``min_protoagent_version``) so a standalone-repo plugin
+    is green and release-ready from birth
     (skip it for a plugin bundled inside protoAgent, which uses the host's tests/CI;
     not written for ``with_comms`` plugins, which import the host at module top).
     ``git_init=True`` makes the scaffold a **repo from birth** (ADR 0096 D6): init +
@@ -608,12 +711,12 @@ def scaffold_plugin(
         f'views:\n  - {{ id: main, label: "{name}", icon: Boxes, path: /plugins/{pid}/view }}\n' if with_view else ""
     )
     if bus_view:
-        views_block += (
-            f'emits: ["{pid}.show", "{pid}.reply"]\n'
-            f'subscribes: ["{pid}.show", "{pid}.reply"]\n'
-        )
+        views_block += f'emits: ["{pid}.show", "{pid}.reply"]\nsubscribes: ["{pid}.show", "{pid}.reply"]\n'
+    release_block = _MANIFEST_RELEASE_BLOCK.format(id=pid, min_version=_core_min_version()) if with_tests else ""
     (target / "protoagent.plugin.yaml").write_text(
-        _MANIFEST_STUB.format(id=pid, name=name, summary=summary, id_us=id_us, views_block=views_block)
+        _MANIFEST_STUB.format(
+            id=pid, name=name, summary=summary, id_us=id_us, views_block=views_block, release_block=release_block
+        )
     )
 
     registrations = ""
@@ -644,10 +747,19 @@ def scaffold_plugin(
         (target / "workflows" / f"{pid}.yaml").write_text(_WORKFLOW_STUB.format(id=pid))
         made.append("workflows/")
     if with_tests:
-        _write_test_harness(target, pid=pid, id_us=id_us, name=name)
+        _write_test_harness(target, pid=pid, id_us=id_us, name=name, summary=summary)
         if bus_view:
             (target / "tests" / "test_bus_view.py").write_text(_BUS_TEST_STUB.format(id=pid, id_us=id_us))
-        made += ["tests/", ".github/workflows/ci.yml", "requirements-dev.txt", "pyproject.toml"]
+        made += [
+            "tests/",
+            ".github/workflows/ci.yml",
+            ".github/workflows/release.yml",
+            "requirements-dev.txt",
+            "pyproject.toml",
+            "README.md",
+            ".gitignore",
+            "protoagent.plugin.yaml (repository, min_protoagent_version)",
+        ]
     if git_init:
         _maybe_git_init(target, made)
 
@@ -684,8 +796,9 @@ def _maybe_git_init(target: Path, made: list[str]) -> None:
         made.append(f"(git init failed: {exc})")
 
 
-def _write_test_harness(target: Path, *, pid: str, id_us: str, name: str) -> None:
-    """Write the host-free test suite + CI + dev deps + pyproject (with_tests).
+def _write_test_harness(target: Path, *, pid: str, id_us: str, name: str, summary: str = "") -> None:
+    """Write the host-free test suite + CI + release workflow + dev deps + pyproject +
+    README + .gitignore (with_tests) — a standalone repo that is release-ready from birth.
 
     Vendors ``graph/plugins/testkit.py`` verbatim as ``tests/_plugin_testkit.py`` (single
     source of truth — stdlib-only, so the standalone repo needs no protoAgent dependency),
@@ -709,8 +822,11 @@ def _write_test_harness(target: Path, *, pid: str, id_us: str, name: str) -> Non
     gh = target / ".github" / "workflows"
     gh.mkdir(parents=True)
     (gh / "ci.yml").write_text(_CI_STUB)
+    (gh / "release.yml").write_text(_RELEASE_STUB.replace("__ID__", pid))
     (target / "requirements-dev.txt").write_text(_REQS_DEV_STUB)
     (target / "pyproject.toml").write_text(_PYPROJECT_STUB.format(id=pid))
+    (target / "README.md").write_text(_README_STUB.format(id=pid, name=name, summary=summary or "A protoAgent plugin."))
+    (target / ".gitignore").write_text(_GITIGNORE_STUB)
 
 
 def _render_members(members: list[dict] | None) -> tuple[str, list[str]]:
