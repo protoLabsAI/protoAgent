@@ -178,7 +178,8 @@ def test_scan_flags_a_name_mentioned_both_inside_and_outside_a_fence():
 
 @pytest.mark.parametrize("opener", ["```json", "```", "~~~"])
 def test_unclosed_fence_does_not_hide_later_prose(opener):
-    prompt = f"Record:\n{opener}\n{_FENCED_RECORD}\nThen use read_file on the result."
+    # Keep these references unquoted: closed JSON strings are now content.
+    prompt = f"Record:\n{opener}\nrequest_decision read_file run_command\nThen use read_file on the result."
     assert _prompt_missing_tools(prompt, _FENCE_LEAD, RESEARCHER_TOOLS) == [
         "request_decision",
         "read_file",
@@ -523,3 +524,133 @@ def test_manual_run_with_the_scan_off_starts_the_subagent(monkeypatch):
     """A workflow step: the tool name is in interpolated data, not a request."""
     result, *started = _manual_run(monkeypatch, prompt="Use `pdf_look` on it.", check_prompt_tools=False)
     assert result == "ran" and started == ["Use `pdf_look` on it."]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "missing"),
+    [
+        ("> use read_file", []),
+        ("   > use read_file\r\nSummarize.", []),
+        ("    > use read_file", ["read_file"]),
+        ('Quote "call read_file" here.', []),
+        ("Quote “call read_file” here.", []),
+        ('"call read_file" then read_file.', ["read_file"]),
+        ("“call read_file” then read_file.", ["read_file"]),
+        ("> use read_file\nThen read_file.", ["read_file"]),
+        ('Quote "call read_file', ["read_file"]),
+        ("Quote “call read_file", ["read_file"]),
+        ('Quote "call\nread_file"', ["read_file"]),
+        ("Quote “call\nread_file”", ["read_file"]),
+    ],
+)
+def test_scan_distinguishes_quoted_content_from_requests(prompt, missing):
+    assert _prompt_missing_tools(prompt, ["read_file"], []) == missing
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_missing_tool_override_dispatches_with_warning(monkeypatch, background):
+    called = []
+    mgr = _FakeBackgroundMgr()
+    tools = _task_tools(monkeypatch, all_tools=_lead_tools(["github_pr_diff"]), recorder=called, background_mgr=mgr)
+    args = dict(
+        description="card",
+        prompt="Include `github_pr_diff` in the card.",
+        subagent_type="researcher",
+        run_in_background=background,
+    )
+    refused = _call(tools["task"], **args)
+    assert refused.startswith("Not dispatched:")
+    assert "allow_missing_tools=true" in refused
+    assert called == [] and mgr.spawned == []
+    out = _call(tools["task"], **args, allow_missing_tools=True)
+    warning, result = out.split("\n", 1)
+    assert warning.startswith("Warning:") and "github_pr_diff" in warning
+    assert "allow_missing_tools=true" in warning
+    if background:
+        assert "Background agent started: bg-1" in result
+        assert len(mgr.spawned) == 1
+    else:
+        assert result == "OUT:card"
+        assert len(called) == 1
+
+
+def test_override_preserves_resolved_subagent_tools(monkeypatch):
+    called = []
+    tools = _task_tools(monkeypatch, all_tools=_lead_tools(["github_pr_diff"]), recorder=called)
+    for override in (False, True):
+        _call(
+            tools["task"],
+            description="card",
+            prompt="Write a card.",
+            subagent_type="researcher",
+            allow_missing_tools=override,
+        )
+    _call(
+        tools["task"],
+        description="card",
+        prompt="Include `github_pr_diff`.",
+        subagent_type="researcher",
+        allow_missing_tools=True,
+    )
+    resolved = [
+        [
+            t.name
+            for t in agent_mod._effective_subagent_tools(
+                call["config"], SUBAGENT_REGISTRY[call["subagent_type"]], call["tool_map"]
+            )
+        ]
+        for call in called
+    ]
+    assert len(resolved) == 3
+    assert resolved[0] == resolved[1] == resolved[2]
+    assert "github_pr_diff" not in resolved[2]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_batch_missing_tool_override_is_per_item(monkeypatch, background):
+    called = []
+    mgr = _FakeBackgroundMgr()
+    tools = _task_tools(monkeypatch, all_tools=_lead_tools(["github_pr_diff"]), recorder=called, background_mgr=mgr)
+    spec = dict(prompt="Include `github_pr_diff`.", subagent_type="researcher")
+    out = _call_batch(
+        tools["task_batch"],
+        [dict(spec, description="allowed", allow_missing_tools=True), dict(spec, description="refused")],
+        run_in_background=background,
+    )
+    assert "Warning:" in out and "github_pr_diff" in out
+    assert "Not dispatched:" in out
+    dispatched = mgr.spawned if background else called
+    assert [item["description"] for item in dispatched] == ["allowed"]
+    assert ("bg-1" if background else "OUT:allowed") in out
+
+
+@pytest.mark.parametrize("outcome", ["inline", "detached", "error"])
+def test_override_warning_survives_auto_background(monkeypatch, outcome):
+    mgr = _FakeBackgroundMgr()
+    tools = _task_tools(monkeypatch, all_tools=_lead_tools(["github_pr_diff"]), background_mgr=mgr)
+    monkeypatch.setattr(agent_mod, "_auto_background_seconds", lambda: 0.001)
+
+    async def run(**kwargs):
+        if outcome == "detached":
+            await asyncio.Event().wait()
+        if outcome == "error":
+            raise agent_mod.SubagentError("failed")
+        return "finished"
+
+    monkeypatch.setattr(agent_mod, "_run_subagent", run)
+    out = _call(
+        tools["task"],
+        description="card",
+        prompt="Include `github_pr_diff`.",
+        subagent_type="researcher",
+        allow_missing_tools=True,
+    )
+    warning, result = out.split("\n", 1)
+    assert warning.startswith("Warning:") and "github_pr_diff" in warning
+    if outcome == "detached":
+        assert "background as bg-1" in result
+        assert len(mgr.spawned) == 1
+    elif outcome == "error":
+        assert "failed" in result
+    else:
+        assert result == "finished"
