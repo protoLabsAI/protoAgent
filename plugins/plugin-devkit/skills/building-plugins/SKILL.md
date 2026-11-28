@@ -304,7 +304,11 @@ the whole loop is tool-driven (ADR 0096): scaffold → edit → test → hot-swa
 For a **standalone-repo** plugin (its own git repo, not bundled in protoAgent), pass
 `with_tests=True` (`scaffold_plugin`) / `--tests` (the CLI) to also get a **host-free
 test suite + CI + requirements-dev + pyproject** so the repo is green from birth, and
-`ruff` + `pytest` run in GitHub Actions.
+`ruff` + `pytest` run in GitHub Actions. It is also **release-ready**: a
+`.github/workflows/release.yml` caller of release-tools' `plugin-release.yml@v2`, a
+`README.md`, a `.gitignore`, and `repository` + `min_protoagent_version` in the manifest
+(edit `repository` if the repo isn't `protoLabsAI/<id>`). To release, bump `version` in
+`protoagent.plugin.yaml` and `pyproject.toml` and merge `chore: release vX.Y.Z` to main.
 
 The suite ships a **vendored testkit** (`tests/_plugin_testkit.py`, a verbatim copy of
 `graph/plugins/testkit.py`) so it depends on no running host. The testkit loads the plugin

@@ -119,6 +119,71 @@ def test_scaffold_with_tests_is_shippable(tmp_path):
     assert "test" in ci["jobs"]
     # ...on a GitHub-hosted runner (the org retired Namespace runners).
     assert ci["jobs"]["test"]["runs-on"] == "ubuntu-latest"
+    # ...bounded, so a hung test can't burn the default 6h job budget.
+    assert isinstance(ci["jobs"]["test"]["timeout-minutes"], int)
+
+
+def test_scaffold_with_tests_is_release_ready(tmp_path):
+    """#5816: with_tests also writes the release caller, README, .gitignore and the
+    manifest's repository + min_protoagent_version, all listed in ``made``."""
+    import re
+
+    import yaml
+
+    res = scaffold.scaffold_plugin("Release Ready", with_tests=True, target_dir=str(tmp_path))
+    pdir = tmp_path / "release-ready"
+    manifest = yaml.safe_load((pdir / "protoagent.plugin.yaml").read_text())
+    assert manifest["repository"] == "https://github.com/protoLabsAI/release-ready"
+    assert isinstance(manifest["min_protoagent_version"], str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", manifest["min_protoagent_version"])
+
+    rel = yaml.safe_load((pdir / ".github" / "workflows" / "release.yml").read_text())
+    # PyYAML reads the bare `on:` key as boolean True.
+    triggers = rel.get("on", rel.get(True))
+    assert triggers["push"]["branches"] == ["main"] and "workflow_dispatch" in triggers
+    assert rel["permissions"]["contents"] == "write"
+    job = rel["jobs"]["release"]
+    assert job["uses"] == "protoLabsAI/release-tools/.github/workflows/plugin-release.yml@v2"
+    assert job["secrets"] == "inherit"
+    assert "github.repository == 'protoLabsAI/release-ready'" in job["if"]
+    assert "chore: release v" in job["if"] and "${{" not in job["if"]
+
+    readme = (pdir / "README.md").read_text()
+    assert readme.startswith("# Release Ready")
+    assert "pip install -r requirements-dev.txt && pytest -q" in readme
+    assert "chore: release vX.Y.Z" in readme
+    gitignore = (pdir / ".gitignore").read_text().splitlines()
+    for entry in ("__pycache__/", "*.pyc", ".pytest_cache/", ".ruff_cache/", ".venv/"):
+        assert entry in gitignore
+    for rel_path in (".github/workflows/release.yml", "README.md", ".gitignore"):
+        assert rel_path in res.made
+
+
+def test_scaffold_min_version_tracks_core_with_fallback(monkeypatch):
+    from infra import paths
+
+    monkeypatch.setattr(paths, "package_version", lambda: "1.2.3.dev4")
+    assert scaffold._core_min_version() == "1.2.3"
+    monkeypatch.setattr(paths, "package_version", lambda: "0.0.0")
+    assert scaffold._core_min_version() == scaffold._FALLBACK_MIN_VERSION
+
+    def _boom():
+        raise RuntimeError("no version")
+
+    monkeypatch.setattr(paths, "package_version", _boom)
+    assert scaffold._core_min_version() == scaffold._FALLBACK_MIN_VERSION
+
+
+def test_scaffold_without_tests_writes_no_release_files(tmp_path):
+    import yaml
+
+    res = scaffold.scaffold_plugin("Bundled One", with_tests=False, target_dir=str(tmp_path))
+    pdir = tmp_path / "bundled-one"
+    for rel_path in (".github/workflows/release.yml", "README.md", ".gitignore"):
+        assert not (pdir / rel_path).exists(), rel_path
+        assert rel_path not in res.made
+    manifest = yaml.safe_load((pdir / "protoagent.plugin.yaml").read_text())
+    assert "repository" not in manifest and "min_protoagent_version" not in manifest
 
 
 def test_scaffold_pins_ruff_and_states_import_rule(tmp_path):
