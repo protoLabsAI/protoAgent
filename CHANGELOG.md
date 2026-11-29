@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.263.2] - 2026-11-29
+
+### Removed
+- **Removed the Background agents utility pill (#5834).** Background work remains available in Work, with its live tool feed preserved, and the chat background-work strip still opens the legacy dialog.
+
+- **The bottom-left utility bar no longer shows a Decisions pill (#5833).** Pending decisions already
+  appear in Work's Needs you lane, so the bar keeps Settings, the Feed and any widgets your
+  plugins add. Clicking a decision notification on desktop now opens Work's Needs you section
+  (as it already did on phones) instead of the separate Decisions dialog.
+
+- **The bottom-left utility bar no longer shows a Search commands button (#5831).** The bar now holds
+  Settings, the Feed and any widgets your plugins add, while the command palette is redesigned.
+  The palette still opens with ⌘⇧K (Ctrl-Shift-K on Windows/Linux), and the phone header's
+  search button is unchanged.
+
 ## [0.263.1] - 2026-11-28
 
 ### Changed

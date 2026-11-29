@@ -1,1 +1,0 @@
-- **Removed the Background agents utility pill.** Background work remains available in Work, with its live tool feed preserved, and the chat background-work strip still opens the legacy dialog.
