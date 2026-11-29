@@ -2,7 +2,7 @@
 //!
 //! While the app runs — window open or closed to the tray — this reads the local hub's
 //! operator event stream (`GET /api/events`, the same one the console holds) with the
-//! shell's own credential and shows every `notice` event as a native notification. It is
+//! shell's own credential and shows `notice` events as native notifications. It is
 //! deliberately not a second channel (D8): no new hub route, no push binding, and nothing
 //! that depends on WKWebView/WebView2 supporting Web Push or on webview timers staying
 //! alive while the window is hidden.
@@ -16,6 +16,10 @@
 //! * **Across launches.** The cursor and the shown ids are saved next to the app's data, so
 //!   a relaunch resumes instead of repeating a day's worth of still-valid notices.
 //! * **Once per notice.** Replay can re-deliver, so presentation is keyed on the notice id.
+//! * **Routine results stay quiet.** A `review` notice (a scheduled job's result card) is
+//!   read, moves the cursor and is marked seen, but raises no banner (`presents_natively`):
+//!   it already lands in its chat card, the in-app toast, Home and Work, and a pop-up for
+//!   every fire only needs dismissing. Decisions (`question`) and `notify` still show.
 //! * **Expiry.** A notice past its `expires_at` (UTC Unix seconds) is skipped: replaying
 //!   an hour-old "needs a decision" after a long sleep helps nobody.
 //! * **Generic text.** The banner never carries the notice's own text; the operator opens
@@ -69,12 +73,18 @@ impl Notice {
     }
 }
 
-/// The banner text for a notice kind. Generic on purpose (ADR 0135 W2): the notice's own
-/// text can quote a chat, and a banner is readable on a locked screen.
+/// Whether a notice kind raises a native banner. `review` — the notice the server posts
+/// with every scheduled result card — does not: the result is already in the console (its
+/// chat card, Home, Work) and the banner gives the operator nothing to act on.
+fn presents_natively(kind: &str) -> bool {
+    kind != "review"
+}
+
+/// The banner text for a notice kind that `presents_natively`. Generic on purpose (ADR 0135
+/// W2): the notice's own text can quote a chat, and a banner is readable on a locked screen.
 fn body_for(kind: &str) -> &'static str {
     match kind {
         "question" => "An agent needs a decision from you.",
-        "review" => "There is a result ready to review.",
         _ => "There is a new notice in the console.",
     }
 }
@@ -588,6 +598,19 @@ impl Default for Backoff {
     }
 }
 
+/// Handle one frame: advance the cursor, and present the notice it carries if it is new,
+/// live and a kind that `presents_natively`. A quiet kind is still claimed and saved, so a
+/// replay of the same notice id shows nothing either.
+fn deliver<P: Presenter>(frame: &SseFrame, now: f64, tracker: &mut Tracker, journal: &mut Journal, presenter: &mut P) {
+    if let Some(notice) = tracker.accept(frame, now) {
+        if presents_natively(&notice.kind) {
+            presenter.present(&notice);
+        }
+        // Saved per claimed notice, so a crash cannot make the next run repeat it.
+        journal.save(tracker);
+    }
+}
+
 /// One connection: open the stream (resuming from the tracker's cursor), present notices
 /// until it ends. Returns whether the stream was opened, and why it stopped.
 async fn stream_once<P: Presenter>(
@@ -632,11 +655,7 @@ async fn stream_once<P: Presenter>(
         // Same split-character care as chat_stream: decode only complete UTF-8.
         let text = crate::take_utf8(&mut pending);
         for frame in parser.feed(&text) {
-            if let Some(notice) = tracker.accept(&frame, now_unix()) {
-                presenter.present(&notice);
-                // Saved per shown notice, so a crash cannot make the next run repeat it.
-                journal.save(tracker);
-            }
+            deliver(&frame, now_unix(), tracker, journal, presenter);
             if std::mem::take(&mut tracker.rewind) {
                 // Drop the rest of this connection: its live frames would move the cursor
                 // forward again, past what the rewind is about to replay.
@@ -912,10 +931,18 @@ mod tests {
         assert_eq!(native_id("abc"), native_id("abc"));
         assert_ne!(native_id("abc"), native_id("abd"));
         assert_eq!(native_id(""), 0x011c_9dc5); // FNV-1a offset basis, folded
-        for kind in ["notify", "question", "review", "something-new"] {
+        for kind in ["notify", "question", "something-new"] {
             assert!(!body_for(kind).is_empty());
         }
-        assert_ne!(body_for("question"), body_for("review"));
+        assert_ne!(body_for("question"), body_for("notify"));
+    }
+
+    #[test]
+    fn only_review_notices_stay_off_the_native_banner() {
+        assert!(!presents_natively("review"));
+        for kind in ["question", "notify", "", "something-new"] {
+            assert!(presents_natively(kind), "{kind}");
+        }
     }
 
     #[test]
@@ -1099,6 +1126,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_review_notice_moves_the_cursor_but_shows_no_banner() {
+        let dir = std::env::temp_dir().join(format!("notices-review-{}-{}", std::process::id(), now_unix()));
+        let path = dir.join("notices.json");
+        let mut journal = Journal::new(Some(path.clone()));
+        let mut tracker = journal.load();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut presenter = Collect { got: got.clone(), stop, stop_after: String::new() };
+
+        let review = &frames(&notice_frame(5, "R", "review", "/app/?session=s", 2000.0))[0];
+        deliver(review, 1000.0, &mut tracker, &mut journal, &mut presenter);
+        assert!(got.lock().unwrap().is_empty(), "a scheduled result raises no banner");
+        assert_eq!(tracker.last_seq, Some(5), "the cursor still moves past the frame");
+        assert!(tracker.seen.contains("R"));
+        assert!(!tracker.dirty, "claimed and saved, like a shown notice");
+
+        // Replayed under the same seq and a later one, in this run and the next: still nothing.
+        deliver(review, 1000.0, &mut tracker, &mut journal, &mut presenter);
+        let later = &frames(&notice_frame(9, "R", "review", "/app/?session=s", 2000.0))[0];
+        deliver(later, 1000.0, &mut tracker, &mut journal, &mut presenter);
+        assert!(got.lock().unwrap().is_empty());
+        assert_eq!(tracker.last_seq, Some(9));
+        journal.save(&mut tracker); // what `run` does when the connection ends
+        let mut next = Journal::new(Some(path.clone())).load();
+        assert_eq!(next.last_seq, Some(9));
+        assert_eq!(next.accept(later, 1000.0), None, "seen by the previous run");
+
+        // Decisions and notify notices still reach the presenter.
+        let question = &frames(&notice_frame(10, "Q", "question", "/app/?session=s", 2000.0))[0];
+        let notify = &frames(&notice_frame(11, "N", "notify", "", 2000.0))[0];
+        deliver(question, 1000.0, &mut tracker, &mut journal, &mut presenter);
+        deliver(notify, 1000.0, &mut tracker, &mut journal, &mut presenter);
+        assert_eq!(*got.lock().unwrap(), vec!["Q".to_string(), "N".to_string()]);
+        assert!(got.lock().unwrap().iter().all(|id| id != "R"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Serve one canned SSE body per connection, closing after each (a dropped
     /// connection). Returns the lower-cased request head of every connection.
     fn fake_hub(bodies: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -1140,7 +1205,7 @@ mod tests {
             ": connected\n\n{}{}{}",
             notice_frame(6, "A", "question", "/app/?session=s", later),
             notice_frame(7, "stale", "notify", "", earlier),
-            notice_frame(8, "B", "review", "", later),
+            notice_frame(8, "B", "notify", "", later),
         );
         let (url, hub) = fake_hub(vec![first, second]);
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -1191,7 +1256,7 @@ mod tests {
                 format!(
                     "{}{}",
                     notice_frame(95, "P", "question", "/app/?session=s", later),
-                    notice_frame(96, "Q", "review", "", later),
+                    notice_frame(96, "Q", "notify", "", later),
                 ),
             ],
             "Q",
