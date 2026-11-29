@@ -19,6 +19,14 @@ const BODY = Array.from({ length: 60 }, (_, i) => `Result line ${i + 1} of the d
 const TAIL_MARKER = "TAIL-OF-THE-REPLY-42";
 const FULL = `# Delegate reply\n\n${BODY}\n\n${TAIL_MARKER}`;
 
+// The utility-bar pill is gone; Work's Background section opens from the command palette.
+async function openWorkBackground(page: import("@playwright/test").Page) {
+  await expect(page.getByTestId("header-menu")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Shift+k");
+  await page.locator(".pl-cmdk-commands__input").fill("Work: Background agents");
+  await page.getByRole("option", { name: "Work: Background agents", exact: true }).click();
+}
+
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
 test("copies a job's full result, tail included", async ({ page }) => {
@@ -50,7 +58,7 @@ test("copies a job's full result, tail included", async ({ page }) => {
 
   await page.goto("/app/", { waitUntil: "load" });
 
-  await page.getByRole("button", { name: /^Background agents/ }).click();
+  await openWorkBackground(page);
   const work = page.locator('.work-view[data-frame="modal"]');
   await expect(work.getByRole("button", { name: /Work sections/ })).toContainText("Doing now");
   await work.locator(".work-row", { hasText: "delegate → andrew" }).click();
@@ -92,7 +100,7 @@ test("a job with no result and no tools has no result controls", async ({ page }
   );
 
   await page.goto("/app/", { waitUntil: "load" });
-  await page.getByRole("button", { name: /^Background agents/ }).click();
+  await openWorkBackground(page);
 
   const work = page.locator('.work-view[data-frame="modal"]');
   await work.locator(".work-row", { hasText: "finished with an empty reply" }).click();

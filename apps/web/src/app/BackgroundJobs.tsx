@@ -1,8 +1,8 @@
-import { Dialog, Tooltip, useToast } from "@protolabsai/ui/overlays";
-import { Spinner, StatusDot } from "@protolabsai/ui/data";
+import { Dialog, useToast } from "@protolabsai/ui/overlays";
+import { Spinner } from "@protolabsai/ui/data";
 import { Accordion, AccordionItem } from "@protolabsai/ui/navigation";
-import { Button, Count } from "@protolabsai/ui/primitives";
-import { ArrowUpRight, Bot, Check, CheckCircle2, Copy, Square, Trash2, Workflow, XCircle } from "lucide-react";
+import { Button } from "@protolabsai/ui/primitives";
+import { ArrowUpRight, Check, CheckCircle2, Copy, Square, Trash2, Workflow, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { jobIdOf } from "../chat/backgroundJobStore";
@@ -23,50 +23,21 @@ import {
   nowIso,
   restoreRemoved,
   revertCancel,
-  unreadJobIds,
   type ProgressTool,
 } from "./background-jobs";
-import { readKey, writeKey } from "../lib/storage";
 import { BackgroundToolFeed, recordBackgroundProgress, useBackgroundProgress } from "./BackgroundToolFeed";
 
-// Background-jobs UtilityBar pill + dialog (ADR 0050 Phase 3 / ADR 0051). Hydrates from
-// GET /api/background, then tracks live via the bus: `background.{started,completed}` for
-// lifecycle and `background.progress` for a running job's tool-by-tool feed. The pill shows
-// a pulsing dot + count while jobs run and an unread dot when jobs finish. The pill opens
-// Work; the retained legacy dialog (also opened by the chat strip) lists each
-// job's status, elapsed, live tool activity, result (markdown), and a Stop control for
-// running jobs. (Pure helpers live in ./background-jobs — react-dom-free + unit-tested.)
-
-// localStorage (not sessionStorage): unlike BackgroundWatch's per-tab "already toasted"
-// dedup, this is the durable badge itself (#2692) — it must survive a full browser
-// restart, since a job can finish while nothing is open at all.
-const SEEN_KEY = "protoagent.bgjobs.seen";
-
-function seenSet(): Set<string> {
-  try {
-    return new Set(JSON.parse(readKey("local", SEEN_KEY) || "[]"));
-  } catch {
-    return new Set();
-  }
-}
-
-function markSeen(ids: string[]) {
-  if (!ids.length) return;
-  try {
-    const s = seenSet();
-    for (const id of ids) s.add(id);
-    writeKey("local", SEEN_KEY, JSON.stringify([...s].slice(-300)));
-  } catch {
-    /* best-effort */
-  }
-}
+// Headless background-jobs bridge plus the legacy dialog (ADR 0050 / ADR 0051).
+// Hydrates from GET /api/background and tracks lifecycle events via the bus.
+// The background.progress subscription feeds both Work and the legacy dialog,
+// which the chat's background-work strip opens through backgroundJobsRequest.
+// Pure helpers live in ./background-jobs.
 
 export function BackgroundJobs() {
   const [enabled, setEnabled] = useState(false);
   const [jobs, setJobs] = useState<Record<string, BackgroundJobDTO>>({});
   const progress = useBackgroundProgress((state) => state.jobs);
   const [open, setOpen] = useState(false);
-  const [seen, setSeen] = useState<Set<string>>(() => seenSet());
   const [, setTick] = useState(0); // re-render for live elapsed while open
   const toast = useToast();
 
@@ -80,8 +51,8 @@ export function BackgroundJobs() {
       .then((d) => {
         setEnabled(!!d.enabled);
         // The list is one page. A RUNNING job it doesn't mention (an older one paged out,
-        // or a start the bus delivered first) stays: dropping it would blink the pill's
-        // count and the dialog row until the next event re-added it. Finished jobs are
+        // or a start the bus delivered first) stays: dropping it would blink the
+        // dialog row until the next event re-added it. Finished jobs are
         // the list's to own — a delete or clear elsewhere must drop them here too.
         setJobs((prev) => {
           const m: Record<string, BackgroundJobDTO> = {};
@@ -94,19 +65,13 @@ export function BackgroundJobs() {
         });
       })
       .catch(() => {
-        /* feature off / unreachable — the pill stays hidden */
+        /* feature off / unreachable — retain the last known registry */
       });
   }, []);
 
-  // Hydrate on mount, then again whenever the event bus (re)connects. The reconnect
-  // refetch is what makes the pill appear WITHOUT a manual reload when the backend wasn't
-  // reachable at first paint: the shell (and this widget) mounts immediately while a cold
-  // sidecar is still warming up — the BootGate splash only overlays it — so the one-shot
-  // mount fetch can fail (connection refused) before the engine is up, and nothing else
-  // re-fetches the *existence* of the feature. `onConnectionChange` fires the current state
-  // immediately and on every transition; we refetch on each connect (also refreshing after
-  // a server restart). The plain mount call covers token-gated setups where the SSE bus
-  // can't authenticate but plain HTTP can.
+  // Hydrate on mount and reconnect, including when the sidecar wasn't ready at
+  // first paint. The mount call also covers token-gated setups where plain HTTP
+  // can authenticate but the SSE bus cannot.
   useEffect(() => {
     hydrate();
     return onConnectionChange((c) => {
@@ -171,11 +136,7 @@ export function BackgroundJobs() {
         completed_at: nowIso(),
       });
       // The event's `result` is the trimmed preview — pull the durable full result so
-      // "show result" renders the entire report, not the …[truncated] copy. `unread`
-      // is derived from `jobs` below (not bumped here), so a completion whose live
-      // event never arrived — evicted from the replay ring, or the client wasn't
-      // connected — still shows unread once THIS hydrate (or the next reconnect's)
-      // picks it up (#2692).
+      // "show result" renders the entire report, not the …[truncated] copy.
       hydrate();
     });
 
@@ -186,7 +147,7 @@ export function BackgroundJobs() {
     };
   }, [hydrate]);
 
-  // Opened from outside the pill — the chat's "background work" strip bumps this counter.
+  // The chat's "background work" strip bumps this counter to open the legacy dialog.
   const openRequest = useUI((st) => st.backgroundJobsRequest);
   useEffect(() => {
     if (!openRequest) return;
@@ -197,17 +158,6 @@ export function BackgroundJobs() {
   const list = useMemo(() => Object.values(jobs).sort(byRecency), [jobs]);
   const running = list.filter((j) => j.status === "running").length;
   const finished = list.length - running;
-  const unreadIds = useMemo(() => unreadJobIds(list, seen), [list, seen]);
-  const unread = unreadIds.length;
-
-  // Hover popover copy (matches the Inbox/Activity widgets), reflecting live state.
-  const info =
-    running > 0
-      ? `${running} background agent${running === 1 ? "" : "s"} running`
-      : unread > 0
-        ? `${unread} finished — click to review`
-        : "Background agents — work running on its own";
-
   // Tick the elapsed clock once a second while the dialog is open and work runs.
   useEffect(() => {
     if (!open || running === 0) return;
@@ -272,69 +222,40 @@ export function BackgroundJobs() {
 
   if (!enabled && list.length === 0) return null;
 
-  return (
-    <>
-      <Tooltip label={info}>
-        <Button
-          // A square icon button only when it holds just the icon: with the running count
-          // beside the status dot, a fixed square would squeeze the indicator.
-          icon={running === 0}
-          size="xs"
-          variant="ghost"
-          type="button"
-          className={`bg-jobs-pill${running > 0 ? " bg-jobs-pill--running" : ""}`}
-          onClick={() => {
-            useUI.getState().openSurfaceModal("work", { section: "background" });
-            // Persist past this session (#2692) — a reload must not re-show a badge
-            // for a job the user already reviewed.
-            markSeen(unreadIds);
-            setSeen(seenSet());
-            hydrate(); // fetch the FULL results when the panel opens (replaces any live previews)
-          }}
-          aria-label={`Background agents${running ? ` — ${running} running` : ""}`}
-          data-testid="background-jobs-pill"
-        >
-          {running > 0 ? <StatusDot status="info" pulse /> : <Bot size={13} />}
-          {running > 0 ? <Count>{running}</Count> : null}
-          {unread > 0 ? <span className="bg-jobs-unread" aria-label={`${unread} finished`} /> : null}
-        </Button>
-      </Tooltip>
-      {open ? (
-        <Dialog open padding="roomy" onClose={() => setOpen(false)} title="Background agents" width="min(640px, 94vw)">
-          {list.length === 0 ? (
-            <p className="bg-jobs-empty">No background agents have run yet.</p>
-          ) : (
-            <>
-              {finished > 0 ? (
-                <div className="bg-jobs-toolbar">
-                  {/* Ghost, not danger: this standing bulk-clear is visible at the top of
-                      the list whenever any job has finished, so it stays quiet while the
-                      per-row destructive icons (stop/delete) carry the danger emphasis —
-                      matching the old control, which was neutral-bordered and only
-                      reddened on hover. */}
-                  <Button size="sm" variant="ghost" onClick={clearFinished}>
-                    <Trash2 size={12} /> Clear finished ({finished})
-                  </Button>
-                </div>
-              ) : null}
-              <Accordion className="bg-jobs-list">
-                {list.map((j) => (
-                  <BgJobRow
-                    key={j.id}
-                    job={j}
-                    tools={progress[j.id] || []}
-                    onStop={stop}
-                    onDelete={del}
-                    onJumpToChat={jumpToChat}
-                  />
-                ))}
-              </Accordion>
-            </>
-          )}
-        </Dialog>
-      ) : null}
-    </>
-  );
+  return open ? (
+    <Dialog open padding="roomy" onClose={() => setOpen(false)} title="Background agents" width="min(640px, 94vw)">
+      {list.length === 0 ? (
+        <p className="bg-jobs-empty">No background agents have run yet.</p>
+      ) : (
+        <>
+          {finished > 0 ? (
+            <div className="bg-jobs-toolbar">
+              {/* Ghost, not danger: this standing bulk-clear is visible at the top of
+                  the list whenever any job has finished, so it stays quiet while the
+                  per-row destructive icons (stop/delete) carry the danger emphasis —
+                  matching the old control, which was neutral-bordered and only
+                  reddened on hover. */}
+              <Button size="sm" variant="ghost" onClick={clearFinished}>
+                <Trash2 size={12} /> Clear finished ({finished})
+              </Button>
+            </div>
+          ) : null}
+          <Accordion className="bg-jobs-list">
+            {list.map((j) => (
+              <BgJobRow
+                key={j.id}
+                job={j}
+                tools={progress[j.id] || []}
+                onStop={stop}
+                onDelete={del}
+                onJumpToChat={jumpToChat}
+              />
+            ))}
+          </Accordion>
+        </>
+      )}
+    </Dialog>
+  ) : null;
 }
 
 export function BgJobRow({
