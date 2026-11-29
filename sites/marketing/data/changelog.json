@@ -1,5 +1,14 @@
 [
   {
+    "version": "v0.263.2",
+    "date": "2026-11-29",
+    "changes": [
+      "Removed the Background agents utility pill (#5834).",
+      "The bottom-left utility bar no longer shows a Decisions pill (#5833).",
+      "The bottom-left utility bar no longer shows a Search commands button (#5831)."
+    ]
+  },
+  {
     "version": "v0.263.1",
     "date": "2026-11-28",
     "changes": [
