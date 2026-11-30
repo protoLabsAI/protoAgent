@@ -1,0 +1,1 @@
+- **Workflows gains Studio, Runs and Gallery tabs.** Paused gates and run history now live under Runs with a live paused-run count; opening history returns to Studio. Gallery shows a placeholder for the upcoming recipe gallery.

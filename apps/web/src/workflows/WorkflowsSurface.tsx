@@ -1,7 +1,7 @@
 import "./workflows.css";
 
 import { DropdownSelect, Input, Textarea } from "@protolabsai/ui/forms";
-import { Button } from "@protolabsai/ui/primitives";
+import { Button, Empty } from "@protolabsai/ui/primitives";
 import {
   useMutation,
   useQuery,
@@ -24,7 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { StagePanel } from "../app/ErrorBoundary";
-import { PanelHeader } from "@protolabsai/ui/navigation";
+import { PanelHeader, Tabs } from "@protolabsai/ui/navigation";
 import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
 import {
@@ -262,6 +262,8 @@ function WorkflowsBody() {
   const queryClient = useQueryClient();
   const { data: wfData } = useSuspenseQuery(workflowsQuery());
   const { data: subData } = useSuspenseQuery(subagentsQuery());
+  const { data: pausedData } = useQuery(workflowRunsQuery());
+  const [tab, setTab] = useState("studio");
   const workflows = wfData.workflows;
   const subagentNames = (subData.subagents || []).map((s) => s.name).filter(Boolean);
 
@@ -369,147 +371,190 @@ function WorkflowsBody() {
 
   return (
     <>
-      <PanelHeader
-        title="Workflows"
-        kicker={`step-by-step recipes the engine runs over subagents · ${workflows.length} recipe${workflows.length === 1 ? "" : "s"}`}
-        actions={
-          <>
-            <Button
-              icon
-              variant="ghost"
-              type="button"
-              onClick={() => (building ? closeBuilder() : setBuilding(true))}
-              title="New workflow"
-            >
-              <Plus size={16} />
-            </Button>
-            <Button icon variant="ghost" type="button" onClick={() => void invalidateWorkflows()} title="Refresh">
-              <RefreshCw size={16} />
-            </Button>
-          </>
-        }
-      />
+      <div>
+        <PanelHeader
+          title="Workflows"
+          kicker={`step-by-step recipes the engine runs over subagents · ${workflows.length} recipe${workflows.length === 1 ? "" : "s"}`}
+          actions={
+            <>
+              <Button variant="ghost" type="button" disabled>Import</Button>
+              <Button
+                variant="ghost"
+                type="button"
+                onClick={() => {
+                  setTab("studio");
+                  if (building) closeBuilder();
+                  else setBuilding(true);
+                }}
+                title="New workflow"
+              >
+                <Plus size={16} /> New workflow
+              </Button>
+              <Button icon variant="ghost" type="button" onClick={() => void invalidateWorkflows()} title="Refresh">
+                <RefreshCw size={16} />
+              </Button>
+            </>
+          }
+        />
 
-      <div className="stage-body">
-        {building ? (
-          <WorkflowBuilder
-            subagents={subagentNames}
-            initial={editRecipe ?? undefined}
-            onCancel={closeBuilder}
-            onSaved={(name) => {
-              closeBuilder();
-              invalidateWorkflows();
-              setSelected(name);
-            }}
-            onTest={(name) => {
-              // Save & test (S3): same as save, but once the refreshed list
-              // carries the recipe, seed its run-form defaults too.
-              closeBuilder();
-              setTestIntent(name);
-              invalidateWorkflows();
-              setSelected(name);
-            }}
+        <div onKeyDown={(event) => {
+          // DS Tabs handles the compact menu; add arrow navigation to its wide strip.
+          const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+          const index = tabs.indexOf(event.target as HTMLButtonElement);
+          if (index < 0) return;
+          let next: number;
+          if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+          else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === "Home") next = 0;
+          else if (event.key === "End") next = tabs.length - 1;
+          else return;
+          event.preventDefault();
+          tabs[next].focus();
+          tabs[next].click();
+        }}>
+          <Tabs
+            active={tab}
+            onSelect={setTab}
+            responsive
+            ariaLabel="Workflow sections"
+            items={[
+              { id: "studio", label: "Studio" },
+              { id: "runs", label: "Runs", badge: pausedData?.runs.length ?? 0 },
+              { id: "gallery", label: "Gallery" },
+            ]}
           />
-        ) : (
-          <>
-            <PendingGates excludeRunId={activeRunId} />
-
-            {!workflows.length ? (
-              <div className="subagent-row">
-                <div>
-                  <strong>No workflows registered</strong>
-                  <span>Drop a recipe in the workflows directory, or have the agent save one.</span>
+        </div>
+      </div>
+      <div className="stage-body">
+        {/* Keep drafts and live run observers alive across tab changes. */}
+        <div hidden={tab !== "studio"}>
+          {building ? (
+            <WorkflowBuilder
+              subagents={subagentNames}
+              initial={editRecipe ?? undefined}
+              onCancel={closeBuilder}
+              onSaved={(name) => {
+                closeBuilder();
+                invalidateWorkflows();
+                setSelected(name);
+              }}
+              onTest={(name) => {
+                // Save & test (S3): same as save, but once the refreshed list
+                // carries the recipe, seed its run-form defaults too.
+                closeBuilder();
+                setTestIntent(name);
+                invalidateWorkflows();
+                setSelected(name);
+              }}
+            />
+          ) : (
+            <>
+              {!workflows.length ? (
+                <div className="subagent-row">
+                  <div>
+                    <strong>No workflows registered</strong>
+                    <span>Drop a recipe in the workflows directory, or have the agent save one.</span>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="workflow-picker">
-                <label className="field">
-                  <span>Recipe</span>
-                  <DropdownSelect
-                    value={selectedName}
-                    onValueChange={(v) => selectRecipe(v)}
-                    options={workflows.map((w) => ({ value: w.name, label: w.name }))}
-                  />
-                </label>
-                {current ? (
-                  <div className="workflow-picker-actions">
+              ) : (
+                <div className="workflow-picker">
+                  <label className="field">
+                    <span>Recipe</span>
+                    <DropdownSelect
+                      value={selectedName}
+                      onValueChange={(v) => selectRecipe(v)}
+                      options={workflows.map((w) => ({ value: w.name, label: w.name }))}
+                    />
+                  </label>
+                  {current ? (
+                    <div className="workflow-picker-actions">
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        onClick={() => edit.mutate(current.name)}
+                        loading={edit.isPending}
+                        title="Edit this workflow"
+                      >
+                        {edit.isPending ? null : <Pencil size={14} />} Edit
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        onClick={() => remove.mutate(current.name)}
+                        title="Delete this workflow"
+                      >
+                        <Trash2 size={14} /> Delete
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {edit.isError ? <p className="workflow-failed">{errMsg(edit.error)}</p> : null}
+
+              {current ? (
+                <>
+                  {current.description ? <p className="workflow-desc">{current.description}</p> : null}
+
+                  {!activeRunId ? <RecipeLanes steps={current.steps} /> : null}
+
+                  {current.inputs.length ? (
+                    <div className="subagent-grid">
+                      {current.inputs.map((inp) => (
+                        <label className="field" key={inp.name} title={inp.description || undefined}>
+                          <span>
+                            {inp.name}
+                            {inp.required ? " *" : ""}
+                            {inp.type === "object" || inp.type === "array" ? " (JSON)" : ""}
+                          </span>
+                          <Input
+                            value={inputs[inp.name] ?? ""}
+                            onChange={(event) => setInputs((prev) => ({ ...prev, [inp.name]: event.target.value }))}
+                            placeholder={
+                              inp.description ||
+                              (inp.default != null
+                                ? `default: ${String(inp.default)}`
+                                : inp.required
+                                  ? "required"
+                                  : "optional")
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="panel-actions">
                     <Button
-                      variant="ghost"
+                      variant="primary"
                       type="button"
-                      onClick={() => edit.mutate(current.name)}
-                      loading={edit.isPending}
-                      title="Edit this workflow"
+                      onClick={doRun}
+                      loading={start.isPending}
+                      disabled={missingRequired.length > 0}
+                      title={missingRequired.length ? `missing: ${missingRequired.join(", ")}` : "Run workflow"}
                     >
-                      {edit.isPending ? null : <Pencil size={14} />} Edit
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      type="button"
-                      onClick={() => remove.mutate(current.name)}
-                      title="Delete this workflow"
-                    >
-                      <Trash2 size={14} /> Delete
+                      {start.isPending ? null : <Play size={16} />}
+                      Run
                     </Button>
                   </div>
-                ) : null}
-              </div>
-            )}
-            {edit.isError ? <p className="workflow-failed">{errMsg(edit.error)}</p> : null}
+                  {start.isError ? <p className="workflow-failed">{errMsg(start.error)}</p> : null}
+                </>
+              ) : null}
 
-            {current ? (
-              <>
-                {current.description ? <p className="workflow-desc">{current.description}</p> : null}
-
-                {!activeRunId ? <RecipeLanes steps={current.steps} /> : null}
-
-                {current.inputs.length ? (
-                  <div className="subagent-grid">
-                    {current.inputs.map((inp) => (
-                      <label className="field" key={inp.name} title={inp.description || undefined}>
-                        <span>
-                          {inp.name}
-                          {inp.required ? " *" : ""}
-                          {inp.type === "object" || inp.type === "array" ? " (JSON)" : ""}
-                        </span>
-                        <Input
-                          value={inputs[inp.name] ?? ""}
-                          onChange={(event) => setInputs((prev) => ({ ...prev, [inp.name]: event.target.value }))}
-                          placeholder={
-                            inp.description ||
-                            (inp.default != null
-                              ? `default: ${String(inp.default)}`
-                              : inp.required
-                                ? "required"
-                                : "optional")
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                ) : null}
-
-                <div className="panel-actions">
-                  <Button
-                    variant="primary"
-                    type="button"
-                    onClick={doRun}
-                    loading={start.isPending}
-                    disabled={missingRequired.length > 0}
-                    title={missingRequired.length ? `missing: ${missingRequired.join(", ")}` : "Run workflow"}
-                  >
-                    {start.isPending ? null : <Play size={16} />}
-                    Run
-                  </Button>
-                </div>
-                {start.isError ? <p className="workflow-failed">{errMsg(start.error)}</p> : null}
-              </>
-            ) : null}
-
-            {activeRunId ? <RunTimeline runId={activeRunId} onClose={() => setActiveRunId(null)} /> : null}
-
-            <RunHistory activeRunId={activeRunId} onOpen={(runId) => setActiveRunId(runId)} />
-          </>
-        )}
+              {activeRunId ? <RunTimeline runId={activeRunId} onClose={() => setActiveRunId(null)} /> : null}
+            </>
+          )}
+        </div>
+        <div hidden={tab !== "runs"}>
+          <PendingGates excludeRunId={activeRunId} />
+          <RunHistory activeRunId={activeRunId} onOpen={(runId) => {
+            closeBuilder();
+            setActiveRunId(runId);
+            setTab("studio");
+          }} />
+        </div>
+        <div hidden={tab !== "gallery"}>
+          <Empty title="Recipe gallery coming soon" />
+        </div>
       </div>
     </>
   );
