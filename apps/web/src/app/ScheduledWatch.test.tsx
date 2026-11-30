@@ -175,9 +175,8 @@ describe("ScheduledWatch", () => {
     expect(messagesOf(origin)).toEqual([{ ...card, createdAt: expect.any(Number) }]);
     expect(messagesOf(home)).toEqual([]);
     expect(mocks.toast).toHaveBeenCalledWith({ tone: "success", title: "Scheduled task ran", message: "Job job-1" });
-    expect(mocks.notifyIfHidden).toHaveBeenCalledWith(
-      "Scheduled task ran", "Job job-1", undefined, { notice: true, noticeId: "notice-1" },
-    );
+    // A routine scheduled result raises no OS notification (only the in-app toast).
+    expect(mocks.notifyIfHidden).not.toHaveBeenCalled();
 
     // The replay ring re-delivering the same fire adds nothing.
     emit(data);
@@ -196,6 +195,14 @@ describe("ScheduledWatch", () => {
     emit(fire(chat, { notice_id: "notice-replayed" }));
     expect(messagesOf(chat)).toEqual([expect.objectContaining({ scheduled: expect.objectContaining({ jobId: "job-1" }) })]);
     expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.notifyIfHidden).not.toHaveBeenCalled();
+  });
+
+  it("a failed fire keeps its error toast and raises no OS notification", () => {
+    const chat = "chat-failed-fire";
+    chatStore.ensureSession(chat, "Disk check");
+    emit(fire(chat, { status: "failed", notice_id: "notice-failed" }));
+    expect(mocks.toast).toHaveBeenCalledWith({ tone: "error", title: "Scheduled task failed", message: "Job job-1" });
     expect(mocks.notifyIfHidden).not.toHaveBeenCalled();
   });
 

@@ -13,7 +13,7 @@ let permissionAsked = false;
 export type NotifyOptions = {
   /** This alert mirrors a hub NOTICE (ADR 0135 W2): the server also raised it through
    *  `notify_chat_surfaces`, so it is on the event stream as a `notice` event. Set it only
-   *  for those — today a new decision and a scheduled result card. */
+   *  for those — today a new decision (a scheduled result card raises no OS alert). */
   notice?: boolean;
   /** The hub notice identity, shared with the push worker notification tag. */
   noticeId?: string;

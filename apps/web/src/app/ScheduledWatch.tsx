@@ -4,7 +4,6 @@ import { useEffect } from "react";
 import { chatStore } from "../chat/chat-store";
 import { homeSessionId } from "../chat/homeTab";
 import { eventIsReplay, onTopic } from "../lib/events";
-import { notifyIfHidden } from "../lib/notify";
 import type { ChatMessage } from "../lib/types";
 import { parseScheduledEvent } from "./scheduledEvent";
 import { readKey, writeKey } from "../lib/storage";
@@ -107,14 +106,9 @@ export function ScheduledWatch() {
           title: failed ? "Scheduled task failed" : "Scheduled task ran",
           message: `Job ${scheduled.jobId}`,
         });
-        // The server raises a notice with every scheduled card it posts, and the desktop
-        // shell shows that one — so this is the browser's copy only (the toast stays).
-        notifyIfHidden(
-          failed ? "Scheduled task failed" : "Scheduled task ran",
-          `Job ${scheduled.jobId}`,
-          undefined,
-          { notice: true, noticeId },
-        );
+        // No OS notification: a scheduled result is routine and already lands as its card,
+        // this toast, Home and Work — a laptop pop-up would only need dismissing. The
+        // desktop shell keeps the server's "review" notice quiet for the same reason.
       }
     });
   }, [toast]);
