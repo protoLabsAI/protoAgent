@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ToastProvider } from "@protolabsai/ui/overlays";
 import { api } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 import { WorkflowsSurface } from "./WorkflowsSurface";
@@ -21,6 +22,8 @@ const record = {
 };
 
 beforeEach(async () => {
+  // The builder's canvas measures itself.
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.workflows, { workflows: [] });
   client.setQueryData(queryKeys.subagents, { subagents: [] });
@@ -34,7 +37,7 @@ beforeEach(async () => {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root.render(
-    <QueryClientProvider client={client}><WorkflowsSurface /></QueryClientProvider>,
+    <QueryClientProvider client={client}><ToastProvider><WorkflowsSurface /></ToastProvider></QueryClientProvider>,
   ));
 });
 afterEach(() => {
@@ -42,6 +45,7 @@ afterEach(() => {
   client.clear();
   container.remove();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 const tabs = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
 const visible = (element: Element | null) => !!element && !element.closest("[hidden]");
@@ -89,4 +93,27 @@ it("supports arrow navigation and shows the Gallery placeholder", async () => {
     new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
   ));
   expect(document.activeElement).toBe(tabs()[2]);
+});
+it("asks before an opened run discards an unsaved builder draft", async () => {
+  await click(container.querySelector<HTMLButtonElement>('button[title="New workflow"]')!);
+  expect(visible(container.querySelector(".workflow-builder"))).toBe(true);
+  const openPast = async () => {
+    await click(tabs()[1]);
+    await click(container.querySelector<HTMLElement>(".run-history summary")!);
+    await click(container.querySelector<HTMLButtonElement>(".run-history-row")!);
+  };
+  await openPast();
+  const dialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]');
+  expect(dialog()?.textContent).toContain("Discard the workflow draft?");
+  const button = (label: string) => Array.from(dialog()!.querySelectorAll<HTMLButtonElement>("button"))
+    .find((b) => b.textContent?.trim() === label)!;
+  await click(button("Cancel"));
+  expect(dialog()).toBeNull();
+  expect(tabs()[1].getAttribute("aria-selected")).toBe("true");
+  expect(container.querySelector(".workflow-builder")).not.toBeNull();
+  await openPast();
+  await click(button("Discard and open run"));
+  expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+  expect(container.querySelector(".workflow-builder")).toBeNull();
+  expect(visible(container.querySelector(".run-timeline"))).toBe(true);
 });

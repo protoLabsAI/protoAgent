@@ -25,6 +25,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { StagePanel } from "../app/ErrorBoundary";
 import { PanelHeader, Tabs } from "@protolabsai/ui/navigation";
+import { ConfirmDialog } from "@protolabsai/ui/overlays";
 import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
 import {
@@ -369,6 +370,15 @@ function WorkflowsBody() {
     setEditRecipe(null);
   }
 
+  // History lives on Runs, so it can be opened while a builder draft is open in
+  // Studio; ask before discarding that unsaved draft rather than dropping it.
+  const [pendingOpenRunId, setPendingOpenRunId] = useState<string | null>(null);
+  function openRun(runId: string) {
+    closeBuilder();
+    setActiveRunId(runId);
+    setTab("studio");
+  }
+
   return (
     <>
       <div>
@@ -547,15 +557,26 @@ function WorkflowsBody() {
         <div hidden={tab !== "runs"}>
           <PendingGates excludeRunId={activeRunId} />
           <RunHistory activeRunId={activeRunId} onOpen={(runId) => {
-            closeBuilder();
-            setActiveRunId(runId);
-            setTab("studio");
+            if (building) setPendingOpenRunId(runId);
+            else openRun(runId);
           }} />
         </div>
         <div hidden={tab !== "gallery"}>
           <Empty title="Recipe gallery coming soon" />
         </div>
       </div>
+      <ConfirmDialog
+        open={pendingOpenRunId !== null}
+        title="Discard the workflow draft?"
+        confirmLabel="Discard and open run"
+        onConfirm={() => {
+          if (pendingOpenRunId) openRun(pendingOpenRunId);
+          setPendingOpenRunId(null);
+        }}
+        onClose={() => setPendingOpenRunId(null)}
+      >
+        <p>Opening this run closes the workflow builder, and its unsaved changes are lost.</p>
+      </ConfirmDialog>
     </>
   );
 }
