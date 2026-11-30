@@ -5,7 +5,7 @@ A recipe is a dict (parsed from YAML):
     name: str
     description: str (optional)
     inputs: [{name, required?, default?}]   (optional)
-    steps:  [{id, subagent, prompt, depends_on?, timeout?}]
+    steps:  [{id, subagent, prompt, depends_on?, timeout?, outputs?: [{name, type}]}]
     output: str (optional template; default = last step's output)
     max_concurrency: int (optional; the recipe's fan-out width — see below)
 
@@ -14,6 +14,10 @@ Execution resolves the ``depends_on`` DAG, runs steps whose deps are satisfied
 later prompts via ``{{inputs.x}}`` / ``{{steps.id.output}}`` substitution, and
 returns the rendered ``output``. The engine is decoupled from the subagent
 runner via the injected ``run_step`` callback, so it's unit-testable.
+
+Declared ``outputs`` (``text`` or ``json``) are extracted from a JSON object in
+raw step text, or its last json fence. ``{{steps.id.outputs.name}}`` renders a
+named field; ``{{steps.id.output}}`` continues to render the whole step text.
 
 A step may carry an optional ``gate`` (only ``human`` is accepted for now). The
 engine itself is gate-agnostic: it consults the injected ``gate_check`` callback
@@ -33,6 +37,9 @@ from typing import Any, Awaitable, Callable
 
 # {{ inputs.name }} | {{ steps.id.output }}
 _REF_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
+_TYPED_REF_RE = re.compile(r"steps\.(.+)\.outputs\.([a-zA-Z][a-zA-Z0-9_]*)\Z")
+_OUTPUT_NAME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*\Z")
+_JSON_FENCE_RE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL)
 # A step `timeout` given as exactly one input reference — `"{{inputs.finder_timeout}}"`.
 _TIMEOUT_REF_RE = re.compile(r"\A\{\{\s*inputs\.([a-zA-Z0-9_]+)\s*\}\}\Z")
 
@@ -52,6 +59,12 @@ MAX_FANOUT = 16
 _TIMEOUT_GAP = (
     "Gap: step {sid!r} exceeded its {timeout}s time budget and was cut off — no result "
     "from this step this run.\n\n```json\n[]\n```"
+)
+# Recognizes a persisted timeout Gap when a paused run is resumed: the seeded text is a
+# degraded step's placeholder, not output to extract declared fields from.
+_TIMEOUT_GAP_RE = re.compile(
+    re.escape(_TIMEOUT_GAP).replace(re.escape("{sid!r}"), ".+?").replace(re.escape("{timeout}"), ".+?") + r"\Z",
+    re.DOTALL,
 )
 
 
@@ -92,6 +105,7 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
 
     input_names = {i.get("name") for i in (recipe.get("inputs") or []) if isinstance(i, dict)}
     ids: list[str] = []
+    output_names: dict[str, set[str]] = {}
     for n, step in enumerate(steps):
         if not isinstance(step, dict):
             errors.append(f"step #{n + 1} must be a mapping")
@@ -109,6 +123,27 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
             errors.append(f"step {sid!r}: unknown subagent {step['subagent']!r}")
         if not isinstance(step.get("prompt"), str) or not step["prompt"].strip():
             errors.append(f"step {sid!r}: missing 'prompt'")
+        names: set[str] = set()
+        if "outputs" in step:
+            specs = step["outputs"]
+            if not isinstance(specs, list):
+                errors.append(f"step {sid!r}: 'outputs' must be a list of mappings")
+            else:
+                for spec in specs:
+                    if not isinstance(spec, dict):
+                        errors.append(f"step {sid!r}: each output must be a mapping")
+                        continue
+                    name = spec.get("name")
+                    if not isinstance(name, str) or not _OUTPUT_NAME_RE.fullmatch(name):
+                        errors.append(f"step {sid!r}: invalid output name {name!r}")
+                    elif name in names:
+                        errors.append(f"step {sid!r}: duplicate output name {name!r}")
+                    else:
+                        names.add(name)
+                    if spec.get("type") not in ("text", "json"):
+                        errors.append(f"step {sid!r}: output {name!r} has unsupported type {spec.get('type')!r}")
+        if isinstance(sid, str):
+            output_names[sid] = names
         gate = step.get("gate")
         if gate is not None and gate != "human":
             errors.append(f"step {sid!r}: unsupported gate {gate!r} (only 'human' is supported)")
@@ -143,10 +178,12 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
             if ref.startswith("inputs."):
                 if ref[len("inputs.") :] not in input_names:
                     errors.append(f"template references unknown input {ref!r}")
-            elif ref.startswith("steps.") and ref.endswith(".output"):
-                mid = ref[len("steps.") : -len(".output")]
-                if mid not in id_set:
-                    errors.append(f"template references unknown step {mid!r}")
+            elif step_ref := _step_ref(ref):
+                sid, name = step_ref
+                if name is not None and (sid not in id_set or name not in output_names.get(sid, set())):
+                    errors.append(f"template references undeclared output {name!r} on step {sid!r}")
+                elif name is None and sid not in id_set:
+                    errors.append(f"template references unknown step {sid!r}")
             else:
                 errors.append(f"unrecognized template reference {ref!r}")
     return errors
@@ -171,11 +208,11 @@ def _has_cycle(steps: list[dict]) -> bool:
     return any(visit(n) for n in graph)
 
 
-def _render_value(value: Any) -> str:
+def _render_value(value: Any, *, json_scalar: bool = False) -> str:
     """A structured input substitutes as JSON, not Python repr — a step prompt
     reading ``{{inputs.fields}}`` should see ``{"name": "Alice"}``, never
     ``{'name': 'Alice'}`` (which models copy verbatim into tool calls)."""
-    if isinstance(value, (dict, list)):
+    if isinstance(value, (dict, list)) or (json_scalar and (value is None or isinstance(value, bool))):
         try:
             return json.dumps(value, ensure_ascii=False)
         except (TypeError, ValueError):
@@ -183,13 +220,45 @@ def _render_value(value: Any) -> str:
     return str(value)
 
 
-def render_template(text: str, inputs: dict, step_outputs: dict) -> str:
+def _step_ref(ref: str) -> tuple[str, str | None] | None:
+    """``steps.<id>.outputs.<name>`` → ``(id, name)``; ``steps.<id>.output`` → ``(id, None)``;
+    anything else → ``None``. The one parser validate/render/output_steps share."""
+    if typed := _TYPED_REF_RE.fullmatch(ref):
+        return typed.group(1), typed.group(2)
+    if ref.startswith("steps.") and ref.endswith(".output"):
+        return ref[len("steps.") : -len(".output")], None
+    return None
+
+
+def parse_step_outputs(step: dict, raw: str) -> dict:
+    """Extract declared fields, raising a field-specific error for unusable output."""
+    names = [spec["name"] for spec in step.get("outputs", [])]
+    if not names:
+        return {}
+    fences = _JSON_FENCE_RE.findall(raw)
+    try:
+        value = json.loads(fences[-1] if fences else raw)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"outputs {', '.join(names)} require a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"outputs {', '.join(names)} require a JSON object")
+    missing = [name for name in names if name not in value]
+    if missing:
+        raise ValueError(f"missing declared outputs: {', '.join(missing)}")
+    return {name: value[name] for name in names}
+
+
+def render_template(text: str, inputs: dict, step_outputs: dict, structured: dict | None = None) -> str:
     def sub(m: re.Match) -> str:
         ref = m.group(1)
         if ref.startswith("inputs."):
             return _render_value(inputs.get(ref[len("inputs.") :], ""))
-        if ref.startswith("steps.") and ref.endswith(".output"):
-            return _render_value(step_outputs.get(ref[len("steps.") : -len(".output")], ""))
+        if step_ref := _step_ref(ref):
+            sid, name = step_ref
+            fields = (structured or {}).get(sid, {}) if name is not None else {}
+            if name in fields:
+                return _render_value(fields[name], json_scalar=True)
+            return _render_value(step_outputs.get(sid, ""))
         return m.group(0)
 
     return _REF_RE.sub(sub, text or "")
@@ -264,7 +333,7 @@ async def execute_workflow(
     steps without it retain the three-argument callback contract.
 
     Returns ``{"output": str, "steps": {id: output}, "failed": [ids],
-    "degraded": [ids], "timings": {id: seconds}, "output_steps": [ids],
+    "outputs": {id: {name: value}}, "degraded": [ids], "timings": {id: seconds}, "output_steps": [ids],
     "output_failed": bool}`` — ``output_failed`` is set when a step the output is
     rendered from failed, or every step did. Step failures are recorded inline
     (the step's output becomes the error text) so independent branches still complete —
@@ -308,6 +377,7 @@ async def execute_workflow(
     by_id = {s["id"]: s for s in steps}
     pending = {s["id"]: set(s.get("depends_on", []) or []) for s in steps}
     done: dict[str, str] = dict(seed_outputs or {})
+    structured: dict[str, dict] = {}
     failed: list[str] = []
     degraded: list[str] = []
     prompt_overrides = prompt_overrides or {}
@@ -322,6 +392,18 @@ async def execute_workflow(
             done[sid] = err
             if sid not in failed:
                 failed.append(sid)
+    for sid, raw in list(done.items()):
+        if sid in by_id and by_id[sid].get("outputs") and sid not in failed:
+            if _TIMEOUT_GAP_RE.match(str(raw)):
+                # A step that timed out before the pause stays degraded on resume: there
+                # are no fields to extract, and typed refs fall back to the Gap text
+                # exactly as they did in the segment where it timed out.
+                continue
+            try:
+                structured[sid] = parse_step_outputs(by_id[sid], raw)
+            except ValueError as exc:
+                done[sid] = f"Error: step {sid!r} raised ValueError: {exc}"
+                failed.append(sid)
     for sid in list(pending):
         if sid in done:
             pending.pop(sid)
@@ -330,7 +412,7 @@ async def execute_workflow(
 
     async def run_one(sid: str) -> tuple[str, str, bool]:
         step = by_id[sid]
-        prompt = prompt_overrides[sid] if sid in prompt_overrides else render_template(step["prompt"], inputs, done)
+        prompt = prompt_overrides[sid] if sid in prompt_overrides else render_template(step["prompt"], inputs, done, structured)
         timeout = None
         async with sem:
             started = time.monotonic()
@@ -347,7 +429,10 @@ async def execute_workflow(
                         out = await asyncio.wait_for(call, timeout)
                     else:
                         out = await call
-                return sid, str(out), False
+                raw = str(out)
+                if step.get("outputs"):
+                    structured[sid] = parse_step_outputs(step, raw)
+                return sid, raw, False
             except (asyncio.TimeoutError, TimeoutError):
                 # Graceful degradation, NOT a failure: an opt-in per-step `timeout` caps a
                 # step that would otherwise run unbounded (with no engine-level timeout a
@@ -384,6 +469,8 @@ async def execute_workflow(
                     "paused_step": gated,
                     "run_id": run_id,
                     "steps": dict(done),
+                    "outputs": dict(structured),
+                    "failed": list(failed),
                     # Steps that ran before the gate are timed; omitting them here made
                     # the two completion paths disagree about the result shape, and a
                     # long step before a pause is exactly what you want to see.
@@ -402,17 +489,17 @@ async def execute_workflow(
     # going past a failed branch, so a run can fail a step and still deliver a valid
     # answer from a later one: the RUN failed only when the output itself carries a
     # failure, or nothing at all succeeded.
-    output_steps = [
-        ref[len("steps.") : -len(".output")]
-        for ref in _refs(output_tpl)
-        if ref.startswith("steps.") and ref.endswith(".output")
-    ]
+    output_steps = []
+    for ref in _refs(output_tpl):
+        if step_ref := _step_ref(ref):
+            output_steps.append(step_ref[0])
     failed_set = set(failed)
     output_failed = any(sid in failed_set for sid in output_steps) or (
         bool(failed_set) and all(s["id"] in failed_set for s in steps)
     )
     return {
-        "output": render_template(output_tpl, inputs, done),
+        "output": render_template(output_tpl, inputs, done, structured),
+        "outputs": structured,
         "steps": done,
         "failed": failed,
         "degraded": degraded,
