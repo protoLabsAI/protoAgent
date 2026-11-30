@@ -1,0 +1,1 @@
+- **Workflow summaries expose recipe provenance and step kinds.** Gallery consumers can distinguish bundled and saved recipes, identify saved overrides of bundled recipes, and display sorted kind badges.
