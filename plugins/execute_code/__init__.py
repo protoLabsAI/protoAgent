@@ -160,8 +160,36 @@ def _strip_sentinel(text: str, sentinel: str) -> str:
     return rest[1:] if rest.startswith("\n") else rest
 
 
-def _parse_run_output(out: str, sentinel: str) -> dict:
-    """Map run_code's text reply onto the service's ``{ok, stdout, result, error}`` shape."""
+# engine._truncate_or_spill's two overflow notices (spill-to-file, and its plain fallback);
+# each begins exactly at the cut, i.e. at offset ``truncate`` of the reply.
+_TRUNCATION_NOTICES = ("\n\n…[output truncated: showing ", "\n\n…[truncated to ")
+
+
+def _was_truncated(out: str, truncate: int | None) -> bool:
+    if truncate is None or len(out) <= truncate:
+        return False
+    return out[truncate:].startswith(_TRUNCATION_NOTICES)
+
+
+def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> dict:
+    """Map run_code's text reply onto the service's ``{ok, stdout, result, error}`` shape.
+
+    ``truncate`` is the ``output_truncate`` the reply was capped at. run_code appends the
+    result AFTER stdout and then cuts the whole reply, so an over-long reply has lost its
+    result tail. That is reported as ``ok=False`` with an explanatory ``error`` — never as a
+    success with ``result=None``, which would look like a script that set no result."""
+    if _was_truncated(out, truncate) and not out.startswith(_ERROR_PREFIXES):
+        notice = out[truncate:].strip()
+        return {
+            "ok": False,
+            "stdout": _strip_sentinel(out[:truncate], sentinel),
+            "result": None,
+            "error": (
+                f"Error: the script's output exceeded output_truncate ({truncate} chars), so "
+                "the reply was cut and any `result` was lost. Print less, or return a smaller "
+                f"result. {notice}"
+            ),
+        }
     if out.startswith(_ERROR_PREFIXES):
         error, sep, before = out.partition(_STDOUT_BEFORE_FAILURE)
         stdout = _strip_sentinel(before, sentinel) if sep else ""
@@ -174,7 +202,7 @@ def _parse_run_output(out: str, sentinel: str) -> dict:
         try:
             result = json.loads(tail)
         except ValueError:
-            # A truncated/spilled reply lost the tail; keep the text as stdout.
+            # The last marker was printed by the script itself (no result set); keep it as stdout.
             stdout, result = out, None
     stdout = _strip_sentinel(stdout, sentinel)
     if stdout == "(script produced no stdout)":
@@ -200,8 +228,9 @@ def _build_run_service(registry):
         (``None`` → ``{}``). Set a JSON-serialisable global ``result`` to return a value: it
         comes back parsed under ``result`` (``None`` when unset). The script gets NO agent
         tools — the tool bridge is empty, so any ``tools.<name>(...)`` call fails. ``timeout``
-        defaults to the plugin's configured ``timeout``; stdout is capped at the configured
-        ``output_truncate``. A raised exception, non-zero exit, timeout or missing Python
+        defaults to the plugin's configured ``timeout``; the whole reply (stdout plus the result)
+        is capped at the configured ``output_truncate``; a reply over that cap loses its
+        result, so it returns ``ok=False`` with an ``error`` saying so. A raised exception, non-zero exit, timeout or missing Python
         runtime returns ``ok=False`` with the error text in ``error`` — never raises for those.
         """
         cfg = registry.live_config() if hasattr(registry, "live_config") else getattr(registry, "config", None)
@@ -218,7 +247,7 @@ def _build_run_service(registry):
             truncate=truncate,
             session_id=session_id,
         )
-        return _parse_run_output(out, sentinel)
+        return _parse_run_output(out, sentinel, truncate)
 
     return run
 

@@ -110,3 +110,42 @@ def test_no_runtime_message_is_an_error():
 
     r = _parse_run_output(_NO_RUNTIME_MESSAGE, "__s__")
     assert r["ok"] is False and r["error"] == _NO_RUNTIME_MESSAGE.strip()
+
+
+async def test_overlong_reply_is_not_a_silent_success(monkeypatch, tmp_path):
+    # run_code appends the result after stdout and THEN truncates the whole reply, so the
+    # result is lost: the service must say so, not return ok=True with result=None.
+    monkeypatch.setattr("graph.sdk.plugin_store", lambda **kwargs: tmp_path)
+    run = _run_service({"timeout": 20, "output_truncate": 200})
+    r = await run("print('x' * 500)\nresult = {'n': 1}")
+    assert r["ok"] is False
+    assert r["result"] is None
+    assert "output_truncate (200 chars)" in r["error"]
+    assert r["stdout"].startswith("xxxx") and len(r["stdout"]) <= 200
+
+
+async def test_overlong_reply_without_spill_store_is_still_an_error(monkeypatch):
+    def _broken(**kwargs):
+        raise OSError("read-only store")
+
+    monkeypatch.setattr("graph.sdk.plugin_store", _broken)  # plain-truncation fallback
+    run = _run_service({"timeout": 20, "output_truncate": 200})
+    r = await run("result = 'y' * 500")
+    assert r["ok"] is False and r["result"] is None
+    assert "output_truncate (200 chars)" in r["error"]
+
+
+async def test_reply_within_cap_keeps_result():
+    run = _run_service({"timeout": 20, "output_truncate": 200})
+    r = await run("print('short')\nresult = 7")
+    assert r == {"ok": True, "stdout": "short", "result": 7, "error": ""}
+
+
+def test_parse_flags_truncation_only_at_the_cut():
+    sentinel = "__s__"
+    body = f"{sentinel}\n" + "z" * 50
+    cut = body[:20] + "\n\n…[truncated to 20 chars]"
+    assert _parse_run_output(cut, sentinel, 20)["ok"] is False
+    # Same notice text printed by the script itself, within the cap, is plain stdout.
+    own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]"
+    assert _parse_run_output(own, sentinel, 6000)["ok"] is True
