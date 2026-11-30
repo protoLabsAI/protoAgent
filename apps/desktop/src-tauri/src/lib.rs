@@ -881,8 +881,10 @@ pub fn run() {
                 // System woke to the foreground (ADR 0074) — debounced system.wake.
                 maybe_signal_wake(app_handle);
             }
-            // macOS: a click on a native notice only activates the app; land on what it
-            // points at. Windows and Linux banners route their own click (notices.rs `toast`).
+            // macOS: native notice banners route their own click (notices.rs `mac`). This
+            // is the fallback for one the notification plugin showed instead, whose click
+            // only activates the app (a menu-bar app often gets no Reopen at all); land on
+            // what it points at. Windows and Linux banners route their own click (`toast`).
             #[cfg(target_os = "macos")]
             if let RunEvent::Reopen { has_visible_windows, .. } = &event {
                 notices::on_reopen(app_handle, *has_visible_windows);

@@ -55,6 +55,13 @@ tauri-winrt-notification = "0.7"
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4.11"
 
+# The macOS banner that waits for its own click (notices.rs `mac`). The plugin's banner has
+# no click callback, and the app activation it relies on (`on_reopen`) often never reaches
+# a menu-bar app. Already locked at 0.6.12 through the plugin (via notify-rust); this line
+# only lets the shell call it directly.
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6"
+
 # SIGTERM for the sidecar on quit and before an update's restart (#3503): the PyInstaller
 # onefile bootloader forwards it to the server, unlike the SIGKILL `CommandChild::kill` sends.
 [target.'cfg(unix)'.dependencies]
