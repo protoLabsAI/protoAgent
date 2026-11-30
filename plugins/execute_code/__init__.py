@@ -240,13 +240,22 @@ def _build_run_service(registry):
         sentinel = f"__ec_run_{secrets.token_hex(8)}__"
         inputs_json = json.dumps(inputs if inputs is not None else {}, default=str)
         prelude = f"import json as _j; inputs = _j.loads({inputs_json!r})\nprint({sentinel!r})\n"
-        out = await run_code(
-            prelude + (code or ""),
-            {},  # no tool bridge: a workflow code step gets no agent tools
-            timeout=effective_timeout,
-            truncate=truncate,
-            session_id=session_id,
-        )
+        try:
+            out = await run_code(
+                prelude + (code or ""),
+                {},  # no tool bridge: a workflow code step gets no agent tools
+                timeout=effective_timeout,
+                truncate=truncate,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            log.exception("[execute_code] harness failure")
+            return {
+                "ok": False,
+                "stdout": "",
+                "result": None,
+                "error": f"Error: execute_code harness failed: {type(exc).__name__}: {exc}",
+            }
         return _parse_run_output(out, sentinel, truncate)
 
     return run

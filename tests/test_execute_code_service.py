@@ -91,6 +91,20 @@ async def test_raising_script_reports_error():
     assert r["stdout"] == "before"
 
 
+async def test_harness_failure_returns_structured_error(monkeypatch):
+    async def failed_run_code(*args, **kwargs):
+        raise OSError("cannot start child process")
+
+    monkeypatch.setattr("plugins.execute_code.run_code", failed_run_code)
+    run = _run_service()
+    assert await run("result = 1") == {
+        "ok": False,
+        "stdout": "",
+        "result": None,
+        "error": "Error: execute_code harness failed: OSError: cannot start child process",
+    }
+
+
 async def test_no_tools_are_bridged():
     run = _run_service()
     r = await run("tools.web_search(query='x')")

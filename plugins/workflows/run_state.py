@@ -335,7 +335,7 @@ class WorkflowRunStore:
 
     def finish(self, status: str, result: dict | None = None, *, error: str = "") -> None:
         """Mark the run terminal (``done`` / ``failed`` / ``cancelled``), folding in the
-        engine's final envelope when given: final ``output``, ``failed`` / ``degraded`` ids
+        engine's final envelope when given: final ``output``, typed ``outputs``, ``failed`` / ``degraded`` ids
         (their step_meta flips to failed), and per-step ``timings`` → ``seconds``. Steps
         still in flight when a run is cancelled or fails end with it. ``error`` is why a
         run that never returned an envelope failed (a stalled turn, #3940)."""
@@ -353,6 +353,9 @@ class WorkflowRunStore:
             self._state["output"] = str(result.get("output", ""))
             self._state["failed"] = list(result.get("failed") or [])
             self._state["degraded"] = list(result.get("degraded") or [])
+            # Declared typed step outputs ({step_id: {name: value}}), so GET /runs/{id}
+            # serves them for a terminal run alongside the raw step_outputs.
+            self._state["outputs"] = dict(result.get("outputs") or {})
             for sid in self._state["failed"]:
                 self._state["step_meta"].setdefault(sid, {})["status"] = STATUS_FAILED
             for sid, secs in (result.get("timings") or {}).items():
