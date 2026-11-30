@@ -69,6 +69,9 @@ class WorkflowRegistry:
 
     def reload(self) -> None:
         recipes: dict[str, dict[str, Any]] = {}
+        sources: dict[str, Path] = {}
+        bundled_names: set[str] = set()
+        writable = self._writable.resolve() if self._writable is not None else None
         for d in self._dirs:
             if not d.is_dir():
                 continue
@@ -86,19 +89,33 @@ class WorkflowRegistry:
                     # emptied the second (#2834).
                     data["inputs"] = _canon_inputs(data.get("inputs"))
                     recipes[data["name"]] = data
+                    sources[data["name"]] = d.resolve()
+                    if d.resolve() != writable:
+                        bundled_names.add(data["name"])
                 else:
                     log.warning("[workflows] skipping %s: not a named recipe", path)
         self._recipes = recipes
+        self._sources = sources
+        self._bundled_names = bundled_names
         log.info("[workflows] loaded %d workflow(s): %s", len(recipes), ", ".join(sorted(recipes)) or "(none)")
 
     def list(self) -> list[dict[str, Any]]:
         """Lightweight summaries for the UI / tool discovery."""
         out = []
+        writable = self._writable.resolve() if self._writable is not None else None
         for name, r in sorted(self._recipes.items()):
+            saved = self._sources[name] == writable
             out.append(
                 {
                     "name": name,
                     "description": r.get("description", ""),
+                    "source": "saved" if saved else "bundled",
+                    **({"overrides_bundled": True} if saved and name in self._bundled_names else {}),
+                    "kinds": sorted({
+                        s.get("kind") or "subagent"
+                        for s in (r.get("steps") or [])
+                        if isinstance(s, dict)
+                    }),
                     # Already canonical (reload/save run _canon_inputs) — pass the
                     # rows through WITH their annotations: the Studio's run form
                     # needs `description` as the field hint and `type` to know an

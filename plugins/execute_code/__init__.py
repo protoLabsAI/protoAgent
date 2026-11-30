@@ -231,7 +231,8 @@ def _build_run_service(registry):
         defaults to the plugin's configured ``timeout``; the whole reply (stdout plus the result)
         is capped at the configured ``output_truncate``; a reply over that cap loses its
         result, so it returns ``ok=False`` with an ``error`` saying so. A raised exception, non-zero exit, timeout or missing Python
-        runtime returns ``ok=False`` with the error text in ``error`` — never raises for those.
+        runtime — or a harness failure starting/driving the child — returns ``ok=False`` with
+        the error text in ``error``; the service never raises for any of those.
         """
         cfg = registry.live_config() if hasattr(registry, "live_config") else getattr(registry, "config", None)
         cfg = cfg if isinstance(cfg, dict) else {}
