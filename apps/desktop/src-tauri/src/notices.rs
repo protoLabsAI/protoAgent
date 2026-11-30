@@ -25,8 +25,10 @@
 //! * **Generic text.** The banner never carries the notice's own text; the operator opens
 //!   the console to read it.
 //! * **Click.** A click raises the console at the chat the notice links to. Windows and
-//!   Linux report the click on the notification itself (`toast`); macOS only activates the
-//!   app, which `on_reopen` reads.
+//!   Linux report the click on the notification itself (`toast`); macOS banners wait for
+//!   their own click on a parked thread (`mac`). When that macOS send fails or too many
+//!   banners are parked, the plugin's banner is shown instead: it only activates the app,
+//!   which `on_reopen` reads.
 //! * **Presentation ownership.** In the desktop app this receiver owns notice presentation;
 //!   `apps/web/src/lib/notify.ts` stands down for the alerts that mirror a notice.
 //!
@@ -371,8 +373,39 @@ impl<R: Runtime> NotificationBackend for TauriBackend<R> {
         toast::show(&self.app.config().identifier, title, body, on_click).map(|()| true)
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    // macOS: the plugin's banner reports no click either, and the app activation a click
+    // causes (`on_reopen`) often never arrives for a menu-bar app. So the banner goes
+    // through the library the plugin itself wraps, which can wait for the click (`mac`).
+    // If that send fails — or too many banners are already parked on a click — the
+    // plugin's banner is shown instead and `on_reopen` keeps routing its click.
+    #[cfg(target_os = "macos")]
+    fn show(&self, id: i32, title: &str, body: &str, session: Option<&str>) -> Result<bool, String> {
+        let app = self.app.clone();
+        let session = session.map(str::to_string);
+        let on_click: mac::OnClick = Box::new(move || open_route(&app, session.as_deref()));
+        // The plugin's own rule: a dev build is not a registered app, so it borrows
+        // Terminal's identity rather than impersonating an installed protoAgent.
+        let app_id = if tauri::is_dev() { "com.apple.Terminal" } else { self.app.config().identifier.as_str() };
+        match mac::show(app_id, title, body, on_click) {
+            Ok(()) => Ok(true),
+            Err(reason) => {
+                log::debug!("desktop: notice banner falls back to activation routing — {reason}");
+                self.plugin_banner(id, title, body)
+            }
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn show(&self, id: i32, title: &str, body: &str, _session: Option<&str>) -> Result<bool, String> {
+        self.plugin_banner(id, title, body)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+impl<R: Runtime> TauriBackend<R> {
+    /// The notification plugin's banner. It has no click callback on desktop, so the
+    /// route is left for `on_reopen` (`Ok(false)`).
+    fn plugin_banner(&self, id: i32, title: &str, body: &str) -> Result<bool, String> {
         self.app
             .notification()
             .builder()
@@ -476,6 +509,116 @@ mod toast {
     }
 }
 
+/// macOS banners that wait for their own click (`mac-notification-sys`, the library the
+/// notification plugin wraps). Free of tauri types, like `toast`.
+///
+/// The library blocks its sending thread until the banner is clicked, so each banner gets
+/// a thread. It also hands the app's notification-center delegate to the newest send, so a
+/// click on any protoAgent banner answers the newest waiting one — the same "latest
+/// notice's chat" rule `on_reopen` follows — and an older thread stays parked. `WAITERS`
+/// bounds those threads; past it a banner falls back to the plugin's.
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::click_wait::{delivery_of, Waiters, MAX_CLICK_WAITERS};
+    use mac_notification_sys::error::{ApplicationError, Error};
+    use mac_notification_sys::{Notification, NotificationResponse};
+    use std::sync::{mpsc, Once};
+    use std::time::Duration;
+
+    pub(super) type OnClick = Box<dyn FnOnce() + Send + 'static>;
+
+    static WAITERS: Waiters = Waiters::new(MAX_CLICK_WAITERS);
+    static APPLICATION: Once = Once::new();
+    /// A failed send returns at once; one still running past this is delivered and is
+    /// waiting for its click.
+    const SEND_GRACE: Duration = Duration::from_millis(300);
+
+    pub(super) fn show(app_id: &str, title: &str, body: &str, on_click: OnClick) -> Result<(), String> {
+        // Once, before the first send. The plugin sets the same identity before its own
+        // sends, so whichever runs second gets `AlreadySet` — expected, not a failure.
+        APPLICATION.call_once(|| match mac_notification_sys::set_application(app_id) {
+            Ok(()) | Err(Error::Application(ApplicationError::AlreadySet(_))) => {}
+            Err(e) => log::warn!("desktop: notice banners keep the default sender identity — {e}"),
+        });
+        let parked = WAITERS.try_park().ok_or("too many banners are already waiting for a click")?;
+        let (title, body) = (title.to_string(), body.to_string());
+        let (sent_tx, sent_rx) = mpsc::channel::<Result<(), String>>();
+        std::thread::Builder::new()
+            .name("notice-click".into())
+            .spawn(move || {
+                let _parked = parked;
+                let sent = Notification::new().title(&title).message(&body).wait_for_click(true).send();
+                match sent {
+                    Ok(response) => {
+                        let _ = sent_tx.send(Ok(()));
+                        if matches!(response, NotificationResponse::Click) {
+                            on_click();
+                        }
+                    }
+                    Err(e) => {
+                        let _ = sent_tx.send(Err(e.to_string()));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        delivery_of(sent_rx.recv_timeout(SEND_GRACE))
+    }
+}
+
+/// The platform-neutral parts of the macOS click wait, kept out of `mac` so every
+/// platform's test run covers them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod click_wait {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+
+    /// Threads that may be parked on a banner's click at once (Linux's `MAX_WAITERS`).
+    pub(super) const MAX_CLICK_WAITERS: usize = 32;
+
+    /// A bounded count of parked click threads.
+    pub(super) struct Waiters {
+        parked: AtomicUsize,
+        cap: usize,
+    }
+
+    /// One parked thread's place; dropping it frees the place.
+    pub(super) struct Parked<'a>(&'a AtomicUsize);
+
+    impl Drop for Parked<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    impl Waiters {
+        pub(super) const fn new(cap: usize) -> Self {
+            Self { parked: AtomicUsize::new(0), cap }
+        }
+
+        /// A place for one more parked thread, or `None` when all are taken.
+        pub(super) fn try_park(&self) -> Option<Parked<'_>> {
+            let mut n = self.parked.load(Ordering::Acquire);
+            while n < self.cap {
+                match self.parked.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                    Ok(_) => return Some(Parked(&self.parked)),
+                    Err(now) => n = now,
+                }
+            }
+            None
+        }
+    }
+
+    /// Read the sending thread's early answer: an error it reported is a failed send, and
+    /// no answer yet means the banner is up and waiting for its click.
+    pub(super) fn delivery_of(early: Result<Result<(), String>, RecvTimeoutError>) -> Result<(), String> {
+        match early {
+            Ok(sent) => sent,
+            Err(RecvTimeoutError::Timeout) => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => Err("the notification thread ended without an answer".into()),
+        }
+    }
+}
+
 /// The console place a clicked notice opens, valid until `valid_until` (Unix seconds).
 #[derive(Clone, Debug, PartialEq)]
 struct ClickTarget {
@@ -556,15 +699,18 @@ impl<B: NotificationBackend> Presenter for NativePresenter<B> {
             }
         };
         self.warned = false;
+        let mut slot = self.click.lock().unwrap_or_else(|e| e.into_inner());
         if routes_click {
-            return; // the banner carries its own route
+            // The banner carries its own route. An older banner's pending target must not
+            // also answer the app activation this click may cause, landing elsewhere.
+            *slot = None;
+            return;
         }
         let now = now_unix();
         let mut valid_until = now + CLICK_WINDOW_SECS;
         if notice.expires_at > 0.0 {
             valid_until = valid_until.min(notice.expires_at);
         }
-        let mut slot = self.click.lock().unwrap_or_else(|e| e.into_inner());
         // A notice with nowhere to go (fleet health) must not erase the chat an earlier,
         // still-clickable banner points at.
         let keeps_route =
@@ -745,10 +891,12 @@ pub(crate) fn stop<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// The app was re-activated (macOS `applicationShouldHandleReopen`). The notification
-/// plugin has no click callback on desktop; on macOS what a click on one of our banners
-/// does is activate the app, and for a menu-bar app that is what this event reports. So:
-/// raise the console, and when a notice was shown recently, land on the chat it points at.
+/// The app was re-activated (macOS `applicationShouldHandleReopen`). macOS banners
+/// normally route their own click (`mac`) and leave no pending target; this is the
+/// fallback for a banner the notification plugin showed instead, which has no click
+/// callback on desktop — a click on it only activates the app, and for a menu-bar app that
+/// is what this event reports (when it arrives at all). So: raise the console, and when
+/// such a notice was shown recently, land on the chat it points at.
 /// Windows and Linux never get here — their banners route their own click (`toast`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn on_reopen<R: Runtime>(app: &AppHandle<R>, has_visible_windows: bool) {
@@ -1038,6 +1186,45 @@ mod tests {
         // Each banner is handed its own notice's route — nothing is shared between them.
         assert_eq!(*backend.routes.lock().unwrap(), vec![Some("chat-9".to_string()), None]);
         assert!(click.lock().unwrap().is_none(), "a later app activation must not re-route");
+    }
+
+    #[test]
+    fn a_self_routing_banner_clears_an_older_banners_pending_target() {
+        // macOS: a banner that fell back to activation routing, then one that routes its
+        // own click — the app activation that click causes must not open the older chat.
+        let backend = FakeBackend::new(PermissionState::Granted);
+        let click = ClickSlot::default();
+        let mut presenter = NativePresenter::new(backend.clone(), click.clone());
+        presenter.present(&notice("n1", "/app/?session=chat-1"));
+        assert!(click.lock().unwrap().is_some());
+        let mut routing = backend.clone();
+        routing.routes_click = true;
+        let mut presenter = NativePresenter::new(routing, click.clone());
+        presenter.present(&notice("n2", "/app/?session=chat-2"));
+        assert!(take_click_target(&click, now_unix()).is_none());
+        assert_eq!(backend.routes.lock().unwrap().last().cloned().flatten().as_deref(), Some("chat-2"));
+    }
+
+    #[test]
+    fn parked_click_threads_are_capped_and_a_freed_place_is_reused() {
+        use click_wait::{Waiters, MAX_CLICK_WAITERS};
+        assert_eq!(MAX_CLICK_WAITERS, 32);
+        let waiters = Waiters::new(MAX_CLICK_WAITERS);
+        let mut parked: Vec<_> = (0..MAX_CLICK_WAITERS).map(|_| waiters.try_park().expect("a free place")).collect();
+        assert!(waiters.try_park().is_none(), "the 33rd banner gets no click thread");
+        assert!(waiters.try_park().is_none(), "a refused place is not counted");
+        parked.pop();
+        assert!(waiters.try_park().is_some(), "a finished thread frees its place");
+    }
+
+    #[test]
+    fn an_early_send_error_fails_and_a_send_still_waiting_is_delivered() {
+        use click_wait::delivery_of;
+        use std::sync::mpsc::RecvTimeoutError;
+        assert_eq!(delivery_of(Err(RecvTimeoutError::Timeout)), Ok(()));
+        assert_eq!(delivery_of(Ok(Ok(()))), Ok(()));
+        assert_eq!(delivery_of(Ok(Err("Could not deliver notification".into()))), Err("Could not deliver notification".into()));
+        assert!(delivery_of(Err(RecvTimeoutError::Disconnected)).is_err());
     }
 
     #[test]
