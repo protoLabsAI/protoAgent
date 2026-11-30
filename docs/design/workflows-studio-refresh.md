@@ -4,8 +4,15 @@ Status: approved by Josh, 2026-11-30.
 Preview: designSystem artifact `a-1796081387335-9101e4` v2.
 New DS component: `FlowNode` + `FlowPort`, designSystem card `ds-tlz`.
 
-Every UI card for the Workflows Studio refresh is built from this file. If a card needs a
-change to it, update this spec first and get it approved; don't let the card drift from it.
+**What the approval covers.** Sections 1–9 are the approved spec text. Josh's approval names
+sections 10 (Engine / API gaps) and 11 (Card split) by title only; their bodies below are an
+unapproved draft, derived from what sections 5–7 and 9 require. Each of those two sections
+carries its own caveat. Check them against the preview (or get them approved) before a card
+relies on them.
+
+Every UI card for the Workflows Studio refresh is built from sections 1–9 of this file. If a
+card needs a change to them, update this spec first and get it approved; don't let the card
+drift from it.
 
 ## 1. Summary
 
@@ -123,6 +130,10 @@ render on it from `@protolabsai/ui/data`.
 
 ## 10. Engine / API gaps
 
+> **Draft — not approved text.** The approved spec gives this section's title only. The body
+> below was derived from sections 5–7 and 9; check it against preview
+> `a-1796081387335-9101e4` v2 before carding from it.
+
 What the sections above need from the engine and the API, per the preview:
 
 - §5 rerun of a single step plus its downstream steps, keeping upstream results.
@@ -131,6 +142,10 @@ What the sections above need from the engine and the API, per the preview:
 - §7 recipe export, `/validate` for imports, and duplicating a bundled recipe into an editable copy.
 
 ## 11. Card split
+
+> **Draft — not approved text.** The approved spec gives this section's title only. The body
+> below was derived from sections 1–10; check it against preview
+> `a-1796081387335-9101e4` v2 before carding from it.
 
 Work is carded from this spec. Each card cites the sections it implements:
 
