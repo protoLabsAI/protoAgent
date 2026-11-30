@@ -161,6 +161,7 @@ async def _run_prepared(
         if on_step:
             await _safe(on_step, {"phase": "start", "step_id": step_id, "subagent": subagent_type})
         out = await _captured_step(run_store, name, subagent_type, prompt, step_id, run_id, profile=profile)
+        _check_declared_outputs(recipe, step_id, out)
         run_store.step_done(step_id, out)
         if on_step:
             await _safe(on_step, {"phase": "end", "step_id": step_id, "subagent": subagent_type, "output": out})
@@ -384,6 +385,16 @@ async def _safe(cb: Callable[[dict], Awaitable[None]], event: dict) -> None:
         pass
 
 
+def _check_declared_outputs(recipe: dict, step_id: str, out: str) -> None:
+    """Extract a step's declared ``outputs`` before its completion is recorded or
+    announced: a ``ValueError`` here propagates to the engine, which records the step
+    as an inline failure — so ``step_done``/``on_step("end")`` never signal success
+    for a step the engine then fails on unusable output."""
+    step = next((s for s in recipe.get("steps", []) if s.get("id") == step_id), None)
+    if step is not None and step.get("outputs"):
+        parse_step_outputs(step, str(out))
+
+
 def _rendered_gate_prompt(recipe: dict, state: dict) -> str:
     """The paused step's prompt, templated with the run's inputs + prior outputs — what
     the operator actually approves (never raw ``{{...}}`` syntax)."""
@@ -486,6 +497,7 @@ async def _resume(
     async def _run_step(subagent_type: str, prompt: str, step_id: str, *, profile: str | None = None) -> str:
         run_store.step_started(step_id, prompt=prompt)
         out = await _captured_step(run_store, name, subagent_type, prompt, step_id, run_id, profile=profile)
+        _check_declared_outputs(recipe, step_id, out)
         run_store.step_done(step_id, out)
         return out
 

@@ -116,3 +116,81 @@ async def test_gate_preview_and_resume_use_same_typed_values():
 def test_bundled_recipes_still_validate():
     for path in (Path(__file__).resolve().parents[1] / "plugins/workflows/recipes").glob("*.yaml"):
         assert validate_recipe(yaml.safe_load(path.read_text())) == [], path.name
+
+
+async def test_degraded_seed_stays_degraded_on_resume():
+    """A step that timed out before a gate is reseeded as its Gap text, not re-parsed into a failure."""
+    import asyncio
+
+    spec = recipe()
+    spec["steps"][0]["timeout"] = 0.01
+    spec["steps"][1]["gate"] = "human"
+    saved = {}
+
+    async def run_step(agent, prompt, sid):
+        if sid == "a":
+            await asyncio.Event().wait()  # never finishes: the step timeout fires
+        return prompt
+
+    paused = await execute_workflow(spec, {}, run_step=run_step, pause_fn=lambda sid, done: saved.update(done),
+                                    gate_check=lambda step: "pause" if step.get("gate") else None)
+    assert paused["degraded"] == ["a"] and paused["failed"] == []
+    resumed = await execute_workflow(spec, {}, run_step=run_step, seed_outputs=saved, skip_gate={"b"})
+    assert resumed["failed"] == []
+    assert resumed["steps"]["b"] == saved["a"] and saved["a"].startswith("Gap:")
+
+
+def _wire(monkeypatch, tmp_path, raw):
+    from types import SimpleNamespace
+
+    import plugins.workflows as wf
+
+    async def run_subagent(subagent_type, prompt, description="", **_kwargs):
+        return raw if description.endswith(":a") else prompt
+
+    monkeypatch.setattr(wf.sdk, "subagent_types", lambda: {"researcher"})
+    monkeypatch.setattr(wf.sdk, "run_subagent", run_subagent)
+    monkeypatch.setattr(wf.sdk, "config", lambda: SimpleNamespace(subagent_max_concurrency=2, workflow_dir=""))
+
+    class Reg:
+        def get(self, name):
+            return recipe() if name == "typed" else None
+
+    return wf, Reg()
+
+
+async def test_unusable_output_never_signals_step_success(tmp_path, monkeypatch):
+    from plugins.workflows.run_state import STATUS_FAILED, WorkflowRunStore
+
+    wf, reg = _wire(monkeypatch, tmp_path, "not JSON")
+    events = []
+
+    async def on_step(event):
+        events.append((event["phase"], event["step_id"]))
+
+    store = WorkflowRunStore(tmp_path)
+    result = await wf._execute(reg, "typed", {}, on_step=on_step, run_store=store)
+    assert result["failed"] == ["a"] and "score" in result["steps"]["a"]
+    assert ("end", "a") not in events and ("end", "b") in events
+    state = store.load(result["run_id"])
+    assert state["step_meta"]["a"]["status"] == STATUS_FAILED
+    assert state["outputs"] == {}
+
+
+async def test_terminal_run_state_persists_typed_outputs(tmp_path, monkeypatch):
+    from plugins.workflows.run_state import STATUS_DONE, WorkflowRunStore
+
+    wf, reg = _wire(monkeypatch, tmp_path, '{"score": 7}')
+    store = WorkflowRunStore(tmp_path)
+    result = await wf._execute(reg, "typed", {}, run_store=store)
+    state = store.load(result["run_id"])
+    assert state["status"] == STATUS_DONE
+    assert state["outputs"] == result["outputs"] == {"a": {"score": 7}}
+    assert state["output"] == "7"
+
+
+def test_gate_preview_falls_back_to_raw_text_on_unusable_output():
+    spec = recipe()
+    spec["steps"][1]["gate"] = "human"
+    state = {"pending_step": "b", "inputs": {}, "step_outputs": {"a": "not JSON"}}
+    assert _rendered_gate_prompt(spec, state) == "not JSON"

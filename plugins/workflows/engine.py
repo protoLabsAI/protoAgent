@@ -60,6 +60,12 @@ _TIMEOUT_GAP = (
     "Gap: step {sid!r} exceeded its {timeout}s time budget and was cut off — no result "
     "from this step this run.\n\n```json\n[]\n```"
 )
+# Recognizes a persisted timeout Gap when a paused run is resumed: the seeded text is a
+# degraded step's placeholder, not output to extract declared fields from.
+_TIMEOUT_GAP_RE = re.compile(
+    re.escape(_TIMEOUT_GAP).replace(re.escape("{sid!r}"), ".+?").replace(re.escape("{timeout}"), ".+?") + r"\Z",
+    re.DOTALL,
+)
 
 
 def _bulk_priority_scope():
@@ -172,14 +178,12 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
             if ref.startswith("inputs."):
                 if ref[len("inputs.") :] not in input_names:
                     errors.append(f"template references unknown input {ref!r}")
-            elif typed := _TYPED_REF_RE.fullmatch(ref):
-                sid, name = typed.groups()
-                if sid not in id_set or name not in output_names.get(sid, set()):
+            elif step_ref := _step_ref(ref):
+                sid, name = step_ref
+                if name is not None and (sid not in id_set or name not in output_names.get(sid, set())):
                     errors.append(f"template references undeclared output {name!r} on step {sid!r}")
-            elif ref.startswith("steps.") and ref.endswith(".output"):
-                mid = ref[len("steps.") : -len(".output")]
-                if mid not in id_set:
-                    errors.append(f"template references unknown step {mid!r}")
+                elif name is None and sid not in id_set:
+                    errors.append(f"template references unknown step {sid!r}")
             else:
                 errors.append(f"unrecognized template reference {ref!r}")
     return errors
@@ -216,6 +220,16 @@ def _render_value(value: Any, *, json_scalar: bool = False) -> str:
     return str(value)
 
 
+def _step_ref(ref: str) -> tuple[str, str | None] | None:
+    """``steps.<id>.outputs.<name>`` → ``(id, name)``; ``steps.<id>.output`` → ``(id, None)``;
+    anything else → ``None``. The one parser validate/render/output_steps share."""
+    if typed := _TYPED_REF_RE.fullmatch(ref):
+        return typed.group(1), typed.group(2)
+    if ref.startswith("steps.") and ref.endswith(".output"):
+        return ref[len("steps.") : -len(".output")], None
+    return None
+
+
 def parse_step_outputs(step: dict, raw: str) -> dict:
     """Extract declared fields, raising a field-specific error for unusable output."""
     names = [spec["name"] for spec in step.get("outputs", [])]
@@ -239,14 +253,12 @@ def render_template(text: str, inputs: dict, step_outputs: dict, structured: dic
         ref = m.group(1)
         if ref.startswith("inputs."):
             return _render_value(inputs.get(ref[len("inputs.") :], ""))
-        if typed := _TYPED_REF_RE.fullmatch(ref):
-            sid, name = typed.groups()
-            fields = (structured or {}).get(sid, {})
+        if step_ref := _step_ref(ref):
+            sid, name = step_ref
+            fields = (structured or {}).get(sid, {}) if name is not None else {}
             if name in fields:
                 return _render_value(fields[name], json_scalar=True)
             return _render_value(step_outputs.get(sid, ""))
-        if ref.startswith("steps.") and ref.endswith(".output"):
-            return _render_value(step_outputs.get(ref[len("steps.") : -len(".output")], ""))
         return m.group(0)
 
     return _REF_RE.sub(sub, text or "")
@@ -382,6 +394,11 @@ async def execute_workflow(
                 failed.append(sid)
     for sid, raw in list(done.items()):
         if sid in by_id and by_id[sid].get("outputs") and sid not in failed:
+            if _TIMEOUT_GAP_RE.match(str(raw)):
+                # A step that timed out before the pause stays degraded on resume: there
+                # are no fields to extract, and typed refs fall back to the Gap text
+                # exactly as they did in the segment where it timed out.
+                continue
             try:
                 structured[sid] = parse_step_outputs(by_id[sid], raw)
             except ValueError as exc:
@@ -474,10 +491,8 @@ async def execute_workflow(
     # failure, or nothing at all succeeded.
     output_steps = []
     for ref in _refs(output_tpl):
-        if typed := _TYPED_REF_RE.fullmatch(ref):
-            output_steps.append(typed.group(1))
-        elif ref.startswith("steps.") and ref.endswith(".output"):
-            output_steps.append(ref[len("steps.") : -len(".output")])
+        if step_ref := _step_ref(ref):
+            output_steps.append(step_ref[0])
     failed_set = set(failed)
     output_failed = any(sid in failed_set for sid in output_steps) or (
         bool(failed_set) and all(s["id"] in failed_set for s in steps)
