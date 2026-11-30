@@ -24,11 +24,13 @@ nothing (#2137).
 
 from __future__ import annotations
 
+import json
 import logging
+import secrets
 import sys
 
 from . import kernel
-from .engine import _DEFAULT_BRIDGE_TOOLS, build_execute_code_tool
+from .engine import _DEFAULT_BRIDGE_TOOLS, build_execute_code_tool, run_code
 
 log = logging.getLogger("protoagent.plugins.execute_code")
 
@@ -138,6 +140,89 @@ def _effective_tools(explicit, extra, all_tools):
     return sorted(base | additions)
 
 
+# run_code's success body is ``<stdout>\n--- result ---\n<json>`` — but with EMPTY stdout it
+# is the bare JSON (or "(script produced no stdout)"), which can't be told apart from a
+# script that printed JSON. The service prints a per-run sentinel line first so stdout is
+# never empty and the result tail always carries the marker; the sentinel is stripped.
+_RESULT_MARKER = "\n--- result ---\n"
+_STDOUT_BEFORE_FAILURE = "\n\n--- stdout before failure ---\n"
+_ERROR_PREFIXES = (
+    "Error: script exited with code",
+    "Error: execute_code timed out",
+    "Error: execute_code needs the managed Python runtime",
+)
+
+
+def _strip_sentinel(text: str, sentinel: str) -> str:
+    head, sep, rest = text.partition(sentinel)
+    if not sep or head.strip():
+        return text
+    return rest[1:] if rest.startswith("\n") else rest
+
+
+def _parse_run_output(out: str, sentinel: str) -> dict:
+    """Map run_code's text reply onto the service's ``{ok, stdout, result, error}`` shape."""
+    if out.startswith(_ERROR_PREFIXES):
+        error, sep, before = out.partition(_STDOUT_BEFORE_FAILURE)
+        stdout = _strip_sentinel(before, sentinel) if sep else ""
+        return {"ok": False, "stdout": stdout, "result": None, "error": error.strip()}
+    result = None
+    stdout, sep, tail = out.rpartition(_RESULT_MARKER)
+    if not sep:
+        stdout = out
+    else:
+        try:
+            result = json.loads(tail)
+        except ValueError:
+            # A truncated/spilled reply lost the tail; keep the text as stdout.
+            stdout, result = out, None
+    stdout = _strip_sentinel(stdout, sentinel)
+    if stdout == "(script produced no stdout)":
+        stdout = ""
+    return {"ok": True, "stdout": stdout, "result": result, "error": ""}
+
+
+def _build_run_service(registry):
+    """The ``execute_code.run`` service (ADR 0116) — run Python for another plugin.
+
+    Workflow code steps (ADR 0136 D3) call this instead of importing the plugin."""
+
+    async def run(
+        code: str,
+        *,
+        inputs: dict | None = None,
+        timeout: float | None = None,
+        session_id: str = "",
+    ) -> dict:
+        """Run ``code`` in an isolated child Python process; return ``{ok, stdout, result, error}``.
+
+        Async. ``inputs`` is JSON-encoded and exposed to the script as the global ``inputs``
+        (``None`` → ``{}``). Set a JSON-serialisable global ``result`` to return a value: it
+        comes back parsed under ``result`` (``None`` when unset). The script gets NO agent
+        tools — the tool bridge is empty, so any ``tools.<name>(...)`` call fails. ``timeout``
+        defaults to the plugin's configured ``timeout``; stdout is capped at the configured
+        ``output_truncate``. A raised exception, non-zero exit, timeout or missing Python
+        runtime returns ``ok=False`` with the error text in ``error`` — never raises for those.
+        """
+        cfg = registry.live_config() if hasattr(registry, "live_config") else getattr(registry, "config", None)
+        cfg = cfg if isinstance(cfg, dict) else {}
+        effective_timeout = float(timeout) if timeout is not None else float(cfg.get("timeout", 30.0))
+        truncate = int(cfg.get("output_truncate", 6000))
+        sentinel = f"__ec_run_{secrets.token_hex(8)}__"
+        inputs_json = json.dumps(inputs if inputs is not None else {}, default=str)
+        prelude = f"import json as _j; inputs = _j.loads({inputs_json!r})\nprint({sentinel!r})\n"
+        out = await run_code(
+            prelude + (code or ""),
+            {},  # no tool bridge: a workflow code step gets no agent tools
+            timeout=effective_timeout,
+            truncate=truncate,
+            session_id=session_id,
+        )
+        return _parse_run_output(out, sentinel)
+
+    return run
+
+
 def register(registry) -> None:
     """Wire execute_code as a late tool (ADR 0001 + the late-tools seam)."""
     if getattr(sys, "frozen", False):
@@ -197,3 +282,16 @@ def register(registry) -> None:
         await kernel.shutdown()
 
     registry.register_surface(_start_surface, stop=_stop_surface, name="execute_code-kernels")
+
+    # ADR 0116 service seam: `execute_code.run` lets another plugin (workflow code steps,
+    # ADR 0136 D3) run Python without importing this plugin.
+    register_service = getattr(registry, "register_service", None)
+    if register_service is not None:
+        register_service(
+            "run",
+            _build_run_service(registry),
+            description=(
+                "Run a Python script in an isolated subprocess with JSON `inputs`; returns "
+                "{ok, stdout, result, error}. No agent tools are bridged."
+            ),
+        )

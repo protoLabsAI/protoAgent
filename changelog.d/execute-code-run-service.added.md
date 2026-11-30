@@ -1,0 +1,1 @@
+- **Other plugins can run Python through the execute_code plugin.** The plugin now offers an `execute_code.run` service (ADR 0116), so a workflow code step (ADR 0136 D3) can run a script with JSON `inputs` and get back `{ok, stdout, result, error}` without importing the plugin. The script gets no agent tools.
