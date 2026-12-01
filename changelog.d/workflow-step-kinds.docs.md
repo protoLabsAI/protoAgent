@@ -1,0 +1,1 @@
+- **Workflow step kinds and typed outputs documented.** Add ADR 0136's tool-step decision and guide examples for subagent, code, condition and tool steps, including branch skipping, typed outputs and execute_code's tool policy.

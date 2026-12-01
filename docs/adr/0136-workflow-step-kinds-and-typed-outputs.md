@@ -27,7 +27,7 @@ existing execute_code trust model.
 ## Decision
 
 **D1 — Step kinds are optional and backward compatible.** A step gains an
-optional `kind`: `subagent`, `code` or `condition`. The default is `subagent`,
+optional `kind`: `subagent`, `code`, `condition` or `tool` (added by D7). The default is `subagent`,
 with today's `subagent` and `prompt` behaviour. Recipes without `kind` or
 `outputs` run exactly as before. Every existing recipe remains valid unchanged.
 
@@ -78,14 +78,25 @@ node palette, data versus order edges, live runs on the canvas, single-step
 rerun, import/export and a gallery. designSystem designs it and Josh approves
 it before it is boarded. This refresh is out of scope for the engine cards.
 
+**D7 — Tool steps (2026-12-01).** A step may use `kind: tool` with
+`tool: <name>` and `args: {name: template}` to call one tool with rendered
+arguments. It runs through the execute_code plugin's `execute_code.call_tool`
+service, following [ADR 0116](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md).
+The service applies the same policy as execute_code's bridged calls
+([ADR 0103 S4](./0103-programmatic-tool-calls-from-execute-code.md)): only tools
+in execute_code's bridge allowlist (`tools` / `extra_tools`) can run, the
+enforcement denylist and rate limits apply, and every call writes the `ptc:`
+audit row. Workflow-editing tools and `run_workflow` are refused so a recipe
+cannot recurse. No new path around tool policy is added.
+
 ## Rejected alternatives
 
 - **Replace our engine with Hermes's engine.** Rejected because it lacks durable
   background execution. Adopt the authoring model while retaining our existing
   execution lifecycle and observability.
-- **Arbitrary tool-call steps.** Deferred: they require a fenced tool bridge.
-  Revisit after code steps ship; this ADR does not introduce a new path around
-  tool policy.
+- **Arbitrary tool-call steps.** Originally deferred pending a fenced tool
+  bridge; D7 resolves this with `execute_code.call_tool` under the existing
+  bridge policy.
 
 ## Consequences
 
@@ -96,6 +107,9 @@ it before it is boarded. This refresh is out of scope for the engine cards.
   transformations and conditional branches, while validation gains step-kind,
   output-contract and branch-reference checks. Code steps depend on an available
   execute_code service and carry its existing trust requirements.
+- **Tool access.** Tool steps also require execute_code. An operator widens
+  what they can call through execute_code's `extra_tools` setting; enforcement
+  and recursion refusals still apply.
 - **Run records and Studio.** Run records gain `skipped`. Consumers must
   distinguish skipped work from failure, and the Studio must render the new
   kinds and statuses as follow-up UI work.
