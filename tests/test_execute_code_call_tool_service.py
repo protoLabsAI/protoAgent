@@ -12,6 +12,8 @@ from graph import plugin_services, sdk
 from graph.plugins.registry import PluginRegistry
 from plugins.execute_code import engine, register
 
+pytestmark = pytest.mark.platform_sensitive
+
 
 @tool
 def echo_tool(text: str) -> str:
