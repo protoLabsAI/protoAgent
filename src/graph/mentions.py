@@ -18,6 +18,12 @@ Both layers may import ``graph``. Depends only on ``runtime.state``.
 the same roster ``delegate_to`` dispatches into, which already carries fleet-shared
 entries (#2987). A fleet member reachable as a delegate is addressable; one that isn't is
 not, and that is the same answer the agent gets from ``delegate_to``.
+
+**A token containing ``/`` is never an address** (#5869). Text that merely starts with
+``@`` is not necessarily addressing anyone: ``@protolabsai/ui@0.77.0 is published`` opens
+with an npm scoped package name, not a participant. Only a token that matches a known
+delegate or fleet member name is an address, and a token with ``/`` never is — even if a
+delegate with that literal name is registered.
 """
 
 from __future__ import annotations
@@ -30,9 +36,10 @@ from runtime.state import STATE
 log = logging.getLogger("protoagent.server")
 
 # A leading ``@`` token: the sigil, then a run of non-whitespace, then optionally a
-# message. Syntactic only — an unknown ``@name`` is still recognized as an ATTEMPTED
-# mention so the dispatcher can answer with the roster rather than run the raw text as a
-# prompt (#3043).
+# message. Syntactic only: this recognizes the SHAPE of a leading ``@`` token, not that
+# it addresses anyone — whether it does is ``mention_target``'s call. A token containing
+# ``/`` (an npm scoped package like ``@protolabsai/ui@0.77.0``) is never an address
+# (#5869).
 _AT_TOKEN_RE = re.compile(r"@(\S+)(?:\s+(.*))?\Z", re.DOTALL)
 
 
@@ -66,9 +73,13 @@ def mention_target(token: str) -> str | None:
     plainly means ``proto``. An *ambiguous* fold (two delegates differing only in case)
     resolves to ``None`` rather than picking one: silently addressing the wrong agent is
     worse than telling the operator the name didn't resolve.
+
+    A token containing ``/`` is never an address (#5869): ``@protolabsai/ui@0.77.0`` is
+    an npm scoped package, not a participant — even if a delegate with that literal name
+    happens to be registered.
     """
     reg = _registry()
-    if reg is None or not token:
+    if reg is None or not token or "/" in token:
         return None
     try:
         names = list(reg.names())
