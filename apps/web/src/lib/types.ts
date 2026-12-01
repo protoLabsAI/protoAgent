@@ -701,6 +701,8 @@ export type WorkflowRunRecord = {
   failed?: string[];
   degraded?: string[];
   skipped?: string[];
+  // Named values a step's declared `outputs` produced (step id → output name → value).
+  step_structured_outputs?: Record<string, Record<string, unknown>>;
   // Why a run that never returned its envelope failed (e.g. its turn stalled, #3940).
   error?: string;
 };

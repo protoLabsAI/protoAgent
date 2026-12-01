@@ -954,3 +954,14 @@
 .workflow-export-head strong {
   flex: 1 1 auto;
 }
+
+/* Run mode (spec §5): the running node's status dot stops pulsing when the
+   operator asks for reduced motion (class set from matchMedia, plus the query). */
+.run-node-still .pl-dot--pulse {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-canvas .pl-dot--pulse {
+    animation: none;
+  }
+}

@@ -13,17 +13,19 @@ import {
   X,
 } from "lucide-react";
 
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../lib/api";
 import { errMsg } from "../lib/format";
-import { PanelHeader } from "@protolabsai/ui/navigation";
+import { workflowRunHistoryQuery } from "../lib/queries";
+import { PanelHeader, Tabs } from "@protolabsai/ui/navigation";
 import { useToast } from "@protolabsai/ui/overlays";
 import type { WorkflowRecipe } from "../lib/types";
 import { Menu, MenuItem, MenuSeparator } from "@protolabsai/ui/menu";
 
 import { type BuilderStep, type StudioEdge, downstreamOf, uniqueStepId, upstreamOf } from "./builderOps";
-import { DagCanvas } from "./DagCanvas";
+import { DagCanvas, RunCanvas } from "./DagCanvas";
 
 // Author a workflow recipe from the console, or EDIT an existing one
 // (`initial` = the full recipe from GET /{name}/recipe). The structure surface
@@ -121,6 +123,9 @@ export function WorkflowBuilder({
   const [liveErrors, setLiveErrors] = useState<string[]>([]);
   // Editing usually means a prompt; creating starts at the workflow header.
   const [focus, setFocus] = useState<Focus>(editing ? 0 : "workflow");
+  // Build edits the canvas; Run paints the same canvas read-only from this
+  // recipe's latest run (spec §5). Only a saved recipe has runs to show.
+  const [mode, setMode] = useState<"build" | "run">("build");
   // The DS Textarea doesn't forward a ref — reach the DOM node through a wrapper.
   const promptBoxRef = useRef<HTMLDivElement | null>(null);
 
@@ -327,11 +332,25 @@ export function WorkflowBuilder({
         {chip("inputs", <FileInput size={12} />, `inputs · ${inputs.filter((i) => i.name.trim()).length}`)}
         {chip("output", <FileOutput size={12} />, "output")}
         <span className="builder-toolbar-spacer" />
-        <Button variant="ghost" type="button" onClick={addStep}>
-          <Plus size={13} /> add step
-        </Button>
+        {initial ? (
+          <Tabs
+            variant="segmented"
+            ariaLabel="Canvas mode"
+            active={mode}
+            onSelect={(id) => setMode(id === "run" ? "run" : "build")}
+            items={[{ id: "build", label: "Build" }, { id: "run", label: "Run" }]}
+          />
+        ) : null}
+        {mode === "build" ? (
+          <Button variant="ghost" type="button" onClick={addStep}>
+            <Plus size={13} /> add step
+          </Button>
+        ) : null}
       </div>
 
+      {mode === "run" && initial ? (
+        <BuilderRunMode recipeName={initial.name} steps={steps} onBuild={() => setMode("build")} />
+      ) : (
       <div className="builder-stage">
         <DagCanvas
           steps={steps}
@@ -548,6 +567,7 @@ export function WorkflowBuilder({
           </div>
         )}
       </div>
+      )}
 
       <div className="panel-actions">
         <Button variant="ghost" type="button" onClick={onCancel} disabled={saving}>
@@ -570,4 +590,33 @@ export function WorkflowBuilder({
       </div>
     </div>
   );
+}
+
+/** Run mode inside the builder: the recipe's most recent run on the canvas. */
+function BuilderRunMode({ recipeName, steps, onBuild }: { recipeName: string; steps: Step[]; onBuild: () => void }) {
+  const { data, error, isPending, refetch } = useQuery(workflowRunHistoryQuery());
+  const latest = (data?.runs ?? []).find((run) => run.recipe_name === recipeName);
+  if (error) {
+    return (
+      <div className="builder-run-empty" role="status">
+        <p>Couldn't load this workflow's runs, so there is nothing to show yet.</p>
+        <div className="panel-actions">
+          <Button variant="ghost" type="button" onClick={() => void refetch()}>Try again</Button>
+          <Button variant="ghost" type="button" onClick={onBuild}>Back to Build</Button>
+        </div>
+      </div>
+    );
+  }
+  if (isPending) return <p className="run-gate-loading">Loading this workflow's runs…</p>;
+  if (!latest) {
+    return (
+      <div className="builder-run-empty" role="status">
+        <p>This workflow hasn't run yet, so there are no step results to show. Use Save &amp; test to start a run.</p>
+        <div className="panel-actions">
+          <Button variant="ghost" type="button" onClick={onBuild}>Back to Build</Button>
+        </div>
+      </div>
+    );
+  }
+  return <RunCanvas key={latest.run_id} runId={latest.run_id} steps={steps} />;
 }

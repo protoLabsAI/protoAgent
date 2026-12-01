@@ -14,12 +14,16 @@ import {
   type NodeChange,
   type NodeProps,
 } from "@xyflow/react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { FlowNode, FlowPort } from "@protolabsai/ui/data";
 
+import { errMsg } from "../lib/format";
+import { queryKeys, workflowRunQuery } from "../lib/queries";
+import type { WorkflowRunRecord } from "../lib/types";
 import { type BuilderStep, type StudioEdge, deriveEdges, downstreamOf, edgeSentence } from "./builderOps";
-import { computeLanes } from "./RunTimeline";
+import { type StepView, RunInspector, computeLanes, liveSeconds, stepViews } from "./RunTimeline";
 
 // The builder's node-and-edge DAG surface (n8n/ComfyUI shape, operator's call):
 // nodes are steps, edges are `depends_on` (source → target = target runs after
@@ -233,6 +237,200 @@ export function DagCanvas({
       <ul aria-label="Connections" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>
         {relationships.map((edge, i) => <li key={i}>{edgeSentence(edge)}</li>)}
       </ul>
+    </div>
+  );
+}
+
+// ── Run mode ─────────────────────────────────────────────────────────────────
+// The same canvas, read-only, painted from a run record (spec §5): each node takes
+// its step's live status from the shared stepViews() derivation the timeline uses,
+// and the inspector beside it opens the failed or gated step on its own.
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+function usePrefersReducedMotion(): boolean {
+  const supported = typeof window !== "undefined" && typeof window.matchMedia === "function";
+  const [reduced, setReduced] = useState(() => supported && window.matchMedia(REDUCED_MOTION).matches);
+  useEffect(() => {
+    if (!supported) return;
+    const query = window.matchMedia(REDUCED_MOTION);
+    const onChange = () => setReduced(query.matches);
+    onChange();
+    query.addEventListener?.("change", onChange);
+    return () => query.removeEventListener?.("change", onChange);
+  }, [supported]);
+  return reduced;
+}
+
+/** The node footer for a run status: `done · 41.2s`, live elapsed while running. */
+export function runFooter(view: StepView, now: number): { text: string; timing?: string } {
+  switch (view.status) {
+    case "running": {
+      const live = liveSeconds(view.startedAt, now);
+      return { text: "running", timing: live != null ? `${live.toFixed(1)}s` : undefined };
+    }
+    case "done":
+      return { text: view.seconds != null ? `done · ${view.seconds.toFixed(1)}s` : "done" };
+    case "gated":
+      return { text: "waiting for approval" };
+    default:
+      return { text: view.status };
+  }
+}
+
+type RunNodeData = { view: StepView; step: BuilderStep; still: boolean; now: number; onSelect: () => void };
+
+function RunStepNode({ data, selected }: NodeProps) {
+  const { view, step, still, now, onSelect } = data as RunNodeData;
+  const kind = step.kind ?? "subagent";
+  const meta = kind === "code" ? "python · execute_code" : kind === "condition" ? step.expr ?? "" : step.subagent;
+  const footer = runFooter(view, now);
+  return (
+    <div data-step-id={view.id} data-run-status={view.status} style={{ position: "relative" }}>
+      <FlowNode title={view.id} kind={kind}
+        kindLabel={kind === "code" ? "PY" : kind === "condition" ? "IF" : "AI"}
+        meta={meta} gated={step.gate} status={view.status} selected={selected} onClick={onSelect}
+        className={still ? "run-node-still" : undefined}
+        footer={<><span className="pl-flownode__footer-text">{footer.text}</span>
+          {footer.timing ? <span className="pl-flownode__timing">{footer.timing}</span> : null}</>}
+      />
+      <Handle type="target" position={Position.Left} id="input" isConnectable={false}
+        style={{ top: "var(--pl-space-5)", background: "var(--pl-color-bg)", borderColor: "var(--pl-color-fg-muted)" }} />
+      <Handle type="source" position={Position.Right} id="out" isConnectable={false}
+        style={{ top: "var(--pl-space-5)", background: "var(--pl-color-bg)", borderColor: "var(--pl-color-fg-muted)" }} />
+    </div>
+  );
+}
+
+const RUN_NODE_TYPES = { run: RunStepNode };
+
+/** The recipe shape a run actually ran (record.steps), enriched by id with the
+ *  authoring detail the record leaves out (kind, prompt/code/expr, when, position). */
+export function runBuilderSteps(record: WorkflowRunRecord, recipe: BuilderStep[] = []): BuilderStep[] {
+  const byId = new Map(recipe.map((s) => [s.id.trim(), s]));
+  return record.steps.map((rs) => {
+    const b = byId.get(rs.id);
+    return {
+      id: rs.id,
+      subagent: rs.subagent || b?.subagent || "",
+      prompt: b?.prompt ?? "",
+      dependsOn: rs.depends_on ?? [],
+      gate: rs.gate === "human" || !!b?.gate,
+      kind: b?.kind,
+      code: b?.code,
+      inputs: b?.inputs,
+      expr: b?.expr,
+      outputs: b?.outputs,
+      when: b?.when,
+      ui: b?.ui,
+    };
+  });
+}
+
+/** Edge stroke by the target's status: dotted + subtle into skipped steps, accent
+ *  into the step that is running or waiting on a gate. */
+function runEdgeStyle(edge: StudioEdge, target: StepView["status"] | undefined) {
+  if (target === "skipped") return { stroke: "var(--pl-color-fg-subtle)", strokeDasharray: "2 4", opacity: 0.6 };
+  if (target === "running" || target === "gated") return { stroke: "var(--pl-color-accent)" };
+  return { stroke: edge.kind === "order" ? "var(--pl-color-fg-subtle)" : "var(--pl-color-fg-muted)",
+    strokeDasharray: edge.kind === "order" ? "5 4" : undefined };
+}
+
+/** Run mode: the read-only canvas for one run plus its step inspector. Polls the
+ *  durable record exactly as the timeline does (shared query key + interval). */
+export function RunCanvas({ runId, steps }: { runId: string; steps?: BuilderStep[] }) {
+  const queryClient = useQueryClient();
+  const { data: record, error } = useQuery(workflowRunQuery(runId));
+  const active = record?.status === "running" || record?.status === "paused";
+  const still = usePrefersReducedMotion();
+
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [active]);
+
+  const status = record?.status;
+  useEffect(() => {
+    if (status === "done" || status === "failed" || status === "cancelled") {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRunHistory });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRuns });
+    }
+  }, [status, queryClient]);
+
+  const views = useMemo(() => (record ? stepViews(record) : []), [record]);
+  const merged = useMemo(() => (record ? runBuilderSteps(record, steps) : []), [record, steps]);
+  const auto = useMemo(() => autoPosition(merged), [merged]);
+
+  // The inspector opens the step that needs attention: the gate, else a failure.
+  const attention = record?.status === "paused" && record.pending_step
+    ? record.pending_step
+    : views.find((v) => v.status === "gated")?.id ?? views.find((v) => v.status === "failed")?.id ?? null;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (attention) setSelectedId(attention);
+  }, [attention]);
+
+  if (error) return <p className="workflow-failed">Couldn't load this run: {errMsg(error)}</p>;
+  if (!record) return null;
+
+  const viewById = new Map(views.map((v) => [v.id, v]));
+  const nodes: Node[] = merged.flatMap((step, i) => {
+    const view = viewById.get(step.id);
+    if (!view) return [];
+    return [{
+      id: step.id,
+      type: "run",
+      position: step.ui ?? auto.get(step.id) ?? { x: 0, y: i * LANE_Y },
+      selected: selectedId === step.id,
+      draggable: false,
+      connectable: false,
+      focusable: false,
+      data: { view, step, still, now, onSelect: () => setSelectedId(step.id) } satisfies RunNodeData,
+    }];
+  });
+  const edges: Edge[] = deriveEdges(merged)
+    .filter((edge) => viewById.has(edge.source) && viewById.has(edge.target))
+    .map((edge) => ({
+      id: JSON.stringify([edge.source, edge.target, edge.kind, edge.port]),
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: "out",
+      targetHandle: "input",
+      data: { targetStatus: viewById.get(edge.target)?.status },
+      deletable: false,
+      selectable: false,
+      style: runEdgeStyle(edge, viewById.get(edge.target)?.status),
+      label: edge.kind === "branch" ? edge.label : undefined,
+      labelStyle: { fontFamily: "var(--pl-font-mono)", fill: "var(--pl-color-fg)" },
+      labelBgStyle: { fill: "var(--pl-color-bg)" },
+    }));
+
+  const selectedView = selectedId ? viewById.get(selectedId) : undefined;
+  return (
+    <div className="builder-stage run-canvas" data-testid="run-canvas">
+      <div className="dag-canvas">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={RUN_NODE_TYPES}
+          onPaneClick={() => setSelectedId(null)}
+          fitView
+          fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+          proOptions={{ hideAttribution: true }}
+          deleteKeyCode={null}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          elementsSelectable={false}
+        >
+          <Background gap={18} size={1} />
+          <Controls showInteractive={false} />
+        </ReactFlow>
+      </div>
+      <div className="builder-editor">
+        <RunInspector record={record} view={selectedView} step={selectedView ? merged.find((s) => s.id === selectedView.id) : undefined} now={now} />
+      </div>
     </div>
   );
 }
