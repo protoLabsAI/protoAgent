@@ -1,7 +1,7 @@
 import "./workflows.css";
 
 import { DropdownSelect, Input, Textarea } from "@protolabsai/ui/forms";
-import { Button, Empty } from "@protolabsai/ui/primitives";
+import { Badge, Button } from "@protolabsai/ui/primitives";
 import {
   useMutation,
   useQuery,
@@ -10,6 +10,8 @@ import {
 } from "@tanstack/react-query";
 import {
   Check,
+  CopyPlus,
+  FileDown,
   History,
   Loader2,
   Pause,
@@ -25,7 +27,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { StagePanel } from "../app/ErrorBoundary";
 import { PanelHeader, Tabs } from "@protolabsai/ui/navigation";
-import { ConfirmDialog } from "@protolabsai/ui/overlays";
+import { ConfirmDialog, useToast } from "@protolabsai/ui/overlays";
 import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
 import {
@@ -39,6 +41,7 @@ import {
 import type { WorkflowPausedRun, WorkflowRecipe, WorkflowRunResult, WorkflowSummary } from "../lib/types";
 import { RunTimeline, computeLanes } from "./RunTimeline";
 import { WorkflowBuilder } from "./WorkflowBuilder";
+import { ImportRecipeDialog, RecipeExport, WorkflowGallery, uniqueCopyName } from "./WorkflowGallery";
 
 // Operator surface for declarative workflow recipes (ADR 0002), on the TanStack
 // Query data layer (ADR 0013). The Studio's two halves:
@@ -261,6 +264,7 @@ function RunHistory({ activeRunId, onOpen }: { activeRunId: string | null; onOpe
 
 function WorkflowsBody() {
   const queryClient = useQueryClient();
+  const toast = useToast();
   const { data: wfData } = useSuspenseQuery(workflowsQuery());
   const { data: subData } = useSuspenseQuery(subagentsQuery());
   const { data: pausedData } = useQuery(workflowRunsQuery());
@@ -314,10 +318,33 @@ function WorkflowsBody() {
       setBuilding(true);
     },
   });
+  // Duplicate (Gallery card, or a read-only bundled recipe in Studio): load the full
+  // recipe, save it under the first free `<name>-copy[-N]`, then open the copy in the
+  // builder — the copy is a saved recipe, so it is editable.
+  const duplicate = useMutation({
+    mutationFn: async (name: string) => {
+      const { recipe } = await api.workflowRecipe(name);
+      const copy = { ...recipe, name: uniqueCopyName(name, workflows.map((w) => w.name)) };
+      const saved = await api.saveWorkflow(copy);
+      return { ...copy, name: saved.name || copy.name };
+    },
+    onSuccess: (copy) => {
+      void invalidateWorkflows();
+      setSelected(copy.name);
+      setActiveRunId(null);
+      setExportOpen(false);
+      setEditRecipe(copy);
+      setBuilding(true);
+      setTab("studio");
+      toast({ tone: "success", message: `Duplicated as ${copy.name}` });
+    },
+    onError: (e) => toast({ tone: "error", message: `Couldn't duplicate: ${errMsg(e)}` }),
+  });
 
   function selectRecipe(name: string) {
     setSelected(name);
     setActiveRunId(null);
+    setExportOpen(false);
     const recipe = workflows.find((w) => w.name === name);
     const seed: Record<string, string> = {};
     for (const inp of recipe?.inputs ?? []) {
@@ -373,6 +400,16 @@ function WorkflowsBody() {
   // History lives on Runs, so it can be opened while a builder draft is open in
   // Studio; ask before discarding that unsaved draft rather than dropping it.
   const [pendingOpenRunId, setPendingOpenRunId] = useState<string | null>(null);
+  // Gallery actions that replace the Studio view (Open / Duplicate) ask the same way.
+  const [pendingGalleryAction, setPendingGalleryAction] = useState<(() => void) | null>(null);
+  function guardDraft(action: () => void) {
+    if (building) setPendingGalleryAction(() => action);
+    else action();
+  }
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importState, setImportState] = useState<{ open: boolean; text: string }>({ open: false, text: "" });
+  // A bundled recipe opens read-only; Duplicate makes the editable copy.
+  const readOnly = current?.source === "bundled";
   function openRun(runId: string) {
     closeBuilder();
     setActiveRunId(runId);
@@ -387,7 +424,14 @@ function WorkflowsBody() {
           kicker={`step-by-step recipes the engine runs over subagents · ${workflows.length} recipe${workflows.length === 1 ? "" : "s"}`}
           actions={
             <>
-              <Button variant="ghost" type="button" disabled>Import</Button>
+              <Button
+                variant="ghost"
+                type="button"
+                onClick={() => setImportState({ open: true, text: "" })}
+                title="Import a workflow recipe"
+              >
+                Import
+              </Button>
               <Button
                 variant="ghost"
                 type="button"
@@ -440,6 +484,7 @@ function WorkflowsBody() {
         <div hidden={tab !== "studio"}>
           {building ? (
             <WorkflowBuilder
+              key={editRecipe?.name ?? "new"}
               subagents={subagentNames}
               initial={editRecipe ?? undefined}
               onCancel={closeBuilder}
@@ -478,22 +523,48 @@ function WorkflowsBody() {
                   </label>
                   {current ? (
                     <div className="workflow-picker-actions">
+                      {readOnly ? (
+                        <>
+                          <Badge>bundled · read-only</Badge>
+                          <Button
+                            variant="ghost"
+                            type="button"
+                            onClick={() => duplicate.mutate(current.name)}
+                            loading={duplicate.isPending}
+                            title="Save an editable copy of this bundled workflow"
+                          >
+                            {duplicate.isPending ? null : <CopyPlus size={14} />} Duplicate
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            variant="ghost"
+                            type="button"
+                            onClick={() => edit.mutate(current.name)}
+                            loading={edit.isPending}
+                            title="Edit this workflow"
+                          >
+                            {edit.isPending ? null : <Pencil size={14} />} Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            type="button"
+                            onClick={() => remove.mutate(current.name)}
+                            title="Delete this workflow"
+                          >
+                            <Trash2 size={14} /> Delete
+                          </Button>
+                        </>
+                      )}
                       <Button
                         variant="ghost"
                         type="button"
-                        onClick={() => edit.mutate(current.name)}
-                        loading={edit.isPending}
-                        title="Edit this workflow"
+                        onClick={() => setExportOpen((v) => !v)}
+                        aria-pressed={exportOpen}
+                        title="Export this workflow as YAML or JSON"
                       >
-                        {edit.isPending ? null : <Pencil size={14} />} Edit
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        onClick={() => remove.mutate(current.name)}
-                        title="Delete this workflow"
-                      >
-                        <Trash2 size={14} /> Delete
+                        <FileDown size={14} /> Export
                       </Button>
                     </div>
                   ) : null}
@@ -504,6 +575,10 @@ function WorkflowsBody() {
               {current ? (
                 <>
                   {current.description ? <p className="workflow-desc">{current.description}</p> : null}
+
+                  {exportOpen ? (
+                    <RecipeExport key={current.name} name={current.name} onClose={() => setExportOpen(false)} />
+                  ) : null}
 
                   {!activeRunId ? <RecipeLanes steps={current.steps} /> : null}
 
@@ -562,7 +637,21 @@ function WorkflowsBody() {
           }} />
         </div>
         <div hidden={tab !== "gallery"}>
-          <Empty title="Recipe gallery coming soon" />
+          <WorkflowGallery
+            workflows={workflows}
+            duplicating={duplicate.isPending ? (duplicate.variables ?? null) : null}
+            onOpen={(name) => guardDraft(() => {
+              closeBuilder();
+              selectRecipe(name);
+              setTab("studio");
+            })}
+            onDuplicate={(name) => guardDraft(() => {
+              closeBuilder();
+              duplicate.mutate(name);
+            })}
+            onImport={() => setImportState({ open: true, text: "" })}
+            onImportText={(text) => setImportState({ open: true, text })}
+          />
         </div>
       </div>
       <ConfirmDialog
@@ -577,6 +666,30 @@ function WorkflowsBody() {
       >
         <p>Opening this run closes the workflow builder, and its unsaved changes are lost.</p>
       </ConfirmDialog>
+      <ConfirmDialog
+        open={pendingGalleryAction !== null}
+        title="Discard the workflow draft?"
+        confirmLabel="Discard and continue"
+        onConfirm={() => {
+          const action = pendingGalleryAction;
+          setPendingGalleryAction(null);
+          action?.();
+        }}
+        onClose={() => setPendingGalleryAction(null)}
+      >
+        <p>This closes the workflow builder, and its unsaved changes are lost.</p>
+      </ConfirmDialog>
+      <ImportRecipeDialog
+        open={importState.open}
+        initialText={importState.text}
+        workflows={workflows}
+        onClose={() => setImportState({ open: false, text: "" })}
+        onImported={(name) => {
+          setImportState({ open: false, text: "" });
+          void invalidateWorkflows();
+          toast({ tone: "success", message: `Imported ${name}` });
+        }}
+      />
     </>
   );
 }

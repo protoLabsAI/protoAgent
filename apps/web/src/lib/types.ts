@@ -636,6 +636,13 @@ export type WorkflowSummary = {
   description: string;
   inputs: { name: string; required: boolean; default?: unknown; type?: string; description?: string }[];
   steps: { id: string; subagent: string; depends_on: string[]; gate?: string }[];
+  /** Where the recipe loads from: shipped with the plugin, or saved in the instance's
+   *  workflows directory. Older servers omit it. */
+  source?: "bundled" | "saved";
+  /** A saved recipe that shadows a bundled one of the same name. */
+  overrides_bundled?: boolean;
+  /** The distinct step kinds the recipe uses (e.g. `subagent`), sorted. */
+  kinds?: string[];
 };
 
 // The FULL recipe document (GET /{name}/recipe) — what the builder loads to EDIT:
