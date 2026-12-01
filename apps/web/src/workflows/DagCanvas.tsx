@@ -83,11 +83,10 @@ function StepNode({ id, data, selected }: NodeProps) {
   const handleStyle = { width: "var(--pl-space-3)", height: "var(--pl-space-3)", border: "none", background: "transparent" };
   return (
     <div ref={wrapper} data-step-id={step.id} style={{ position: "relative" }}>
-      <FlowNode title={step.id.trim() || "(unnamed)"} kind={kind}
+      <FlowNode title={`${step.id.trim() || "(unnamed)"}${flag.error ? " — has errors" : ""}`} kind={kind}
         kindLabel={kind === "code" ? "PY" : kind === "condition" ? "IF" : "AI"}
         meta={meta} gated={step.gate} selected={selected} onClick={onSelect}
-        footer={<span className={`builder-dot ${flag.error ? "builder-dot-err" : "builder-dot-ok"}`}
-          aria-label={flag.error ? "Step has errors" : "Step valid"} />}
+        footer={flag.error ? <span className="pl-flownode__footer-text">Has errors</span> : undefined}
         ports={ports.map((port) => (
           <span key={port.handle} data-handle={port.handle} style={{ display: "block" }}>
             <FlowPort name={port.name} type={port.type} side="out" />

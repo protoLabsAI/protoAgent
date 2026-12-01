@@ -8,7 +8,7 @@ import { api } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 import type { WorkflowRecipe, WorkflowRunRecord } from "../lib/types";
 import type { BuilderStep } from "./builderOps";
-import { RunCanvas } from "./DagCanvas";
+import { DagCanvas, RunCanvas } from "./DagCanvas";
 import { stepViews } from "./RunTimeline";
 import { WorkflowBuilder } from "./WorkflowBuilder";
 
@@ -116,6 +116,27 @@ const node = (id: string) => container.querySelector<HTMLElement>(`[data-step-id
 const card = (id: string) => node(id).querySelector<HTMLButtonElement>(".pl-flownode")!;
 const inspector = () => container.querySelector<HTMLElement>('[aria-label="Step inspector"]')!;
 const edgeInto = (target: string) => flow.edges!.find((edge) => edge.target === target)!;
+
+it("announces build errors and shows visible error text, clearing both when valid", async () => {
+  for (const error of [true, false]) {
+    await act(async () => root.render(
+      <DagCanvas steps={[step("fetch")]} focusIndex={null} stepFlags={[{ error }]}
+        onSelect={() => {}} onConnect={() => {}} onDisconnect={() => {}}
+        onMove={() => {}} onCycleRefused={() => {}} />,
+    ));
+    const button = card("fetch");
+    expect(/has errors/i.test(button.getAttribute("aria-label")!)).toBe(error);
+    const footer = button.querySelector<HTMLElement>(".pl-flownode__footer-text");
+    if (error) {
+      expect(footer?.textContent).toBe("Has errors");
+      expect(footer?.hidden).toBe(false);
+      expect(footer?.getAttribute("aria-label")).toBeNull();
+    } else {
+      expect(footer).toBeNull();
+      expect(button.textContent).not.toMatch(/has errors/i);
+    }
+  }
+});
 
 it("styles every node by run status with its footer, and never styles skipped as an error", async () => {
   await renderRun();
@@ -245,7 +266,11 @@ it("switches the builder canvas between Build and Run for a saved recipe", async
   expect(inspector().querySelector('[aria-label="prompt"]')?.textContent).toBe("Research {{inputs.topic}} deeply");
   expect(inspector().textContent).not.toContain("Edited after the run");
   // Legacy records must not borrow missing source from the editor.
-  await act(async () => { client.setQueryData(queryKeys.workflowRun("run-1"), record); });
+  await act(async () => {
+    client.setQueryData(queryKeys.workflowRun("run-1"), record);
+    // Query observers deliver cache updates on the next task.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   expect(inspector().querySelector(".run-inspector-source")).toBeNull();
   await act(async () => build.click());
   expect(container.querySelector('[data-testid="dag-canvas"]')).not.toBeNull();

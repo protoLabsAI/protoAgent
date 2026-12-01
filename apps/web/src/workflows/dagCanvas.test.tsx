@@ -67,9 +67,9 @@ function renderCanvas(items = steps) {
 it("renders native selectable kind nodes, metadata, gates, typed ports and input anchors", () => {
   const callbacks = renderCanvas();
   expect([...container.querySelectorAll(".pl-flownode__kind")].map((n) => n.textContent)).toEqual(["AI", "PY", "IF", "AI"]);
-  const research = container.querySelector<HTMLButtonElement>('button[aria-label="research, subagent step, human gate"]')!;
+  const research = container.querySelector<HTMLButtonElement>('button[aria-label="research — has errors, subagent step, human gate"]')!;
   expect(research.getAttribute("aria-pressed")).toBe("true");
-  expect(research.querySelector('[aria-label="Step has errors"]')).not.toBeNull();
+  expect(research.querySelector('.pl-flownode__footer-text')?.textContent).toBe("Has errors");
   expect(research.querySelector('[data-port-anchor="notes"]')?.getAttribute("data-port-type")).toBe("text");
   expect(research.querySelector('[data-port-anchor="score"]')?.getAttribute("data-port-type")).toBe("json");
   expect(container.querySelector('[data-port-anchor="true"]')).not.toBeNull();
