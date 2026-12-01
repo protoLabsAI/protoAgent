@@ -122,6 +122,7 @@ it("edits code, input mappings, expression, outputs and branches and saves them;
   expect(recipe.steps[2]).toMatchObject({
     kind: "code", code: "result = {'score': 7}", inputs: { source: "{{steps.start.output}}" },
     outputs: [{ name: "score", type: "json" }], when: { step: "condition-copy", is: false },
+    depends_on: ["condition-copy"],
   });
   expect(recipe.steps[1].ui).not.toEqual(recipe.steps[2].ui);
   click("List view");
@@ -139,4 +140,23 @@ it("edits code, input mappings, expression, outputs and branches and saves them;
   await act(async () => button("Save").click());
   expect((vi.mocked(api.saveWorkflow).mock.calls[1][0] as WorkflowRecipe).steps[2]).toMatchObject({ outputs: [], inputs: {} });
   expect((vi.mocked(api.saveWorkflow).mock.calls[1][0] as WorkflowRecipe).steps[2].when).toBeUndefined();
+});
+
+it.each([{ existing: [] }, { existing: ["next"] }])("preserves and deduplicates dependencies when changing or clearing a condition ($existing)", async ({ existing }) => {
+  render({ ...initial, steps: [
+    { id: "work", kind: "code", code: "result = {}", depends_on: ["start", "previous", ...existing], when: { step: "previous", is: false } },
+    ...initial.steps,
+    { id: "previous", kind: "condition", expr: "true" },
+    { id: "next", kind: "condition", expr: "true" },
+  ] });
+  select("When condition", "next");
+  await act(async () => button("Save").click());
+  expect((vi.mocked(api.saveWorkflow).mock.calls[0][0] as WorkflowRecipe).steps[0]).toMatchObject({
+    depends_on: ["start", "previous", "next"], when: { step: "next", is: false },
+  });
+  select("When condition", "Always run");
+  await act(async () => button("Save").click());
+  const saved = (vi.mocked(api.saveWorkflow).mock.calls[1][0] as WorkflowRecipe).steps[0];
+  expect(saved.depends_on).toEqual(["start", "previous", "next"]);
+  expect(saved.when).toBeUndefined();
 });

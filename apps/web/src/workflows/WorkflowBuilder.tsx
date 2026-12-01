@@ -612,7 +612,9 @@ export function WorkflowBuilder({
                 <DropdownSelect aria-label="When condition" value={focusedStep.when?.step ?? ""}
                   options={[{ value: "", label: "Always run" }, ...steps.filter((s) => s.kind === "condition" &&
                     s.id !== focusedStep.id && !downstreamOf(steps, focusedStep.id).has(s.id)).map((s) => ({ value: s.id, label: s.id }))]}
-                  onValueChange={(step) => setStep(focus, { when: step ? { step, is: focusedStep.when?.is ?? true } : undefined })} />
+                  onValueChange={(step) => step
+                    ? connect(step, focusedStep.id.trim(), focusedStep.when?.is ?? true)
+                    : setStep(focus, { when: undefined })} />
                 {focusedStep.when && <DropdownSelect aria-label="When value" value={String(focusedStep.when.is)}
                   options={[{ value: "true", label: "true" }, { value: "false", label: "false" }]}
                   onValueChange={(value) => setStep(focus, { when: { ...focusedStep.when!, is: value === "true" } })} />}
