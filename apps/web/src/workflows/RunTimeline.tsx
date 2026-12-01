@@ -10,6 +10,7 @@ import {
   Pause,
   Pencil,
   Play,
+  SkipForward,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -31,7 +32,7 @@ type StepView = {
   id: string;
   subagent: string;
   gate?: string;
-  status: "queued" | "running" | "done" | "failed" | "gated" | "cancelled";
+  status: "queued" | "running" | "done" | "failed" | "gated" | "cancelled" | "skipped";
   seconds?: number;
   startedAt?: string;
   output?: string;
@@ -79,13 +80,15 @@ function stepViews(record: WorkflowRunRecord): StepView[] {
         ? "gated"
         : failed
           ? "failed"
-          : meta.status === "done" || id in (record.step_outputs ?? {})
-            ? "done"
-            : meta.status === "running"
-              ? "running"
-              : meta.status === "cancelled"
-                ? "cancelled"
-                : "queued";
+          : meta.status === "skipped" || record.skipped?.includes(id)
+            ? "skipped"
+            : meta.status === "done" || id in (record.step_outputs ?? {})
+              ? "done"
+              : meta.status === "running"
+                ? "running"
+                : meta.status === "cancelled"
+                  ? "cancelled"
+                  : "queued";
     return {
       id,
       subagent: step.subagent,
@@ -110,6 +113,8 @@ function StatusIcon({ status }: { status: StepView["status"] }) {
       return <Pause size={14} className="run-step-gated" />;
     case "cancelled":
       return <X size={14} className="run-step-cancelled" />;
+    case "skipped":
+      return <SkipForward size={14} className="run-step-skipped" aria-label="Skipped" />;
     default:
       return <CircleDashed size={14} className="run-step-queued" />;
   }
@@ -272,13 +277,15 @@ export function RunTimeline({ runId, onClose }: { runId: string; onClose: () => 
               <span className="workflow-step-sub">{v.subagent}</span>
               {v.gate ? <Pause size={11} className="run-step-gate-mark" aria-label="operator gate" /> : null}
               <span className="run-step-time">
-                {v.status === "running" && liveSeconds(v.startedAt, now) != null
-                  ? fmtSecs(liveSeconds(v.startedAt, now)!)
-                  : v.seconds != null
-                    ? fmtSecs(v.seconds)
-                    : v.status === "queued"
-                      ? "queued"
-                      : ""}
+                {v.status === "skipped"
+                  ? "skipped"
+                  : v.status === "running" && liveSeconds(v.startedAt, now) != null
+                    ? fmtSecs(liveSeconds(v.startedAt, now)!)
+                    : v.seconds != null
+                      ? fmtSecs(v.seconds)
+                      : v.status === "queued"
+                        ? "queued"
+                        : ""}
               </span>
               {v.output ? <ChevronDown size={12} className="run-step-chevron" /> : null}
             </summary>

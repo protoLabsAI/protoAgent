@@ -171,6 +171,11 @@ def _was_truncated(out: str, truncate: int | None) -> bool:
     return out[truncate:].startswith(_TRUNCATION_NOTICES)
 
 
+def _crlf_to_lf(text: str) -> str:
+    # A Windows child writes ``\r\n`` line endings; the service reports ``\n`` everywhere.
+    return text.replace("\r\n", "\n")
+
+
 def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> dict:
     """Map run_code's text reply onto the service's ``{ok, stdout, result, error}`` shape.
 
@@ -182,7 +187,7 @@ def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> d
         notice = out[truncate:].strip()
         return {
             "ok": False,
-            "stdout": _strip_sentinel(out[:truncate], sentinel),
+            "stdout": _strip_sentinel(_crlf_to_lf(out[:truncate]), sentinel),
             "result": None,
             "error": (
                 f"Error: the script's output exceeded output_truncate ({truncate} chars), so "
@@ -190,6 +195,8 @@ def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> d
                 f"result. {notice}"
             ),
         }
+    # Normalise only after the truncation check: its offsets index the raw reply.
+    out = _crlf_to_lf(out)
     if out.startswith(_ERROR_PREFIXES):
         error, sep, before = out.partition(_STDOUT_BEFORE_FAILURE)
         stdout = _strip_sentinel(before, sentinel) if sep else ""

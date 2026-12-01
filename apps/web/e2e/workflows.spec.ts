@@ -57,6 +57,7 @@ test("runs detached and renders the live timeline", async ({ page }) => {
 
 test("history lists recorded runs and reopens one in the timeline", async ({ page }) => {
   await openWorkflows(page);
+  await page.getByRole("tab", { name: /^Runs/ }).click();
   const history = page.locator(".run-history");
   await history.locator("summary").click();
   const row = history.locator(".run-history-row").first();

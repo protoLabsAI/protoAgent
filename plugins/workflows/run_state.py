@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 STATUS_RUNNING = "running"
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
+STATUS_SKIPPED = "skipped"
 STATUS_PAUSED = "paused"
 STATUS_SEEDED = "seeded"  # a step this run did not dispatch: its output was handed in (#3571)
 # The run was stopped from outside — its turn ended (a CancelTask, the stall guard) or the
@@ -333,6 +334,25 @@ class WorkflowRunStore:
         self._state["updated_at"] = _now()
         self._write()
 
+    def record_engine_steps(self, result: dict) -> None:
+        """Persist engine-only results too, including skipped branches before a pause."""
+        if self._state is None:
+            return
+        self._state["skipped"] = list(result.get("skipped") or [])
+        for sid, output in (result.get("steps") or {}).items():
+            self._state["step_outputs"][sid] = output
+            meta = self._state["step_meta"].setdefault(sid, {})
+            if sid in self._state["skipped"]:
+                meta["status"] = STATUS_SKIPPED
+            elif sid in (result.get("failed") or []):
+                meta["status"] = STATUS_FAILED
+            else:
+                meta.setdefault("status", STATUS_DONE)
+            if meta["status"] != STATUS_SEEDED:
+                meta.setdefault("finished_at", _now())
+        self._state["updated_at"] = _now()
+        self._write()
+
     def finish(self, status: str, result: dict | None = None, *, error: str = "") -> None:
         """Mark the run terminal (``done`` / ``failed`` / ``cancelled``), folding in the
         engine's final envelope when given: final ``output``, typed ``outputs``, ``failed`` / ``degraded`` ids
@@ -350,6 +370,7 @@ class WorkflowRunStore:
                     meta["status"] = status
                     meta["finished_at"] = _now()
         if result:
+            self.record_engine_steps(result)
             self._state["output"] = str(result.get("output", ""))
             self._state["failed"] = list(result.get("failed") or [])
             self._state["degraded"] = list(result.get("degraded") or [])

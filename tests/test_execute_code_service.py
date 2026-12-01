@@ -163,3 +163,16 @@ def test_parse_flags_truncation_only_at_the_cut():
     # Same notice text printed by the script itself, within the cap, is plain stdout.
     own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]"
     assert _parse_run_output(own, sentinel, 6000)["ok"] is True
+
+
+def test_parse_normalises_windows_line_endings():
+    # A Windows child prints CRLF: the sentinel line and stdout must still split cleanly.
+    sentinel = "__s__"
+    ok = _parse_run_output(f"{sentinel}\r\nhi\r\nthere\n--- result ---\n[1]", sentinel)
+    assert ok == {"ok": True, "stdout": "hi\nthere", "result": [1], "error": ""}
+    failed = _parse_run_output(
+        f"Error: script exited with code 1\r\nboom\n\n--- stdout before failure ---\n{sentinel}\r\nbefore",
+        sentinel,
+    )
+    assert failed["ok"] is False and failed["stdout"] == "before"
+    assert failed["error"] == "Error: script exited with code 1\nboom"

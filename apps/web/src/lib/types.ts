@@ -663,7 +663,7 @@ export type WorkflowRecipe = {
 export type WorkflowRunStatus = "running" | "done" | "failed" | "paused" | "cancelled";
 
 export type WorkflowStepMeta = {
-  status?: "running" | "done" | "failed" | "cancelled";
+  status?: "running" | "done" | "failed" | "cancelled" | "skipped";
   started_at?: string;
   finished_at?: string;
   seconds?: number;
@@ -687,6 +687,7 @@ export type WorkflowRunRecord = {
   output?: string;
   failed?: string[];
   degraded?: string[];
+  skipped?: string[];
   // Why a run that never returned its envelope failed (e.g. its turn stalled, #3940).
   error?: string;
 };
