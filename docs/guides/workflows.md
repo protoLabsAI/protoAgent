@@ -1,6 +1,6 @@
 # Reusable workflows
 
-A workflow runs a saved recipe of subagent steps, passing outputs between them.
+A workflow runs a saved recipe of steps, passing outputs between them.
 Use one for a repeatable process such as research → review → write a brief.
 
 ## Run one (the short path)
@@ -60,6 +60,90 @@ output: "{{ steps.brief.output }}"
   it; editing runs it with the replacement prompt. Rejecting records an error
   for the step and continues the remaining graph; it does not cancel the run.
 
+### Step kinds
+
+`subagent` is the default when `kind` is omitted. It sends a prompt to a
+configured subagent:
+
+```yaml
+- id: gather
+  kind: subagent
+  subagent: researcher
+  prompt: "Research {{ inputs.topic }}. Find 3–5 sources."
+```
+
+`code` runs Python with rendered templates in an `inputs` dictionary. Assign
+the step's result to `result`:
+
+```yaml
+- id: normalize
+  kind: code
+  inputs:
+    topic: "{{ inputs.topic }}"
+  code: |
+    result = {"topic": inputs["topic"].strip()}
+```
+
+`condition` evaluates an `expr` to true or false. A dependent step selects a
+branch with `when` and includes the condition in `depends_on`:
+
+```yaml
+- id: has_topic
+  kind: condition
+  expr: "{{ inputs.topic }} != ''"
+- id: gather
+  subagent: researcher
+  depends_on: [has_topic]
+  when: {step: has_topic, is: true}
+  prompt: "Research {{ inputs.topic }}."
+```
+
+An unmatched branch gets the `skipped` status, as do steps that depend on its
+skipped steps. This is an expected outcome, not a failure. Expressions support
+comparisons, `and`, `or`, `not`, literals and template references, but no calls
+or attribute access.
+
+`tool` calls one tool with rendered argument templates:
+
+```yaml
+- id: search
+  kind: tool
+  tool: web_search
+  args:
+    query: "{{ inputs.topic }}"
+```
+
+Code and tool steps need the `execute_code` plugin enabled in `plugins.enabled`.
+Tool steps use its `execute_code.call_tool` service and can only call tools in
+its bridge allowlist (`tools` / `extra_tools`). To allow another tool, the
+operator adds it to `execute_code.extra_tools`. The enforcement denylist and
+rate limits still apply, and calls write `ptc:` audit rows. Workflow-editing
+tools and `run_workflow` are refused to prevent recursion.
+
+### Typed outputs
+
+Declare named outputs with `outputs: [{name, type}]`, using `text` or `json`
+for the type. The step must return a JSON object containing those fields.
+Later steps can reference a field with
+<code v-pre>{{steps.&lt;id&gt;.outputs.&lt;name&gt;}}</code>:
+
+```yaml
+- id: normalize
+  kind: code
+  inputs:
+    topic: "{{ inputs.topic }}"
+  code: |
+    result = {"topic": inputs["topic"].strip()}
+  outputs: [{name: topic, type: text}]
+- id: gather
+  subagent: researcher
+  depends_on: [normalize]
+  prompt: "Research {{steps.normalize.outputs.topic}}."
+```
+
+<code v-pre>{{steps.&lt;id&gt;.output}}</code> still gives the whole raw output.
+Steps without an `outputs` declaration keep their existing behavior.
+
 ## Where recipes live
 
 Bundled recipes live in `plugins/workflows/recipes/`. Enabled plugins can add
@@ -79,7 +163,7 @@ Ask the agent to run a named recipe, for example:
 > Run research-and-brief on quantum error correction.
 
 The tool is `run_workflow(name, inputs)`; an empty name lists available recipes
-and inputs. Steps use configured subagents with their tool allowlists and turn
+and inputs. Subagent steps use configured subagents with their tool allowlists and turn
 limits. Subagents do not receive `run_workflow`.
 
 ### As a slash command
