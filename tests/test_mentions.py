@@ -105,6 +105,29 @@ def test_unknown_name_resolves_to_nothing(monkeypatch):
     assert mentions.mention_target("nobody") is None
 
 
+SCOPED = {"name": "protolabsai/ui", "type": "agent", "description": "", "url": ""}
+
+
+def test_a_token_containing_a_slash_is_never_an_address(monkeypatch):
+    """#5869: `@protolabsai/ui@0.77.0 is published` opens with an npm scoped package, not
+    a participant — even a delegate registered under that literal name is unreachable."""
+    _install(monkeypatch, [PROTO, SCOPED])
+    assert mentions.mention_target("protolabsai/ui") is None
+    assert mentions.mention_target("protolabsai/ui@0.77.0") is None
+    assert mentions.mention_target("Protolabsai/UI") is None
+    # The ordinary roster still resolves alongside it.
+    assert mentions.mention_target("proto") == "proto"
+    assert mentions.mention_target("Proto") == "proto"
+
+
+def test_parsed_scoped_package_token_does_not_resolve(monkeypatch):
+    _install(monkeypatch, [PROTO, SCOPED])
+    token, rest = mentions.parse_mention("@protolabsai/ui@0.77.0 is published, please bump")
+    assert token == "protolabsai/ui@0.77.0"
+    assert rest == "is published, please bump"
+    assert mentions.mention_target(token) is None
+
+
 def test_no_delegates_plugin_means_nothing_is_addressable(monkeypatch):
     monkeypatch.setattr(rs.STATE, "delegate_registry", None, raising=False)
     assert mentions.mention_target("proto") is None
@@ -164,6 +187,12 @@ def test_an_entry_the_dispatcher_could_not_route_is_never_offered(monkeypatch):
         raising=False,
     )
     assert [e["name"] for e in mentions.resolve_mentions()] == ["proto"]
+
+
+def test_a_registered_name_containing_a_slash_is_never_offered(monkeypatch):
+    """#5869: the composer must not offer a name the dispatcher will never route."""
+    _install(monkeypatch, [PROTO, SCOPED, CODER])
+    assert [e["name"] for e in mentions.resolve_mentions()] == ["proto", "claude-code"]
 
 
 def test_both_halves_of_a_case_pair_stay_addressable(monkeypatch):
