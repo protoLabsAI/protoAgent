@@ -124,6 +124,12 @@ it("edits code, input mappings, expression, outputs and branches and saves them;
     outputs: [{ name: "score", type: "json" }], when: { step: "condition-copy", is: false },
     depends_on: ["condition-copy"],
   });
+  // The server rejects subagent/prompt on a code step; neither belongs on a condition step.
+  for (const step of recipe.steps.slice(1)) {
+    expect(step).not.toHaveProperty("subagent");
+    expect(step).not.toHaveProperty("prompt");
+  }
+  expect(recipe.steps[0]).toMatchObject({ subagent: "researcher", prompt: "Research" });
   expect(recipe.steps[1].ui).not.toEqual(recipe.steps[2].ui);
   click("List view");
   expect(container.querySelectorAll('table[aria-label="Steps"] tbody tr')).toHaveLength(3);

@@ -23,6 +23,7 @@ never mints a failed run), the DAG executes detached, and the console polls
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -30,7 +31,7 @@ from typing import Any, Awaitable, Callable
 from langchain_core.tools import tool
 
 from graph import sdk
-from plugins.workflows.engine import execute_workflow, parse_step_outputs, render_template, resolve_inputs, validate_recipe
+from plugins.workflows.engine import CodeStepError, execute_workflow, parse_step_outputs, render_template, resolve_inputs, validate_recipe
 from plugins.workflows.registry import WorkflowRegistry
 from plugins.workflows.run_state import (
     STATUS_CANCELLED,
@@ -198,6 +199,7 @@ async def _run_prepared(
                     gate_check=_gate_check,
                     pause_fn=_pause,
                     seed_outputs=seed_outputs,
+                    run_code=_code_runner(recipe, run_store, run_id, on_step),
                 )
                 _trace_outcome(traced, result)
             if result.get("failed"):  # the engine returns failed steps; it doesn't raise
@@ -368,6 +370,40 @@ def _strip_completed_header(out: str, subagent_type: str, description: str) -> s
     return out
 
 
+def _code_runner(
+    recipe: dict, run_store: WorkflowRunStore, run_id: str, on_step=None
+) -> Callable[[str, dict, str], Awaitable[str]]:
+    """The engine's ``run_code`` for ``kind: code`` steps (ADR 0136 D3): runs the script
+    through another plugin's ``execute_code.run`` service, resolved at CALL time (ADR 0116)
+    so enabling/disabling execute_code takes effect without reloading this plugin. The step
+    is recorded like a subagent step, with its code in the record's ``prompt`` field."""
+
+    async def _run_code(code: str, inputs: dict, step_id: str) -> str:
+        run_store.step_started(step_id, prompt=code)
+        if on_step:
+            await _safe(on_step, {"phase": "start", "step_id": step_id, "subagent": "code"})
+        lookup = getattr(sdk, "service", None)
+        run = lookup("execute_code.run") if lookup is not None else None
+        if run is None:
+            raise CodeStepError(
+                f"Error: step {step_id!r}: code steps need the execute_code plugin — enable a version "
+                "of execute_code that provides the `execute_code.run` service"
+            )
+        reply = await run(code, inputs=inputs, session_id=f"workflow:{run_id}")
+        reply = reply if isinstance(reply, dict) else {"ok": False, "error": f"unexpected reply {reply!r}"}
+        if not reply.get("ok"):
+            raise CodeStepError(f"Error: step {step_id!r} code failed: {reply.get('error') or 'unknown error'}")
+        result = reply.get("result")
+        out = json.dumps(result, ensure_ascii=False) if result is not None else str(reply.get("stdout") or "")
+        _check_declared_outputs(recipe, step_id, out)
+        run_store.step_done(step_id, out)
+        if on_step:
+            await _safe(on_step, {"phase": "end", "step_id": step_id, "subagent": "code", "output": out})
+        return out
+
+    return _run_code
+
+
 def _trace_outcome(traced: sdk.TracedRun, result: dict) -> None:
     # A paused run's operator message is composed after the run returns; the trace
     # just says where it parked.
@@ -411,6 +447,8 @@ def _rendered_gate_prompt(recipe: dict, state: dict) -> str:
                 structured[prior["id"]] = parse_step_outputs(prior, done[prior["id"]])
             except ValueError:
                 pass  # Inline failures remain visible through the raw output fallback.
+    if step.get("kind") == "code":  # nothing is templated into a code step's script
+        return step.get("code", "")
     return render_template(step.get("prompt", ""), state.get("inputs") or {}, done, structured)
 
 
@@ -513,6 +551,7 @@ async def _resume(
         "seed_outputs": completed,
         "seed_skipped": state.get("skipped", []),
         "skip_gate": {pending_step},  # the operator already decided this gate's fate
+        "run_code": _code_runner(recipe, run_store, run_id),
     }
     if action == "reject":
         kwargs["prefailed"] = {pending_step: "rejected by operator"}

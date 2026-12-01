@@ -251,6 +251,12 @@ export function WorkflowBuilder({
           subagent: st.subagent,
           prompt: st.prompt,
         };
+        // Only a subagent step carries subagent/prompt — the server rejects
+        // them on a code step, and they are meaningless on a condition step.
+        if (st.kind === "code" || st.kind === "condition") {
+          delete step.subagent;
+          delete step.prompt;
+        }
         if (st.dependsOn.length) step.depends_on = st.dependsOn;
         else delete step.depends_on;
         if (st.gate) step.gate = "human";
