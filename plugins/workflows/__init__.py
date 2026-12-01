@@ -38,6 +38,9 @@ from langchain_core.tools import tool
 from graph import sdk
 from plugins.workflows.engine import CodeStepError, execute_workflow, parse_step_outputs, render_template, resolve_inputs, validate_recipe
 from plugins.workflows.registry import WorkflowRegistry
+from plugins.workflows.step_library import NAME_RE as LIBRARY_NAME_RE
+from plugins.workflows.step_library import StepLibrary
+from plugins.workflows.step_library import validate_step as validate_library_step
 from plugins.workflows.run_state import (
     STATUS_CANCELLED,
     STATUS_DONE,
@@ -1068,6 +1071,40 @@ def register(registry: Any) -> None:
             "started": True, "run_id": new_run_id, "source_run_id": run_id,
             "rerun": [sid for sid in step_ids if sid in rerun],
         }
+
+    # Step library (§6) — declared before `/{name}/recipe` and `/{name}` so the
+    # literal `library` segment is matched here first.
+    @router.get("/library")
+    async def _library_list() -> dict:
+        return {"steps": StepLibrary(_writable_dir()).list()}
+
+    @router.post("/library")
+    async def _library_save(body: dict = Body(...)) -> dict:
+        body = body if isinstance(body, dict) else {}
+        name = body.get("name")
+        if not isinstance(name, str) or not LIBRARY_NAME_RE.match(name):
+            raise HTTPException(
+                status_code=400,
+                detail="'name' must start with a letter and use only letters, digits, '_' or '-' (max 64)",
+            )
+        description = body.get("description") or ""
+        if not isinstance(description, str):
+            raise HTTPException(status_code=400, detail="'description' must be a string")
+        step = body.get("step")
+        errs = validate_library_step(step, known_subagents=sdk.subagent_types())
+        if errs:
+            raise HTTPException(status_code=400, detail="invalid step: " + "; ".join(errs))
+        try:
+            return StepLibrary(_writable_dir()).save(name, step, description)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.delete("/library/{name}")
+    async def _library_delete(name: str) -> dict:
+        try:
+            return {"deleted": StepLibrary(_writable_dir()).delete(name)}
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/{name}/recipe")
     async def _recipe(name: str) -> dict:
