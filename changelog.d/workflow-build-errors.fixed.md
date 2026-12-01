@@ -1,0 +1,1 @@
+- **Workflow step errors are accessible.** Build canvas nodes announce validation errors in their accessible names and show visible error text instead of relying on coloured dots.

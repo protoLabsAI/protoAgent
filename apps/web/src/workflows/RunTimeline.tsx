@@ -1,5 +1,5 @@
 import { Textarea } from "@protolabsai/ui/forms";
-import { Button } from "@protolabsai/ui/primitives";
+import { Badge, Button } from "@protolabsai/ui/primitives";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -19,6 +19,7 @@ import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
 import { queryKeys, workflowRunQuery, workflowRunsQuery } from "../lib/queries";
 import type { WorkflowRunRecord } from "../lib/types";
+import type { BuilderStep } from "./builderOps";
 
 // The live run timeline — the Studio's "testing" half (ADR 0002). A detached run
 // (POST /{name}/start) is watched by polling its durable record: the recipe's step
@@ -28,7 +29,7 @@ import type { WorkflowRunRecord } from "../lib/types";
 // polling through the continuation). Terminal runs render the final envelope — the
 // same component doubles as the history inspector for past runs.
 
-type StepView = {
+export type StepView = {
   id: string;
   subagent: string;
   gate?: string;
@@ -67,7 +68,8 @@ export function computeLanes(steps: { id: string; depends_on: string[] }[]): str
   return lanes;
 }
 
-function stepViews(record: WorkflowRunRecord): StepView[] {
+// Exported for the Studio's Run mode canvas: one status derivation for both views.
+export function stepViews(record: WorkflowRunRecord): StepView[] {
   const lanes = computeLanes(record.steps);
   const ordered = lanes.flat();
   const byId = new Map(record.steps.map((s) => [s.id, s]));
@@ -120,13 +122,13 @@ function StatusIcon({ status }: { status: StepView["status"] }) {
   }
 }
 
-function liveSeconds(startedAt: string | undefined, now: number): number | null {
+export function liveSeconds(startedAt: string | undefined, now: number): number | null {
   if (!startedAt) return null;
   const t = Date.parse(startedAt);
   return Number.isFinite(t) ? Math.max(0, (now - t) / 1000) : null;
 }
 
-const fmtSecs = (s: number) => (s >= 90 ? `${Math.round(s / 60)}m` : `${s < 10 ? s.toFixed(1) : Math.round(s)}s`);
+export const fmtSecs = (s: number) => (s >= 90 ? `${Math.round(s / 60)}m` : `${s < 10 ? s.toFixed(1) : Math.round(s)}s`);
 
 // The inline gate: the parked step's RENDERED prompt (from the paused-runs view,
 // which templates inputs + prior outputs server-side) + approve/edit/reject, resumed
@@ -210,6 +212,106 @@ function InlineGate({ record }: { record: WorkflowRunRecord }) {
       )}
       {resume.isError ? <p className="workflow-failed">{errMsg(resume.error)}</p> : null}
     </div>
+  );
+}
+
+const BADGE_STATUS = {
+  queued: "neutral",
+  running: "info",
+  done: "success",
+  failed: "error",
+  gated: "warning",
+  cancelled: "neutral",
+  skipped: "neutral",
+} as const satisfies Record<StepView["status"], "neutral" | "info" | "success" | "error" | "warning">;
+
+/** `{{…}}` template references picked out in the accent foreground. */
+export function TemplateText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\{\{[^}]*\}\})/).map((part, i) =>
+        /^\{\{[^}]*\}\}$/.test(part) ? (
+          <span key={i} className="run-inspector-ref" style={{ color: "var(--pl-color-accent-fg)" }}>
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+function runsWhen(view: StepView, step: Partial<BuilderStep> | undefined, record: WorkflowRunRecord): string {
+  const deps = record.steps.find((s) => s.id === view.id)?.depends_on ?? step?.dependsOn ?? [];
+  const parts: string[] = [];
+  if (step?.when) parts.push(`${step.when.step} is ${step.when.is}`);
+  const after = deps.filter((d) => d !== step?.when?.step);
+  if (after.length) parts.push(`after ${after.join(", ")}`);
+  // view.gate comes from the run record (the graph at start time), not the live recipe.
+  if (view.gate === "human") parts.push("an operator approves");
+  return parts.length ? parts.join(" · ") : "at the start of the run";
+}
+
+const asText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
+
+/** Run mode's step inspector: status, time, trigger, the step's source with its
+ *  references marked, its outputs (one block per declared output), and the gate. */
+export function RunInspector({
+  record,
+  view,
+  step,
+  now,
+}: {
+  record: WorkflowRunRecord;
+  view: StepView | undefined;
+  step?: Partial<BuilderStep>;
+  now: number;
+}) {
+  if (!view) {
+    return (
+      <aside className="run-inspector" aria-live="polite" aria-label="Step inspector">
+        <p className="workflow-step-sub">Select a step on the canvas to see its status and output.</p>
+      </aside>
+    );
+  }
+  const live = view.status === "running" ? liveSeconds(view.startedAt, now) : null;
+  const secs = live ?? view.seconds;
+  const kind = step?.kind ?? "subagent";
+  const source = kind === "code" ? step?.code : kind === "condition" ? step?.expr : step?.prompt;
+  const structured = Object.entries(record.step_structured_outputs?.[view.id] ?? {});
+  return (
+    <aside className="run-inspector" aria-live="polite" aria-label="Step inspector">
+      <div className="run-inspector-head">
+        <strong>{view.id}</strong>
+        <Badge status={BADGE_STATUS[view.status]}>{view.status}</Badge>
+        <span className="run-step-time">{secs != null ? fmtSecs(secs) : ""}</span>
+      </div>
+      <p className="run-inspector-when">
+        <span className="workflow-step-sub">runs when</span> {runsWhen(view, step, record)}
+      </p>
+      {source?.trim() ? (
+        <pre className="output-block run-inspector-source" aria-label={kind === "code" ? "code" : kind === "condition" ? "expression" : "prompt"}>
+          <TemplateText text={source} />
+        </pre>
+      ) : null}
+      {view.status === "skipped" ? (
+        <p className="run-inspector-skipped">Skipped: the branch was not taken. This is not a failure.</p>
+      ) : view.status === "done" && structured.length ? (
+        structured.map(([name, value]) => (
+          <div className="run-inspector-output" key={name} data-output={name}>
+            <span className="workflow-step-sub">{name}</span>
+            <pre className="output-block">{asText(value)}</pre>
+          </div>
+        ))
+      ) : view.output ? (
+        <div className="run-inspector-output" data-output="output">
+          <span className="workflow-step-sub">output</span>
+          <pre className="output-block">{view.output}</pre>
+        </div>
+      ) : null}
+      {view.status === "gated" ? <InlineGate record={record} /> : null}
+    </aside>
   );
 }
 
