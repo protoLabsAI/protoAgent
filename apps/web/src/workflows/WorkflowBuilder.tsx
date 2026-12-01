@@ -22,7 +22,7 @@ import { useToast } from "@protolabsai/ui/overlays";
 import type { WorkflowRecipe } from "../lib/types";
 import { Menu, MenuItem, MenuSeparator } from "@protolabsai/ui/menu";
 
-import { type BuilderStep, downstreamOf, uniqueStepId, upstreamOf } from "./builderOps";
+import { type BuilderStep, type StudioEdge, downstreamOf, uniqueStepId, upstreamOf } from "./builderOps";
 import { DagCanvas } from "./DagCanvas";
 
 // Author a workflow recipe from the console, or EDIT an existing one
@@ -79,6 +79,12 @@ function fromInitial(initial: WorkflowRecipe | undefined, fallback: string): { i
       prompt: String(s.prompt ?? ""),
       dependsOn: typeof s.depends_on === "string" ? [s.depends_on] : [...(s.depends_on ?? [])],
       gate: s.gate === "human",
+      kind: s.kind,
+      code: s.code,
+      inputs: s.inputs,
+      expr: s.expr,
+      outputs: s.outputs,
+      when: s.when,
       ui:
         s.ui && typeof s.ui === "object" && Number.isFinite(Number(s.ui.x)) && Number.isFinite(Number(s.ui.y))
           ? { x: Number(s.ui.x), y: Number(s.ui.y) }
@@ -131,7 +137,8 @@ export function WorkflowBuilder({
     setSteps((s) =>
       s
         .filter((_, j) => j !== i)
-        .map((st) => (goneId && st.dependsOn.includes(goneId) ? { ...st, dependsOn: st.dependsOn.filter((d) => d !== goneId) } : st)),
+        .map((st) => (goneId && st.dependsOn.includes(goneId) ? { ...st, dependsOn: st.dependsOn.filter((d) => d !== goneId) } : st))
+        .map((st) => goneId && st.when?.step === goneId ? { ...st, when: undefined } : st),
     );
     setFocus(null);
   };
@@ -146,17 +153,22 @@ export function WorkflowBuilder({
     setFocus(i + 1);
   };
 
-  const connect = (sourceId: string, targetId: string) =>
+  const connect = (sourceId: string, targetId: string, branch?: boolean) =>
     setSteps((s) =>
       s.map((st) =>
-        st.id.trim() === targetId && !st.dependsOn.includes(sourceId)
-          ? { ...st, dependsOn: [...st.dependsOn, sourceId] }
+        st.id.trim() === targetId
+          ? branch !== undefined
+            ? { ...st, when: { step: sourceId, is: branch }, dependsOn: [...new Set([...st.dependsOn, sourceId])] }
+            : { ...st, dependsOn: [...new Set([...st.dependsOn, sourceId])] }
           : st,
       ),
     );
-  const disconnect = (sourceId: string, targetId: string) =>
+  const disconnect = (sourceId: string, targetId: string, kind?: StudioEdge["kind"]) =>
     setSteps((s) =>
-      s.map((st) => (st.id.trim() === targetId ? { ...st, dependsOn: st.dependsOn.filter((d) => d !== sourceId) } : st)),
+      s.map((st) => (st.id.trim() === targetId
+        ? kind === "branch" ? { ...st, when: undefined }
+          : { ...st, dependsOn: st.dependsOn.filter((d) => d !== sourceId) }
+        : st)),
     );
 
   const toggleDep = (i: number, depId: string) =>
@@ -183,7 +195,8 @@ export function WorkflowBuilder({
   const valid =
     name.trim() !== "" &&
     steps.length > 0 &&
-    steps.every((st) => st.id.trim() && st.subagent && st.prompt.trim());
+    steps.every((st) => st.id.trim() && (st.kind === "code" ? st.code?.trim()
+      : st.kind === "condition" ? st.expr?.trim() : st.subagent && st.prompt.trim()));
 
   function buildRecipe(): Record<string, unknown> {
     const last = steps[steps.length - 1]?.id.trim() || "step1";
@@ -232,6 +245,10 @@ export function WorkflowBuilder({
         else delete step.depends_on;
         if (st.gate) step.gate = "human";
         else delete step.gate;
+        for (const key of ["kind", "code", "inputs", "expr", "outputs", "when"] as const) {
+          if (st[key] !== undefined) step[key] = st[key];
+          else delete step[key];
+        }
         if (st.ui) step.ui = st.ui;
         return step;
       }),
@@ -280,7 +297,7 @@ export function WorkflowBuilder({
 
   const focusedStep = typeof focus === "number" ? steps[focus] : undefined;
   const stepFlags = steps.map((st) => ({
-    error: !st.id.trim() || !st.prompt.trim() || errorsForStep(st.id).length > 0,
+    error: !st.id.trim() || !(st.kind === "code" ? st.code?.trim() : st.kind === "condition" ? st.expr?.trim() : st.prompt.trim()) || errorsForStep(st.id).length > 0,
   }));
 
   const chip = (key: Exclude<Focus, number | null>, icon: React.ReactNode, label: string, bad = false) => (

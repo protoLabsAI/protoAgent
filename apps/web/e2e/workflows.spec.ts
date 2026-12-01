@@ -81,7 +81,7 @@ test("edit loads the full recipe into the builder", async ({ page }) => {
   await page.keyboard.press("Escape");
   // The DAG canvas holds one node per step, edges from depends_on; focusing
   // the second step through its NODE swaps the editor pane.
-  await expect(page.locator(".dag-node")).toHaveCount(2);
+  await expect(page.locator(".dag-canvas .pl-flownode")).toHaveCount(2);
   await expect(page.locator(".react-flow__edge")).toHaveCount(1);
   await page.locator('.react-flow__node[data-id="brief"]').click();
   await page.locator(".builder-insert-row button").click();
@@ -103,7 +103,7 @@ test("duplicate step clones the focused step with a unique id", async ({ page })
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   // Edit opens on the first step (gather); duplicating inserts gather-copy after it.
   await page.getByRole("button", { name: "Duplicate step" }).click();
-  await expect(page.locator(".dag-node")).toHaveCount(3);
+  await expect(page.locator(".dag-canvas .pl-flownode")).toHaveCount(3);
   await expect(page.locator('.react-flow__node[data-id="gather-copy"]')).toBeVisible();
   // Focus moved to the clone — its id fills the editor.
   await expect(page.getByPlaceholder("step id")).toHaveValue("gather-copy");
@@ -118,4 +118,41 @@ test("save & test lands on the run form with the recipe selected", async ({ page
   await expect(page.locator(".builder-prompt")).toHaveCount(0);
   await expect(page.getByText("Research a topic, then write a brief.")).toBeVisible();
   await expect(page.locator('input[placeholder="default: deep"]')).toBeVisible();
+});
+
+test("condition port aligns with its handle and a dragged branch is saved", async ({ page }) => {
+  await page.route("**/api/plugins/workflows/research-and-brief/recipe", (route) => route.fulfill({
+    json: { recipe: {
+      name: "research-and-brief", version: 1,
+      steps: [
+        { id: "check", kind: "condition", expr: "1 > 0", ui: { x: 0, y: 0 } },
+        { id: "publish", subagent: "researcher", prompt: "Write the result", ui: { x: 240, y: 0 } },
+      ],
+    } },
+  }));
+  await openWorkflows(page);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const node = page.locator('.react-flow__node[data-id="check"]');
+  const source = node.locator('[data-handleid="branch:true"]');
+  const anchor = node.locator('[data-port-anchor="true"]');
+  const target = page.locator('.react-flow__node[data-id="publish"] [data-handleid="input"]');
+  await expect(source).toBeVisible();
+  await expect.poll(async () => {
+    const a = (await anchor.boundingBox())!;
+    const h = (await source.boundingBox())!;
+    return Math.abs(a.y + a.height / 2 - h.y - h.height / 2);
+  }).toBeLessThan(2);
+  // Real pointer movement covers the React Flow adapter, including zoom.
+  const from = (await source.boundingBox())!;
+  const to = (await target.boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+  const saved = page.waitForRequest((request) => request.url().endsWith("/workflows/save") && request.method() === "POST");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  const recipe = (await saved).postDataJSON();
+  expect(recipe.steps[1].when).toEqual({ step: "check", is: true });
+  expect(recipe.steps[1].depends_on).toContain("check");
 });

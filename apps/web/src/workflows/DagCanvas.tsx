@@ -6,6 +6,7 @@ import {
   Handle,
   Position,
   ReactFlow,
+  useUpdateNodeInternals,
   type Connection,
   type Edge,
   type EdgeChange,
@@ -13,12 +14,11 @@ import {
   type NodeChange,
   type NodeProps,
 } from "@xyflow/react";
-import { Pause } from "lucide-react";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { Badge } from "@protolabsai/ui/primitives";
+import { FlowNode, FlowPort } from "@protolabsai/ui/data";
 
-import { type BuilderStep, downstreamOf } from "./builderOps";
+import { type BuilderStep, type StudioEdge, deriveEdges, downstreamOf, edgeSentence } from "./builderOps";
 import { computeLanes } from "./RunTimeline";
 
 // The builder's node-and-edge DAG surface (n8n/ComfyUI shape, operator's call):
@@ -32,22 +32,70 @@ import { computeLanes } from "./RunTimeline";
 export type StepFlag = { error: boolean };
 
 const LANE_X = 240;
-const LANE_Y = 96;
+const LANE_Y = 200;
 
-function StepNode({ data, selected }: NodeProps) {
-  const d = data as { step: BuilderStep; flag: StepFlag };
+const outputHandle = (name: string) => `output:${name}`;
+const branchHandle = (name: string) => `branch:${name}`;
+
+function StepNode({ id, data, selected }: NodeProps) {
+  const { step, flag, onSelect, rawOutput } = data as {
+    step: BuilderStep; flag: StepFlag; onSelect: () => void; rawOutput: boolean;
+  };
+  const kind = step.kind ?? "subagent";
+  const wrapper = useRef<HTMLDivElement>(null);
+  const [positions, setPositions] = useState<Record<string, number>>({});
+  const updateNodeInternals = useUpdateNodeInternals();
+  // Measure DS rows rather than duplicating its dimensions. Handles live beside
+  // the native button so it retains valid phrasing content.
+  useLayoutEffect(() => {
+    const element = wrapper.current;
+    if (!element) return;
+    const measure = () => {
+      const bounds = element.getBoundingClientRect();
+      if (!bounds.height) return;
+      const scale = bounds.height / element.offsetHeight || 1;
+      const next: Record<string, number> = {};
+      element.querySelectorAll<HTMLElement>("[data-handle], .pl-flownode__header").forEach((anchor) => {
+        const rect = anchor.getBoundingClientRect();
+        next[anchor.dataset.handle ?? "header"] = (rect.top + rect.height / 2 - bounds.top) / scale;
+      });
+      setPositions((old) => JSON.stringify(old) === JSON.stringify(next) ? old : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [step.outputs, kind, rawOutput]);
+  useLayoutEffect(() => { if (Object.keys(positions).length) updateNodeInternals(id); }, [id, positions, updateNodeInternals]);
+
+  const ports = [
+    ...(step.outputs ?? []).map((output) => ({ ...output, handle: outputHandle(output.name) })),
+    ...(rawOutput && !step.outputs?.some((output) => output.name === "output")
+      ? [{ name: "output", type: "text" as const, handle: outputHandle("output") }] : []),
+    ...(kind === "condition" ? ["true", "false"].map((name) => ({ name, type: "branch" as const, handle: branchHandle(name) })) : []),
+  ];
+  const meta = kind === "code" ? "python · execute_code" : kind === "condition" ? step.expr ?? "" :
+    `${step.subagent}${step.when ? ` · when ${step.when.step} is ${step.when.is}` : ""}`;
+  const handleStyle = { width: "var(--pl-space-3)", height: "var(--pl-space-3)", border: "none", background: "transparent" };
   return (
-    <div className={`dag-node ${selected ? "dag-node-sel" : ""}`} data-step-id={d.step.id}>
-      <Handle type="target" position={Position.Left} className="dag-handle" />
-      <span className="dag-node-head">
-        <span className={`builder-dot ${d.flag.error ? "builder-dot-err" : "builder-dot-ok"}`} />
-        <strong>{d.step.id.trim() || "(unnamed)"}</strong>
-        {d.step.gate ? <Pause size={11} aria-label="operator gate" /> : null}
-      </span>
-      <span className="dag-node-sub">
-        <Badge>{d.step.subagent}</Badge>
-      </span>
-      <Handle type="source" position={Position.Right} className="dag-handle" />
+    <div ref={wrapper} data-step-id={step.id} style={{ position: "relative" }}>
+      <FlowNode title={step.id.trim() || "(unnamed)"} kind={kind}
+        kindLabel={kind === "code" ? "PY" : kind === "condition" ? "IF" : "AI"}
+        meta={meta} gated={step.gate} selected={selected} onClick={onSelect}
+        footer={<span className={`builder-dot ${flag.error ? "builder-dot-err" : "builder-dot-ok"}`}
+          aria-label={flag.error ? "Step has errors" : "Step valid"} />}
+        ports={ports.map((port) => (
+          <span key={port.handle} data-handle={port.handle} style={{ display: "block" }}>
+            <FlowPort name={port.name} type={port.type} side="out" />
+          </span>
+        ))}
+      />
+      <Handle type="target" position={Position.Left} id="input"
+        style={{ top: positions.header, background: "var(--pl-color-bg)", borderColor: "var(--pl-color-fg-muted)" }} />
+      <Handle type="source" position={Position.Right} id="header"
+        style={{ top: positions.header, background: "var(--pl-color-bg)", borderColor: "var(--pl-color-fg-subtle)", borderStyle: "dashed" }} />
+      {ports.map((port) => <Handle key={port.handle} type="source" position={Position.Right}
+        id={port.handle} style={{ ...handleStyle, top: positions[port.handle] }} />)}
     </div>
   );
 }
@@ -56,13 +104,21 @@ const NODE_TYPES = { step: StepNode };
 
 /** Lane-derived default position for steps that were never dragged. */
 export function autoPosition(steps: BuilderStep[]): Map<string, { x: number; y: number }> {
+  const relationships = deriveEdges(steps);
   const lanes = computeLanes(
     steps
       .filter((s) => s.id.trim())
-      .map((s) => ({ id: s.id.trim(), subagent: s.subagent, depends_on: s.dependsOn, gate: s.gate ? "human" : undefined })),
+      .map((s) => ({ id: s.id.trim(), subagent: s.subagent, depends_on: [...new Set(relationships.filter((e) => e.target === s.id).map((e) => e.source))], gate: s.gate ? "human" : undefined })),
   );
   const out = new Map<string, { x: number; y: number }>();
-  lanes.forEach((lane, x) => lane.forEach((id, y) => out.set(id, { x: x * LANE_X, y: y * LANE_Y })));
+  lanes.forEach((lane, x) => {
+    let y = 0;
+    lane.forEach((id) => {
+      out.set(id, { x: x * LANE_X, y });
+      const step = steps.find((step) => step.id.trim() === id)!;
+      y += Math.max(LANE_Y, 140 + ((step.outputs?.length ?? 1) + (step.kind === "condition" ? 2 : 0)) * 20);
+    });
+  });
   return out;
 }
 
@@ -80,31 +136,41 @@ export function DagCanvas({
   focusIndex: number | null;
   stepFlags: StepFlag[];
   onSelect: (index: number | null) => void;
-  onConnect: (sourceId: string, targetId: string) => void;
-  onDisconnect: (sourceId: string, targetId: string) => void;
+  onConnect: (sourceId: string, targetId: string, branch?: boolean) => void;
+  onDisconnect: (sourceId: string, targetId: string, kind?: StudioEdge["kind"]) => void;
   onMove: (index: number, pos: { x: number; y: number }) => void;
   onCycleRefused: () => void;
 }) {
   const auto = useMemo(() => autoPosition(steps), [steps]);
 
+  const relationships = deriveEdges(steps);
   const nodes: Node[] = steps.map((step, i) => ({
     id: step.id.trim() || `__idx${i}`,
     type: "step",
     position: step.ui ?? auto.get(step.id.trim()) ?? { x: 0, y: i * LANE_Y },
     selected: focusIndex === i,
-    data: { step, flag: stepFlags[i] ?? { error: false } },
+    focusable: false,
+    data: { step, flag: stepFlags[i] ?? { error: false }, onSelect: () => onSelect(i),
+      rawOutput: !step.outputs?.length || relationships.some((e) => e.source === step.id && e.kind === "data" && e.port === undefined) },
   }));
 
-  const edges: Edge[] = steps.flatMap((step) =>
-    step.dependsOn
-      .filter((dep) => steps.some((s) => s.id.trim() === dep))
-      .map((dep) => ({
-        id: `${dep}->${step.id.trim()}`,
-        source: dep,
-        target: step.id.trim(),
-        deletable: true,
-      })),
-  );
+  const edges: Edge<{ relationship: StudioEdge }>[] = relationships
+    .filter((edge) => nodes.some((n) => n.id === edge.source) && nodes.some((n) => n.id === edge.target))
+    .map((edge) => ({
+      id: JSON.stringify([edge.source, edge.target, edge.kind, edge.port]),
+      source: edge.source,
+      target: edge.target,
+      sourceHandle: edge.kind === "order" ? "header" : edge.kind === "branch"
+        ? branchHandle(edge.port!) : outputHandle(edge.port ?? "output"),
+      targetHandle: "input",
+      data: { relationship: edge },
+      deletable: edge.kind !== "data",
+      style: { stroke: edge.kind === "order" ? "var(--pl-color-fg-subtle)" : "var(--pl-color-fg-muted)",
+        strokeDasharray: edge.kind === "order" ? "5 4" : undefined },
+      label: edge.kind === "branch" ? edge.label : undefined,
+      labelStyle: { fontFamily: "var(--pl-font-mono)", fill: "var(--pl-color-fg)" },
+      labelBgStyle: { fill: "var(--pl-color-bg)" },
+    }));
 
   const byId = new Map(steps.map((s, i) => [s.id.trim(), i]));
 
@@ -115,7 +181,11 @@ export function DagCanvas({
       onCycleRefused();
       return;
     }
-    onConnect(c.source, c.target);
+    const source = steps.find((step) => step.id.trim() === c.source);
+    if (!source || !byId.has(c.target)) return;
+    const branch = source.kind === "condition" && (c.sourceHandle === branchHandle("true") || c.sourceHandle === branchHandle("false"))
+      ? c.sourceHandle === branchHandle("true") : undefined;
+    onConnect(c.source, c.target, branch);
   };
 
   const handleNodeChanges = (changes: NodeChange[]) => {
@@ -134,8 +204,8 @@ export function DagCanvas({
   const handleEdgeChanges = (changes: EdgeChange[]) => {
     for (const ch of changes) {
       if (ch.type === "remove") {
-        const [source, target] = String(ch.id).split("->");
-        if (source && target) onDisconnect(source, target);
+        const edge = edges.find((edge) => edge.id === ch.id);
+        if (edge?.deletable) onDisconnect(edge.source, edge.target, edge.data?.relationship.kind);
       }
     }
   };
@@ -160,6 +230,9 @@ export function DagCanvas({
         <Background gap={18} size={1} />
         <Controls showInteractive={false} />
       </ReactFlow>
+      <ul aria-label="Connections" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" }}>
+        {relationships.map((edge, i) => <li key={i}>{edgeSentence(edge)}</li>)}
+      </ul>
     </div>
   );
 }
