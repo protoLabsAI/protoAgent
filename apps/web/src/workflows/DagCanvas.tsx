@@ -315,7 +315,9 @@ export function runBuilderSteps(record: WorkflowRunRecord, recipe: BuilderStep[]
       subagent: rs.subagent || b?.subagent || "",
       prompt: b?.prompt ?? "",
       dependsOn: rs.depends_on ?? [],
-      gate: rs.gate === "human" || !!b?.gate,
+      // The run's own graph decides the gate: a gate added to (or removed from) the
+      // recipe after this run must not relabel what actually happened.
+      gate: rs.gate === "human",
       kind: b?.kind,
       code: b?.code,
       inputs: b?.inputs,

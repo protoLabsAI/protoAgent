@@ -248,7 +248,8 @@ function runsWhen(view: StepView, step: Partial<BuilderStep> | undefined, record
   if (step?.when) parts.push(`${step.when.step} is ${step.when.is}`);
   const after = deps.filter((d) => d !== step?.when?.step);
   if (after.length) parts.push(`after ${after.join(", ")}`);
-  if (view.gate || step?.gate) parts.push("an operator approves");
+  // view.gate comes from the run record (the graph at start time), not the live recipe.
+  if (view.gate === "human") parts.push("an operator approves");
   return parts.length ? parts.join(" · ") : "at the start of the run";
 }
 

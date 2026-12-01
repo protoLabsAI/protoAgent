@@ -95,13 +95,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderRun(rec: WorkflowRunRecord = record) {
+async function renderRun(rec: WorkflowRunRecord = record, recipe: BuilderStep[] = recipeSteps) {
   client.setQueryData(queryKeys.workflowRun(rec.run_id), rec);
   client.setQueryData(queryKeys.workflowRuns, {
     runs: [{ run_id: rec.run_id, recipe_name: rec.recipe_name, paused_step: "approve", prompt: "Ship it (rendered)" }],
   });
   await act(async () => root.render(
-    <QueryClientProvider client={client}><RunCanvas runId={rec.run_id} steps={recipeSteps} /></QueryClientProvider>,
+    <QueryClientProvider client={client}><RunCanvas runId={rec.run_id} steps={recipe} /></QueryClientProvider>,
   ));
 }
 const node = (id: string) => container.querySelector<HTMLElement>(`[data-step-id="${id}"]`)!;
@@ -193,6 +193,20 @@ it("stops the running pulse under prefers-reduced-motion", async () => {
   stubMotion(true);
   await renderRun();
   expect(card("draft").className).toContain("run-node-still");
+});
+
+it("takes each step's gate from the run record, not a recipe edited after the run", async () => {
+  // Since the run: `later` gained a gate and `approve` lost its gate in the live recipe.
+  const edited = recipeSteps.map((s) =>
+    s.id === "later" ? { ...s, gate: true } : s.id === "approve" ? { ...s, gate: false } : s);
+  await renderRun(record, edited);
+  expect(container.querySelector('button[aria-label="later, subagent step, queued"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="approve, subagent step, human gate, gated"]')).not.toBeNull();
+  await act(async () => card("later").click());
+  expect(inspector().textContent).toContain("runs when after draft");
+  expect(inspector().textContent).not.toContain("an operator approves");
+  await act(async () => card("approve").click());
+  expect(inspector().textContent).toContain("an operator approves");
 });
 
 it("derives skipped from step_meta or the record's skipped list", () => {
