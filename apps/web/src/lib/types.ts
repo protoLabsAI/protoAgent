@@ -539,6 +539,9 @@ export type SettingsField = {
   multiple?: boolean;
   section: string;
   description?: string;
+  // Technical detail (config keys, file names, ADR numbers) shown behind an Info button,
+  // not as visible text. Absent when the field has none (and from older cores).
+  info?: string;
   restart: boolean;
   options: string[];
   // Plain-language text for a "select" field's options ({stored value: visible text}).
