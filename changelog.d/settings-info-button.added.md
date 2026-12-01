@@ -1,0 +1,1 @@
+- **Shared Settings Info button.** Add an accessible, icon-only popover component for on-demand technical details, ready for use by settings fields in a later slice.
