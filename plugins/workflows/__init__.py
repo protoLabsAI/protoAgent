@@ -6,7 +6,10 @@ and the engine taps core **only via the plugin SDK** (`graph.sdk.run_subagent` +
 `graph.agent` internals. `enabled: false` in the manifest → off by default.
 
 Contributes:
-  • tools  `run_workflow`, `save_workflow` (the agent runs/saves recipes)
+  • tools  `run_workflow`, `save_workflow` (the agent runs/saves recipes), plus the
+    graph-editing tools `get_workflow`, `add_workflow_step`, `update_workflow_step`,
+    `remove_workflow_step`, `connect_workflow_steps`, `disconnect_workflow_steps`
+    (ADR 0136 D5 — small validated edits instead of rewriting a whole recipe)
   • router `/api/plugins/workflows/{list, {name}/run, {name}/start, save, validate,
     runs, runs/all, runs/{id}, runs/{id}/resume, {name}}` (the console Studio surface)
   • recipe dir (its bundled recipes, also exposed to the shared registry per ADR 0027)
@@ -23,11 +26,13 @@ never mints a failed run), the DAG executes detached, and the console polls
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+import yaml
 from langchain_core.tools import tool
 
 from graph import sdk
@@ -725,7 +730,200 @@ def register(registry: Any) -> None:
             f"Run it with run_workflow({name!r}, ...)."
         )
 
-    registry.register_tools([run_workflow, save_workflow])
+    # ── graph-editing tools (ADR 0136 D5) ─────────────────────────────────────
+    # Small edits to one saved recipe instead of rewriting it whole with save_workflow.
+    # Each mutation runs on a deep copy (the registry hands out its cached dict) and is
+    # saved only when the edited recipe validates. Like run_workflow/save_workflow they
+    # carry no `access: read` metadata, so subagents never inherit them (ADR 0117).
+
+    def _missing(name: str) -> str:
+        names = _reg().names()
+        return f"No workflow named {name!r}. Available: {', '.join(names) or '(none)'}."
+
+    def _edit(name: str, mutate: Callable[[dict], str | None]) -> str:
+        current = _reg().get(name)
+        if current is None:
+            return _missing(name)
+        recipe = copy.deepcopy(current)
+        if not isinstance(recipe.get("steps"), list):
+            recipe["steps"] = []
+        refusal = mutate(recipe)
+        if refusal:
+            return f"Not saved — {refusal}"
+        errs = validate_recipe(recipe, known_subagents=sdk.subagent_types())
+        if errs:
+            return "Not saved — " + "; ".join(errs)
+        try:
+            _reg().save(recipe)
+        except Exception as exc:  # noqa: BLE001 — readable tool error
+            return f"Not saved — {exc}"
+        return f"Saved workflow {name!r} ({len(recipe['steps'])} step(s))."
+
+    def _find(recipe: dict, step_id: str) -> dict | None:
+        return next((s for s in recipe["steps"] if isinstance(s, dict) and s.get("id") == step_id), None)
+
+    def _deps(step: dict) -> list[str]:
+        dep = step.get("depends_on")
+        return [dep] if isinstance(dep, str) else [str(d) for d in (dep or [])]
+
+    def _set_deps(step: dict, deps: list[str]) -> None:
+        if deps:
+            step["depends_on"] = deps
+        else:
+            step.pop("depends_on", None)
+
+    @tool
+    async def get_workflow(name: str) -> str:
+        """Show a saved workflow recipe as YAML — its inputs, steps (id, kind, subagent,
+        prompt/code/expr, depends_on, when, outputs, gate) and output template. Read it
+        before editing with add/update/remove_workflow_step or connect/disconnect_workflow_steps.
+
+        Args:
+            name: The workflow name.
+        """
+        recipe = _reg().get(name)
+        if recipe is None:
+            return _missing(name)
+        return yaml.safe_dump(recipe, sort_keys=False, allow_unicode=True)
+
+    @tool
+    async def add_workflow_step(name: str, step: dict, after: list[str] | None = None) -> str:
+        """Append a step to a saved workflow. The edited recipe is validated and saved
+        only if valid (otherwise the errors are returned and nothing changes).
+
+        Args:
+            name: The workflow name.
+            step: The step object: ``id`` plus, by ``kind`` (default ``subagent``):
+                ``subagent`` + ``prompt``; ``code`` (kind ``code``); ``expr`` (kind
+                ``condition``). Optional ``depends_on``, ``when``, ``outputs``, ``gate``.
+            after: Step ids this step runs after — merged into its ``depends_on``.
+        """
+        if not isinstance(step, dict):
+            return "Not saved — 'step' must be an object."
+
+        def mutate(recipe: dict) -> str | None:
+            new = copy.deepcopy(step)
+            deps = _deps(new)
+            for a in after or []:
+                if a not in deps:
+                    deps.append(a)
+            _set_deps(new, deps)
+            recipe["steps"].append(new)
+            return None
+
+        return _edit(name, mutate)
+
+    @tool
+    async def update_workflow_step(name: str, step_id: str, changes: dict) -> str:
+        """Change fields of one step in a saved workflow: ``changes`` is shallow-merged
+        into the step, and a key set to null removes that field. A step's ``id`` cannot
+        be changed (remove the step and add a new one instead). Saved only if valid.
+
+        Args:
+            name: The workflow name.
+            step_id: The id of the step to change.
+            changes: Fields to set (null removes a field).
+        """
+        if not isinstance(changes, dict):
+            return "Not saved — 'changes' must be an object."
+
+        def mutate(recipe: dict) -> str | None:
+            target = _find(recipe, step_id)
+            if target is None:
+                return f"no step {step_id!r} in workflow {name!r}"
+            if "id" in changes and changes["id"] != step_id:
+                return "a step's id cannot be changed — remove the step and add a new one instead"
+            for key, value in changes.items():
+                if key == "id":
+                    continue
+                if value is None:
+                    target.pop(key, None)
+                else:
+                    target[key] = copy.deepcopy(value)
+            return None
+
+        return _edit(name, mutate)
+
+    @tool
+    async def remove_workflow_step(name: str, step_id: str) -> str:
+        """Remove a step from a saved workflow and drop it from every other step's
+        ``depends_on``. If a remaining prompt, template or ``when`` still references
+        the step, nothing is saved and the validation errors are returned.
+
+        Args:
+            name: The workflow name.
+            step_id: The id of the step to remove.
+        """
+
+        def mutate(recipe: dict) -> str | None:
+            if _find(recipe, step_id) is None:
+                return f"no step {step_id!r} in workflow {name!r}"
+            recipe["steps"] = [s for s in recipe["steps"] if not (isinstance(s, dict) and s.get("id") == step_id)]
+            for s in recipe["steps"]:
+                if isinstance(s, dict) and "depends_on" in s:
+                    _set_deps(s, [d for d in _deps(s) if d != step_id])
+            return None
+
+        return _edit(name, mutate)
+
+    @tool
+    async def connect_workflow_steps(name: str, from_step: str, to_step: str) -> str:
+        """Make ``to_step`` run after ``from_step`` (adds ``from_step`` to its
+        ``depends_on``). Saved only if the result is valid (e.g. no cycle).
+
+        Args:
+            name: The workflow name.
+            from_step: The upstream step id.
+            to_step: The downstream step id.
+        """
+
+        def mutate(recipe: dict) -> str | None:
+            target = _find(recipe, to_step)
+            if target is None:
+                return f"no step {to_step!r} in workflow {name!r}"
+            deps = _deps(target)
+            if from_step not in deps:
+                deps.append(from_step)
+            _set_deps(target, deps)
+            return None
+
+        return _edit(name, mutate)
+
+    @tool
+    async def disconnect_workflow_steps(name: str, from_step: str, to_step: str) -> str:
+        """Remove the edge ``from_step`` → ``to_step`` (drops ``from_step`` from
+        ``to_step``'s ``depends_on``). Saved only if the result is still valid.
+
+        Args:
+            name: The workflow name.
+            from_step: The upstream step id.
+            to_step: The downstream step id.
+        """
+
+        def mutate(recipe: dict) -> str | None:
+            target = _find(recipe, to_step)
+            if target is None:
+                return f"no step {to_step!r} in workflow {name!r}"
+            deps = _deps(target)
+            if from_step not in deps:
+                return f"step {to_step!r} does not depend on {from_step!r}"
+            _set_deps(target, [d for d in deps if d != from_step])
+            return None
+
+        return _edit(name, mutate)
+
+    registry.register_tools(
+        [
+            run_workflow,
+            save_workflow,
+            get_workflow,
+            add_workflow_step,
+            update_workflow_step,
+            remove_workflow_step,
+            connect_workflow_steps,
+            disconnect_workflow_steps,
+        ]
+    )
     registry.register_workflow_dir(str(_RECIPES))
 
     # Operator API — the console Studio surface calls these.
