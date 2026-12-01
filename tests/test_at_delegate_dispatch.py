@@ -11,6 +11,8 @@ and no model turn is started.
 
 from __future__ import annotations
 
+import pytest
+
 import runtime.state as rs
 from plugins.delegates.registry import DelegateRegistry
 from server.chat import (
@@ -170,6 +172,26 @@ async def test_at_dispatch_integration_nonstreaming(monkeypatch):
     assert g.turns == 0
 
 
+async def test_slash_token_runs_normal_lead_turn_with_original_text(monkeypatch):
+    from langchain_core.messages import AIMessage
+
+    from server.chat import chat
+    from tests._turn_driver_fakes import ScriptedGraph
+
+    _install_registry(monkeypatch)
+    _wire_no_turn(monkeypatch)
+    graph = ScriptedGraph(invokes=[{"messages": [AIMessage(content="I will check the package.")]}])
+    monkeypatch.setattr(rs.STATE, "graph", graph)
+    message = "@protolabsai/ui@0.77.0 is published, please check"
+
+    out = await chat(message, "slash-token")
+
+    assert out[0]["content"] == "I will check the package."
+    assert len(graph.invoke_calls) == 1
+    graph_input, _ = graph.invoke_calls[0]
+    assert graph_input["messages"][-1].content == message
+
+
 async def test_at_dispatch_integration_streaming(monkeypatch):
     from server.chat import _chat_langgraph_stream_impl
 
@@ -198,5 +220,69 @@ async def test_at_dispatch_unknown_short_circuits_without_a_turn(monkeypatch):
 
     out = await chat("@unknown hello", "sessAtUnknown")
 
-    assert out[0]["content"] == "Unknown or unreachable delegate: @unknown. Available: proto."
+    assert out[0]["content"] == (
+        "Unknown or unreachable delegate: @unknown. Available: proto.\n\n⚠️ Delegate routing failed"
+    )
     assert g.turns == 0  # not an LLM turn either
+
+
+@pytest.mark.parametrize("name", ["nope", "proto"])
+async def test_unavailable_route_ends_failed_and_settles_any_mention_card(monkeypatch, name):
+    from server.chat import _chat_langgraph_stream_impl
+
+    reg = _install_registry(monkeypatch)
+    g = _wire_no_turn(monkeypatch)
+    if name == "proto":
+        # The roster still resolves the name, but its record disappeared before dispatch.
+        monkeypatch.setattr(reg, "get", lambda name: None)
+
+    frames = [f async for f in _chat_langgraph_stream_impl(f"@{name} hello", "route-failed")]
+
+    assert frames[-2:] == [
+        ("text", f"Unknown or unreachable delegate: @{name}. Available: proto."),
+        ("error", "Delegate routing failed"),
+    ]
+    assert not any(kind == "done" for kind, _ in frames)
+    if name == "proto":
+        start = next(payload for kind, payload in frames if kind == "tool_start")
+        end = next(payload for kind, payload in frames if kind == "tool_end")
+        assert end["id"] == start["id"] and end["error"] is True
+    assert g.turns == 0
+
+
+async def test_unknown_route_fails_a2a_task_and_keeps_roster_output(monkeypatch):
+    from a2a.types import TaskArtifactUpdateEvent, TaskState
+
+    from a2a_impl.executor import ProtoAgentExecutor, set_terminal_hook
+    from server.chat import _chat_langgraph_stream_impl
+    from tests.test_a2a_executor_stream_close import _RecordingQueue, _request_context
+
+    _install_registry(monkeypatch)
+    g = _wire_no_turn(monkeypatch)
+
+    async def stream(text, context_id, **kwargs):
+        async for frame in _chat_langgraph_stream_impl("@nope hello", context_id):
+            yield frame
+
+    class Queue(_RecordingQueue):
+        artifact_text = ""
+
+        async def enqueue_event(self, event):
+            if isinstance(event, TaskArtifactUpdateEvent):
+                self.artifact_text += "".join(p.text for p in event.artifact.parts)
+            await super().enqueue_event(event)
+
+    outcomes = []
+    set_terminal_hook(outcomes.append)
+    try:
+        queue = Queue()
+        await ProtoAgentExecutor(stream, stall_timeout_provider=lambda: 30.0).execute(_request_context(), queue)
+    finally:
+        set_terminal_hook(None)
+
+    assert queue.terminal == [TaskState.TASK_STATE_FAILED]
+    (outcome,) = outcomes
+    assert outcome.state == "failed" and outcome.error == "Delegate routing failed"
+    roster = "Unknown or unreachable delegate: @nope. Available: proto."
+    assert roster in outcome.text and roster in queue.artifact_text
+    assert g.turns == 0

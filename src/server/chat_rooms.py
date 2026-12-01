@@ -89,7 +89,8 @@ def _parse_at_delegates(text: str) -> tuple[list[str], str] | None:
     means "is prose", exactly as a mid-message ``@`` is prose.
 
     The FIRST token keeps ``_parse_at_delegate``'s stricter contract: unknown ⇒ the
-    caller answers with the roster rather than running the text as a prompt. Duplicates
+    caller fails with the roster rather than running the text as a prompt. Slash tokens
+    are ordinary text even in first position. Duplicates
     de-duplicate (addressing someone twice is one address).
     """
     first = _parse_at_delegate(text)
@@ -109,6 +110,10 @@ def _parse_at_delegates(text: str) -> tuple[list[str], str] | None:
     return targets, rest
 
 
+class _DelegateRouteFailure(str):
+    """Roster reply marking a failed route, not a completed delegate exchange."""
+
+
 async def _at_delegate_exchange(
     message: str, session_id: str = "", request_metadata: dict | None = None
 ) -> tuple[str | None, list[dict] | None]:
@@ -120,7 +125,9 @@ async def _at_delegate_exchange(
     hint for a bare ``@name``, or an "unknown delegate" roster — or ``None`` to fall
     through to a normal turn. ``outcomes`` is one structured record per exchange, for the
     authorship frames; ``None`` for the fall-through and error replies, which no
-    participant authored.
+    participant authored. An unavailable route returns a ``_DelegateRouteFailure``
+    reply so drivers can end the turn failed while preserving the roster text.
+    Leading tokens containing ``/`` fall through as ordinary text.
 
     **A leading run of mentions fans out** (`_parse_at_delegates`): ``@proto @reviewer
     <msg>`` sends the message to each, SEQUENTIALLY and in the order written — so the
@@ -153,7 +160,7 @@ async def _at_delegate_exchange(
     if not reg:
         return None, None
     tok = _leading_at_token(message)
-    if tok is None:
+    if tok is None or "/" in tok[0]:
         return None, None
     parsed = _parse_at_delegates(message)
     # A leading `@token` that resolves to no delegate → answer with the roster instead of
@@ -161,7 +168,7 @@ async def _at_delegate_exchange(
     # roster mutated between names() and here.
     if parsed is None or any(reg.get(name) is None for name in parsed[0]):
         bad = tok[0] if parsed is None else next(n for n in parsed[0] if reg.get(n) is None)
-        return _delegate_unavailable_msg(bad), None
+        return _DelegateRouteFailure(_delegate_unavailable_msg(bad)), None
     targets, rest = parsed
     if not rest:
         listing = " ".join(f"@{n}" for n in targets)
