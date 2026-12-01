@@ -18,7 +18,7 @@ test("mobile: a paired iPhone browser tab is sent to the Home Screen, with no de
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: /Settings sections/ }).tap();
-  await page.getByRole("menuitemradio", { name: "Devices", exact: true }).tap();
+  await page.getByRole("menuitemradio", { name: "Paired devices", exact: true }).tap();
 
   const card = page.getByTestId("push-card");
   await card.scrollIntoViewIfNeeded();

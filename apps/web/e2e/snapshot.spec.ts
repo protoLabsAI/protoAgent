@@ -11,7 +11,7 @@ import { expect, test } from "@playwright/test";
 async function openSnapshot(page) {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "Snapshot", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Copy & move", exact: true }).click();
 }
 
 test("opens on the review: what must be re-supplied, and what was scrubbed", async ({ page }) => {

@@ -15,7 +15,7 @@ import src from "./sections.ts?raw";
 //
 // Behavior first — exercise the REAL filter on both axes; source guards second, for the edit
 // that drops a `hostOnly:` key (type-checks, renders fine on the host, silently exposes an
-// agent-scoped panel under a "Box" heading in every member window).
+// agent-scoped panel under a "This computer" heading in every member window).
 
 const BOX = [
   { id: "overview", hostOnly: true },
@@ -58,10 +58,12 @@ describe("Settings ▸ Box narrows (not disappears) off the host console", () =>
     // be there, narrowed to Fleet, rather than vanishing from the nav.
     const labels = (onHost: boolean) =>
       settingsSectionGroups({ flagOn: on, onHost }).map((g) => g.label);
-    expect(labels(true)).toContain("Box");
-    expect(labels(false)).toContain("Box");
-    const box = settingsSectionGroups({ flagOn: on, onHost: false }).find((g) => g.label === "Box");
+    expect(labels(true)).toContain("This computer");
+    expect(labels(false)).toContain("This computer");
+    const box = settingsSectionGroups({ flagOn: on, onHost: false }).find((g) => g.label === "This computer");
     expect(box?.sections.map((s) => s.id)).toEqual(["fleet"]);
+    const agent = settingsSectionGroups({ flagOn: on, onHost: false }).find((g) => g.label === "This agent");
+    expect(agent?.sections.map((s) => s.id)).toContain("tracing");
   });
 
   it("…because the group is dropped on EMPTINESS, never on the host axis", () => {

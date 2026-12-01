@@ -28,7 +28,7 @@ async function openFleet(page) {
   // from the header hamburger → app drawer → Settings (folded in from the old Box rail surface).
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true }).click();
 }
 
 async function openAgents(page) {
@@ -751,7 +751,7 @@ test("a REMOTE member's window can't write hub-box delegate URLs; the link is di
   await page.goto("/app/agent/orbit-re04/", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  const fleetTab = page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true });
+  const fleetTab = page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true });
   // Fleet is a host-console Box section; if this remote window doesn't carry it, there is no
   // gesture to guard — the pure rule is unit-tested in agentPairing.test.ts.
   if ((await fleetTab.count()) === 0) test.skip(true, "no Fleet section in a remote member window");
@@ -1008,7 +1008,7 @@ test("a sister agent's window: the fleet panel won't stop or remove the agent se
   await page.goto("/app/agent/ava/", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true }).click();
   const self = page.locator(".fleet-row", { hasText: "ava" });
   await expect(self).toBeVisible();
   await expect(self.getByRole("button", { name: "Stop" })).toHaveCount(0);

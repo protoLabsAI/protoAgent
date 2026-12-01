@@ -35,14 +35,14 @@ test("settings dialog: Identity, then Tools and MCP sections", async ({ page }) 
   // Settings is the consolidated dialog now (2026-06), opened from the utility-bar pill
   // (no longer a rail surface). Navigate the Agent group's Identity / Tools / MCP sections.
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "Identity", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Personality", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Identity" })).toBeVisible();
   await expect(page.getByTestId("identity-name")).toBeVisible();
 
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Tools", exact: true }).click();
   await expect(page.getByText("web_search")).toBeVisible();
 
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
   await expect(page.locator(".mcp-server-name").filter({ hasText: /^echo$/ })).toBeVisible(); // MCP server
 });
 

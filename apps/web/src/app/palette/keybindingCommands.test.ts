@@ -118,11 +118,11 @@ describe("which keybindings became palette rows", () => {
     // `settings:keybindings`, not a hand-written `box:` twin. This file's PR shipped one to
     // carry the shortcut vocabulary, and it turned out to be a DUPLICATE of the row the
     // Settings generator already emits for that section (#3291) — two identical
-    // "Settings: Keyboard" rows in one list. The generator is the systematic source, so the
+    // "Settings: Keyboard shortcuts" rows in one list. The generator is the systematic source, so the
     // twin is gone and the vocabulary moved onto the generated row; this case now asserts the
     // row an operator actually sees.
     const cmd = registeredPaletteCommands("static").find((c) => c.id === "settings:keybindings");
-    expect(cmd, "Settings: Keyboard row").toBeTruthy();
+    expect(cmd, "Settings: Keyboard shortcuts row").toBeTruthy();
     cmd!.run({ close: () => {} });
     // The id of the settings section table's Keyboard entry (`id: "keybindings"`, under
     // `settings/`) — a typo here is a dialog that opens on whatever section was last used,

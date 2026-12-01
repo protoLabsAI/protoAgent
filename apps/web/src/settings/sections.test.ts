@@ -163,7 +163,7 @@ describe("settings/sections.ts is a leaf", () => {
 describe("the section table's two render-time quirks survive extraction", () => {
   const on = () => true;
 
-  it('"This console" is NOT run through the gate — Developer is APPENDED by channel', () => {
+  it('"This device" is NOT run through the gate — Developer is APPENDED by channel', () => {
     // The quirk a naive consumer gets wrong: console sections carry no flag and no host axis,
     // and Developer's visibility is a CHANNEL decision made at render time, not a `flag:` key.
     // Read through the widened view: the `as const` literals have no `flag`/`hostOnly` KEY at
@@ -175,59 +175,66 @@ describe("the section table's two render-time quirks survive extraction", () => 
 
     const consoleOf = (developerVisible: boolean) =>
       settingsSectionGroups({ flagOn: () => false, onHost: false, developerVisible })
-        .find((g) => g.label === "This console")
+        .find((g) => g.label === "This device")
         ?.sections.map((s) => s.id);
     // Every gate off, off the host — the console group is untouched either way.
-    expect(consoleOf(false)).toEqual(["theme", "chat", "keybindings", "storage"]);
-    expect(consoleOf(true)).toEqual(["theme", "chat", "keybindings", "storage", "developer"]);
+    expect(consoleOf(false)).toEqual(["chat", "keybindings", "storage"]);
+    expect(consoleOf(true)).toEqual(["chat", "keybindings", "storage", "developer"]);
   });
 
-  it("the resolvable set is exactly the flattened nav", () => {
-    const groups = settingsSectionGroups({ flagOn: on, onHost: true, developerVisible: true });
-    expect(settingsSections({ flagOn: on, onHost: true, developerVisible: true })).toEqual(
+  it.each([true, false])("the resolvable set is exactly the flattened nav (host=%s)", (onHost) => {
+    const groups = settingsSectionGroups({ flagOn: on, onHost, developerVisible: true });
+    expect(settingsSections({ flagOn: on, onHost, developerVisible: true })).toEqual(
       groups.flatMap((g) => g.sections),
     );
   });
 });
 
 describe("section ids and order are a contract", () => {
-  it("the persisted uiStore ids and their order are unchanged", () => {
-    // `settingsSection` is persisted by id: renaming or reordering one silently relocates
-    // (or blanks) every operator's last-open section. Golden, deliberately spelled out.
+  it("the saved ids follow the approved navigation order", () => {
+    // Reordering labels preserves the ids used by saved sections and deep links.
     expect(settingsSections({ flagOn: () => true, onHost: true, developerVisible: true }).map((s) => s.id)).toEqual([
-      "identity",
-      "access",
-      "devices",
       "model",
+      "identity",
       "behavior",
       "knowledge",
       "tracing",
-      "secrets",
       "plugins",
-      "snapshot",
+      "theme",
       "tools",
-      "mcp",
       "skills",
+      "mcp",
       "subagents",
       "delegates",
-      "overview",
+      "access",
+      "devices",
+      "secrets",
       "fleet",
+      "overview",
       "telemetry",
-      "theme",
       "chat",
       "keybindings",
       "storage",
       "developer",
+      "snapshot",
     ]);
   });
 
-  it("the group labels and their order are unchanged", () => {
+  it("the named groups precede the unnamed transfer group", () => {
     expect(settingsSectionGroups({ flagOn: () => true, onHost: true }).map((g) => g.label)).toEqual([
-      "Agent",
-      "Capabilities",
-      "Box",
-      "This console",
+      "This agent",
+      "What it can use",
+      "Access",
+      "This computer",
+      "This device",
+      undefined,
     ]);
+  });
+
+  it("Secrets is absent from navigation and resolution when its flag is off", () => {
+    const visibility = { flagOn: () => false, onHost: true };
+    expect(settingsSectionGroups(visibility).flatMap((g) => g.sections).some((s) => s.id === "secrets")).toBe(false);
+    expect(settingsSections(visibility).some((s) => s.id === "secrets")).toBe(false);
   });
 
   it("every id is unique", () => {
@@ -238,7 +245,7 @@ describe("section ids and order are a contract", () => {
   it("every declared section is reachable — ALL_SECTIONS is exactly the ungated nav", () => {
     // ALL_SECTIONS (the domain of SettingsSectionId/Icon, hence of SettingsSurface's two
     // exhaustive maps) and settingsSectionGroups are two hand-kept compositions of the same
-    // five arrays. Drift one way is a TYPE error — a row that reaches a group but not
+    // section arrays. Drift one way is a TYPE error — a row that reaches a group but not
     // ALL_SECTIONS isn't a SettingsSection. Drift the other way is not: adding to ALL_SECTIONS
     // alone mints an id that demands a renderer and an icon nothing can ever reach. This is
     // the assertion that catches that direction.

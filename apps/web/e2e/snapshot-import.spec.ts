@@ -13,7 +13,7 @@ async function openNewAgent(page) {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "New agent" }).click();
   await page.getByRole("tab", { name: "From a snapshot" }).click();
 }

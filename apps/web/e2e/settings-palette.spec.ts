@@ -62,7 +62,7 @@ test("a DIFFERENT section's row still lands (the control for the case above)", a
   await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Model", exact: true }).click();
   await expect(activeSection(page)).toHaveText("Model");
   await runFirstMatch(page, "backup"); // Snapshot
-  await expect(activeSection(page)).toHaveText("Snapshot");
+  await expect(activeSection(page)).toHaveText("Copy & move");
 });
 
 test("closing Settings and re-opening it plainly resumes the SELECTED section, not the deep-link", async ({ page }) => {
@@ -71,7 +71,7 @@ test("closing Settings and re-opening it plainly resumes the SELECTED section, n
   // row's keyword-only META match — Enter ran /help and no dialog ever opened. The ranking
   // is right; the query was ambiguous. "rebind" is Keyboard's alone.
   await runFirstMatch(page, "rebind"); // Keyboard
-  await expect(activeSection(page)).toHaveText("Keyboard");
+  await expect(activeSection(page)).toHaveText("Keyboard shortcuts");
   await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Behavior", exact: true }).click();
   // Wait for the selection to actually commit before closing: clicking the tab writes the
   // persisted section, but that store write drives an async re-render — Escaping before the
@@ -92,30 +92,28 @@ test("the generated rows cover the table, carry their nav heading, and honour th
   const labels = await rows(page).locator(".pl-cmdk-commands__label").allInnerTexts();
   // Every visible section, in table order — the coverage this feature exists to guarantee.
   expect(labels).toEqual([
-    "Settings: Identity",
-    "Settings: Operator & access",
-    "Settings: Devices",
     "Settings: Model",
+    "Settings: Personality",
     "Settings: Behavior",
     "Settings: Knowledge",
     "Settings: Tracing",
-    // Present because the mock serves channel "dev", where `secrets-panel` is ON — the row
-    // gate resolving TRUE, not just absent gates passing by default.
-    "Settings: Secrets",
     "Settings: Plugins",
-    "Settings: Snapshot",
-    "Settings: Tools",
-    "Settings: MCP",
-    "Settings: Skills",
-    "Settings: Subagents",
-    "Settings: Delegates",
-    "Settings: Overview",
-    "Settings: Fleet",
-    "Settings: Telemetry",
     "Settings: Theme",
+    "Settings: Tools",
+    "Settings: Skills",
+    "Settings: Connectors",
+    "Settings: Helper agents",
+    "Settings: Outside agents",
+    "Settings: Owner & access",
+    "Settings: Paired devices",
+    "Settings: Secrets",
+    "Settings: Agents",
+    "Settings: Status",
+    "Settings: Usage & cost",
     "Settings: Chat",
-    "Settings: Keyboard",
+    "Settings: Keyboard shortcuts",
     "Settings: Storage",
+    "Settings: Copy & move",
   ]);
   // Absent, and the absence is the assertion. Developer IS in the dialog's rail here
   // (settings.spec.ts pins that), and SETTINGS_PALETTE_EXCLUDED still drops its row, because
@@ -123,13 +121,13 @@ test("the generated rows cover the table, carry their nav heading, and honour th
   // so an ungated row would list it to production operators.
   expect(labels).not.toContain("Settings: Developer");
   // The nav heading rides as the trailing hint, and is searchable.
-  await searchBox(page).fill("capabilities");
+  await searchBox(page).fill("What it can use");
   expect(await rows(page).locator(".pl-cmdk-commands__label").allInnerTexts()).toEqual([
     "Settings: Tools",
-    "Settings: MCP",
     "Settings: Skills",
-    "Settings: Subagents",
-    "Settings: Delegates",
+    "Settings: Connectors",
+    "Settings: Helper agents",
+    "Settings: Outside agents",
   ]);
 });
 
