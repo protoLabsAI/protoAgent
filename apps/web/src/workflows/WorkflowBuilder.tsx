@@ -349,7 +349,7 @@ export function WorkflowBuilder({
       </div>
 
       {mode === "run" && initial ? (
-        <BuilderRunMode recipeName={initial.name} steps={steps} onBuild={() => setMode("build")} />
+        <BuilderRunMode recipeName={initial.name} onBuild={() => setMode("build")} />
       ) : (
       <div className="builder-stage">
         <DagCanvas
@@ -593,7 +593,7 @@ export function WorkflowBuilder({
 }
 
 /** Run mode inside the builder: the recipe's most recent run on the canvas. */
-function BuilderRunMode({ recipeName, steps, onBuild }: { recipeName: string; steps: Step[]; onBuild: () => void }) {
+function BuilderRunMode({ recipeName, onBuild }: { recipeName: string; onBuild: () => void }) {
   const { data, error, isPending, refetch } = useQuery(workflowRunHistoryQuery());
   const latest = (data?.runs ?? []).find((run) => run.recipe_name === recipeName);
   if (error) {
@@ -618,5 +618,5 @@ function BuilderRunMode({ recipeName, steps, onBuild }: { recipeName: string; st
       </div>
     );
   }
-  return <RunCanvas key={latest.run_id} runId={latest.run_id} steps={steps} />;
+  return <RunCanvas key={latest.run_id} runId={latest.run_id} />;
 }

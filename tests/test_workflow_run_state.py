@@ -520,3 +520,25 @@ def test_prune_skips_records_it_cannot_read_or_rewrite(tmp_path, monkeypatch, ca
     assert store.load(no_stamp)["status"] == STATUS_RUNNING  # unknown age is not stale
     assert (tmp_path / "corrupt.json").exists()
     assert "corrupt" in caplog.text and stale in caplog.text
+
+
+def test_run_source_snapshot_survives_recipe_edits(tmp_path):
+    steps = [
+        {"id": "draft", "prompt": "Original {{inputs.topic}}", "gate": "human"},
+        {"id": "code", "kind": "code", "code": "print(1)", "inputs": {"x": "{{inputs.x}}"}},
+        {"id": "branch", "kind": "condition", "expr": "true",
+         "when": {"step": "code", "is": True}},
+    ]
+    store = WorkflowRunStore(tmp_path)
+    run_id = store.start("demo", steps=steps)
+    steps[0]["prompt"] = "Edited"
+    steps[1]["inputs"]["x"] = "Edited"
+    steps[2]["when"]["is"] = False
+    store.finish(STATUS_DONE)
+    saved = WorkflowRunStore(tmp_path).load(run_id)["steps"]
+    assert saved[0]["prompt"] == "Original {{inputs.topic}}"
+    assert saved[0]["gate"] == "human"
+    assert saved[1]["code"] == "print(1)"
+    assert saved[1]["inputs"] == {"x": "{{inputs.x}}"}
+    assert saved[2]["expr"] == "true"
+    assert saved[2]["when"] == {"step": "code", "is": True}

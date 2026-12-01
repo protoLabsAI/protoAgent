@@ -690,7 +690,7 @@ export type WorkflowRunRecord = {
   run_id: string;
   recipe_name: string;
   inputs: Record<string, unknown>;
-  steps: { id: string; subagent: string; depends_on: string[]; gate?: string }[];
+  steps: (Partial<WorkflowRecipe["steps"][number]> & { id: string; subagent: string; depends_on: string[] })[];
   step_outputs: Record<string, string>;
   step_meta: Record<string, WorkflowStepMeta>;
   status: WorkflowRunStatus;

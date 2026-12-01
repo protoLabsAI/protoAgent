@@ -72,6 +72,14 @@ const recipeSteps: BuilderStep[] = [
   step("later"),
 ];
 
+const snapshot: WorkflowRunRecord = {
+  ...record,
+  steps: record.steps.map((rs) => {
+    const source = recipeSteps.find((s) => s.id === rs.id)!;
+    return { ...source, ...rs, gate: rs.gate };
+  }),
+};
+
 function stubMotion(reduced: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: reduced && query.includes("reduce"), media: query,
@@ -95,13 +103,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderRun(rec: WorkflowRunRecord = record, recipe: BuilderStep[] = recipeSteps) {
+async function renderRun(rec: WorkflowRunRecord = snapshot) {
   client.setQueryData(queryKeys.workflowRun(rec.run_id), rec);
   client.setQueryData(queryKeys.workflowRuns, {
     runs: [{ run_id: rec.run_id, recipe_name: rec.recipe_name, paused_step: "approve", prompt: "Ship it (rendered)" }],
   });
   await act(async () => root.render(
-    <QueryClientProvider client={client}><RunCanvas runId={rec.run_id} steps={recipe} /></QueryClientProvider>,
+    <QueryClientProvider client={client}><RunCanvas runId={rec.run_id} /></QueryClientProvider>,
   ));
 }
 const node = (id: string) => container.querySelector<HTMLElement>(`[data-step-id="${id}"]`)!;
@@ -152,7 +160,7 @@ it("opens the inspector on the gated step and Approve resumes in the background"
 });
 
 it("opens the inspector on a failed step when nothing is gated", async () => {
-  await renderRun({ ...record, status: "failed", pending_step: null });
+  await renderRun({ ...snapshot, status: "failed", pending_step: null });
   expect(inspector().querySelector("strong")?.textContent).toBe("lint");
   expect(inspector().querySelector(".pl-badge--error")).not.toBeNull();
   expect(inspector().querySelector('[aria-label="code"]')?.textContent).toBe("print(1)");
@@ -195,11 +203,8 @@ it("stops the running pulse under prefers-reduced-motion", async () => {
   expect(card("draft").className).toContain("run-node-still");
 });
 
-it("takes each step's gate from the run record, not a recipe edited after the run", async () => {
-  // Since the run: `later` gained a gate and `approve` lost its gate in the live recipe.
-  const edited = recipeSteps.map((s) =>
-    s.id === "later" ? { ...s, gate: true } : s.id === "approve" ? { ...s, gate: false } : s);
-  await renderRun(record, edited);
+it("takes each step's gate from the run record", async () => {
+  await renderRun();
   expect(container.querySelector('button[aria-label="later, subagent step, queued"]')).not.toBeNull();
   expect(container.querySelector('button[aria-label="approve, subagent step, human gate, gated"]')).not.toBeNull();
   await act(async () => card("later").click());
@@ -217,12 +222,12 @@ it("derives skipped from step_meta or the record's skipped list", () => {
 
 it("switches the builder canvas between Build and Run for a saved recipe", async () => {
   const initial: WorkflowRecipe = {
-    name: "review", steps: [{ id: "research", subagent: "researcher", prompt: "Research" }],
+    name: "review", steps: [{ id: "research", subagent: "researcher", prompt: "Edited after the run" }],
   };
   client.setQueryData(queryKeys.workflowRunHistory, {
     runs: [{ run_id: "run-1", recipe_name: "review", status: "paused", steps_total: 6, steps_done: 1, failed: [] }],
   });
-  client.setQueryData(queryKeys.workflowRun("run-1"), record);
+  client.setQueryData(queryKeys.workflowRun("run-1"), snapshot);
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <WorkflowBuilder initial={initial} subagents={["researcher"]} onSaved={() => {}} onCancel={() => {}} />
@@ -236,6 +241,12 @@ it("switches the builder canvas between Build and Run for a saved recipe", async
   expect(container.querySelector('[data-testid="run-canvas"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="dag-canvas"]')).toBeNull();
   expect(card("draft").className).toContain("pl-flownode--running");
+  await act(async () => card("research").click());
+  expect(inspector().querySelector('[aria-label="prompt"]')?.textContent).toBe("Research {{inputs.topic}} deeply");
+  expect(inspector().textContent).not.toContain("Edited after the run");
+  // Legacy records must not borrow missing source from the editor.
+  await act(async () => { client.setQueryData(queryKeys.workflowRun("run-1"), record); });
+  expect(inspector().querySelector(".run-inspector-source")).toBeNull();
   await act(async () => build.click());
   expect(container.querySelector('[data-testid="dag-canvas"]')).not.toBeNull();
 });

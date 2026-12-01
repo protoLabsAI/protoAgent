@@ -20,7 +20,7 @@ The record also carries what the Studio's live run timeline needs (the run is th
 console's polling target while it executes, not just a post-mortem):
 
 * ``steps`` — the recipe's step graph at start time (id / subagent / depends_on /
-  gate), so the timeline renders lanes even after the recipe is edited or deleted.
+  gate plus source fields), so inspection survives recipe edits or deletion.
 * ``step_meta`` — per-step lifecycle: ``status`` (running / done / failed / cancelled),
   ``started_at`` / ``finished_at``, and ``seconds`` (the engine's RUNNING time,
   folded in at finish).
@@ -100,8 +100,7 @@ def _age_seconds(state: dict, now: datetime) -> float | None:
 
 
 def _step_snapshot(steps: list[dict] | None) -> list[dict]:
-    """The graph shape the timeline renders — never the prompts (they can be large
-    and template-y; the rendered per-step text lands in ``step_outputs`` instead)."""
+    """Capture graph and authoring source without consulting a live recipe."""
     out = []
     for s in steps or []:
         if not isinstance(s, dict):
@@ -113,6 +112,9 @@ def _step_snapshot(steps: list[dict] | None) -> list[dict]:
         }
         if s.get("gate") == "human":
             snap["gate"] = "human"
+        for key in ("kind", "prompt", "code", "inputs", "expr", "outputs", "when", "ui"):
+            if key in s:
+                snap[key] = copy.deepcopy(s[key])
         out.append(snap)
     return out
 

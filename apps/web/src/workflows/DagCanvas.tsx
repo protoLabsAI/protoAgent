@@ -304,29 +304,15 @@ function RunStepNode({ data, selected }: NodeProps) {
 
 const RUN_NODE_TYPES = { run: RunStepNode };
 
-/** The recipe shape a run actually ran (record.steps), enriched by id with the
- *  authoring detail the record leaves out (kind, prompt/code/expr, when, position). */
-export function runBuilderSteps(record: WorkflowRunRecord, recipe: BuilderStep[] = []): BuilderStep[] {
-  const byId = new Map(recipe.map((s) => [s.id.trim(), s]));
-  return record.steps.map((rs) => {
-    const b = byId.get(rs.id);
-    return {
-      id: rs.id,
-      subagent: rs.subagent || b?.subagent || "",
-      prompt: b?.prompt ?? "",
-      dependsOn: rs.depends_on ?? [],
-      // The run's own graph decides the gate: a gate added to (or removed from) the
-      // recipe after this run must not relabel what actually happened.
-      gate: rs.gate === "human",
-      kind: b?.kind,
-      code: b?.code,
-      inputs: b?.inputs,
-      expr: b?.expr,
-      outputs: b?.outputs,
-      when: b?.when,
-      ui: b?.ui,
-    };
-  });
+/** Use only the durable run snapshot: today's recipe may have changed or vanished.
+ *  Legacy records have no source fields; leave those absent instead of guessing. */
+export function runBuilderSteps(record: WorkflowRunRecord): BuilderStep[] {
+  return record.steps.map((rs) => ({
+    ...rs,
+    prompt: rs.prompt ?? "",
+    dependsOn: rs.depends_on ?? [],
+    gate: rs.gate === "human",
+  }));
 }
 
 /** Edge stroke by the target's status: dotted + subtle into skipped steps, accent
@@ -340,7 +326,7 @@ function runEdgeStyle(edge: StudioEdge, target: StepView["status"] | undefined) 
 
 /** Run mode: the read-only canvas for one run plus its step inspector. Polls the
  *  durable record exactly as the timeline does (shared query key + interval). */
-export function RunCanvas({ runId, steps }: { runId: string; steps?: BuilderStep[] }) {
+export function RunCanvas({ runId }: { runId: string }) {
   const queryClient = useQueryClient();
   const { data: record, error } = useQuery(workflowRunQuery(runId));
   const active = record?.status === "running" || record?.status === "paused";
@@ -362,7 +348,7 @@ export function RunCanvas({ runId, steps }: { runId: string; steps?: BuilderStep
   }, [status, queryClient]);
 
   const views = useMemo(() => (record ? stepViews(record) : []), [record]);
-  const merged = useMemo(() => (record ? runBuilderSteps(record, steps) : []), [record, steps]);
+  const merged = useMemo(() => (record ? runBuilderSteps(record) : []), [record]);
   const auto = useMemo(() => autoPosition(merged), [merged]);
 
   // The inspector opens the step that needs attention: the gate, else a failure.
