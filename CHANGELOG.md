@@ -15,6 +15,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.264.0] - 2026-12-01
+
+### Added
+- **Plugins can call one agent tool through execute_code's bridge policy (#5862).** The new `execute_code.call_tool` service (`sdk.service("execute_code.call_tool")`) runs a single tool on execute_code's allowlist (`tools` / curated default, plus `extra_tools`) under the enforcement denylist and rate limits, and writes the same `ptc:` audit row a bridged script call does; it returns `{ok, output, error}`. Workflow tool steps (ADR 0136 D7) use it instead of a separate path around tool policy.
+
+- **Other plugins can run Python through the execute_code plugin (#5844).** The plugin now offers an `execute_code.run` service (ADR 0116), so a workflow code step (ADR 0136 D3) can run a script with JSON `inputs` and get back `{ok, stdout, result, error}` without importing the plugin. The script gets no agent tools, and a reply too long for `output_truncate` comes back as `ok: false` rather than silently losing its result. Harness failures also return structured errors instead of raising to the calling plugin.
+
+- **Workflow recipes can run Python in `kind: code` steps (#5853).** A code step carries a `code` script and optional `inputs` templates; the workflows plugin runs it through the execute_code plugin's `execute_code.run` service (resolved at call time) and treats the script's `result` (or stdout) like any step output — typed `outputs`, timeouts, inline failures and `gate: human` pauses all apply. Whole-reference code inputs preserve native JSON types; literal and mixed-text templates remain strings. With execute_code disabled the step fails with a message saying to enable it. Implements ADR 0136 D3.
+
+- **Conditional workflow branches (#5848).** Add safe condition expressions, boolean branch guards, and persisted skipped step status, including across human-gate resumes. The run timeline labels skipped branches explicitly instead of showing them as completed.
+
+- **Agent tools for editing a workflow's steps (#5856).** The workflows plugin now gives the agent `get_workflow`, `add_workflow_step`, `update_workflow_step`, `remove_workflow_step`, `connect_workflow_steps` and `disconnect_workflow_steps` beside `save_workflow`, so it can change one step or edge of a saved recipe instead of rewriting the whole thing. Each edit is validated first and is not saved if it would leave an unknown dependency, a cycle or a dangling template/`when` reference; editing a bundled recipe saves a writable copy. Subagents do not receive these tools. Implements ADR 0136 D5.
+
+- **Workflow summaries expose recipe provenance and step kinds (#5845).** Gallery consumers can distinguish bundled and saved recipes, identify saved overrides of bundled recipes, and display sorted kind badges.
+
+- **Rerun a workflow from a selected step (#5857).** The Studio API can start a new run from a finished, failed, or cancelled run, rerunning the selected step and its dependents while preserving other recorded outputs and their provenance.
+
+- **Workflow run records retain named output values (#5850).** Completed and paused runs now expose optional `step_structured_outputs` for inspection, and seeded steps preserve matching source-run values without changing raw step outputs.
+
+- **Workflows: a reusable step library (#5858).** Saved steps are stored in `step-library.json` in the writable workflows dir (written atomically) with `GET`/`POST /api/plugins/workflows/library` and `DELETE /api/plugins/workflows/library/{name}`. Each entry keeps the step's body (kind, subagent, prompt/code, inputs, expr, outputs, gate, timeout, profile) and drops its id, `depends_on` and `when`; structurally invalid steps are rejected with a 400. Implements §6 of the Workflows Studio refresh spec.
+
+- **Workflows can call one agent tool as a step (#5863).** A `kind: tool` step names a `tool` and optional `args` templates; the engine renders the args (a lone `{{…}}` reference passes its value as-is, so an object stays an object) and runs the call through execute_code's `execute_code.call_tool` service, so the bridge allowlist, enforcement gate and audit row apply. Gates, timeouts, `when` and typed `outputs` work as for other steps; workflow-editing tools such as `run_workflow` are refused, and without execute_code the step fails inline naming the plugin. Implements ADR 0136 D7.
+
+- **Workflows can declare named outputs (#5842).** Steps can expose text and JSON fields for downstream templates, including resumed runs; invalid or missing fields produce inline step failures.
+
+- **Workflow builder step palette and list view (#5854).** Add code and condition steps, edit their inputs, outputs and branch conditions, and inspect connections in an accessible table with a canvas legend and responsive inspector. Selecting a branch condition also adds its required dependency so the saved recipe passes server validation. Build controls coexist with the saved recipe’s Run canvas, retaining draft steps and list-view selection when switching modes.
+
+- **Workflow Studio edge derivation (#5847).** Add pure helpers for data references, conditional branches and order-only dependencies, with screen-reader descriptions and optional typed recipe fields.
+
+- **Workflows Studio: Gallery, Import and Export (#5849).** The Gallery tab lists every recipe as a card (bundled first, then saved) with its step count and kind badges, plus "Open in Studio" and "Duplicate" (saves an editable `<name>-copy` and opens it; bundled recipes open read-only until duplicated). Import (header action or the Gallery drop zone) takes a JSON file or pasted text, shows `/validate` errors inline, enables Save only when valid, and confirms before overwriting an existing name. The console has no YAML parser, so YAML files are imported only when their text is JSON. Export in the Studio toolbar shows the recipe as YAML or JSON with Copy and Download. Part of the Workflows Studio refresh (§7, bd-rem.15).
+
+- **Workflows Studio Run mode paints live step status on the canvas (#5855).** Editing a saved workflow now offers a Build / Run switch: Run shows the recipe's latest run on the same canvas, read-only, with each step styled as running (live elapsed time, a pulse that stops under reduced motion), done, failed, gated, skipped (dashed, never error-styled) or queued. A step inspector beside it shows the status, time, when the step runs, its prompt / code / expression with `{{…}}` references highlighted, one block per structured output, and the Approve / Edit / Reject gate; it opens on the gated or failed step by itself. Design: docs/design/workflows-studio-refresh.md §5.
+
+- **Workflows gains Studio, Runs and Gallery tabs (#5846).** Paused gates and run history now live under Runs with a live paused-run count; opening history returns to Studio. Gallery shows a placeholder for the upcoming recipe gallery.
+
+### Changed
+- **Workflow canvas nodes and connections (#5852).** Studio uses design-system nodes with kind tags, human gates, typed output ports, and distinct data, ordering, and branch edges. Branch connections persist their conditions, reject cycles, and expose readable connection descriptions to assistive technology.
+
+### Fixed
+- **Chats stop falling back to browser storage once it fills up (#5851).** When the console starts, it moved every agent's saved chats from localStorage into IndexedDB before a 5-second deadline. With several MB of chats in the desktop app's slow localStorage, that move ran past the deadline, so the page stayed on localStorage, saved new messages there, and made the next start slower still, until localStorage filled and "New messages aren't being saved in this browser" appeared. The console now moves only the open agent's chats before the deadline and the other agents' after it has switched to IndexedDB, and it keeps any key that a tab still on localStorage changed during the move.
+
+- **Clicking a protoAgent pop-up on macOS opens the chat it is about (#5837).** The desktop app's macOS banners (for example "An agent needs a decision from you") now wait for their own click and raise the console at the notice's chat, instead of relying on an app re-activation that a menu-bar app often never receives. If the direct banner can't be sent, the app falls back to the previous banner and its activation-based routing. Banner text stays generic.
+
+- **Scheduled results no longer raise a desktop pop-up (#5836).** The desktop app's native notice receiver now keeps `review` notices (the one the server posts with every scheduled result card) off the native banner: it still moves its cursor past them and marks them seen, so a replay stays quiet too. The browser console likewise drops its OS notification for scheduled runs and keeps the in-app toast. The result is still in its chat card, Home and Work; decision (`question`) and `notify` banners are unchanged.
+
+- **Workflow step errors are accessible (#5855).** Build canvas nodes announce validation errors in their accessible names and show visible error text instead of relying on coloured dots.
+
+- **Run inspectors retain their original source (#5855).** Capture step source in durable run records instead of showing later recipe edits or unsaved editor changes. Older records omit source they did not capture.
+
+### Docs
+- **Workflow authoring overhaul recorded (#5841).** ADR 0136 documents optional step kinds, typed outputs, code execution through a plugin service, conditional skips and validated graph-editing tools, preserving existing recipes and separating Studio design from engine delivery.
+
+- **Workflow step kinds and typed outputs documented (#5864).** Add ADR 0136's tool-step decision and guide examples for subagent, code, condition and tool steps, including branch skipping, typed outputs and execute_code's tool policy.
+
+- **The approved Workflows Studio refresh spec is now in the repo (#5843).** `docs/design/workflows-studio-refresh.md` holds spec v1 (approved 2026-11-30, from designSystem preview `a-1796081387335-9101e4` v2): Studio / Runs / Gallery tabs, a shared Build / Run canvas on the new DS `FlowNode` + `FlowPort` component (designSystem card ds-tlz), the step library, Export / Import / Gallery, and the token and accessibility clean-up. Later Workflows UI cards build from its approved sections 1–9; sections 10 (engine / API gaps) and 11 (card split) are marked as unapproved drafts to check against the preview.
+
 ## [0.263.2] - 2026-11-29
 
 ### Removed

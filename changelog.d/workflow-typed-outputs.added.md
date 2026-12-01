@@ -1,1 +1,0 @@
-- **Workflows can declare named outputs.** Steps can expose text and JSON fields for downstream templates, including resumed runs; invalid or missing fields produce inline step failures.

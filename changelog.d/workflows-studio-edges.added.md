@@ -1,1 +1,0 @@
-- **Workflow Studio edge derivation.** Add pure helpers for data references, conditional branches and order-only dependencies, with screen-reader descriptions and optional typed recipe fields.

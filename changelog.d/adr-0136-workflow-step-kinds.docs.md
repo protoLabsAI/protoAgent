@@ -1,1 +1,0 @@
-- **Workflow authoring overhaul recorded.** ADR 0136 documents optional step kinds, typed outputs, code execution through a plugin service, conditional skips and validated graph-editing tools, preserving existing recipes and separating Studio design from engine delivery.
