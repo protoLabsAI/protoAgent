@@ -95,7 +95,7 @@ Built by default; drop the whole group with `middleware.knowledge: false`. See
 | [`knowledge_search(query, k=5, collection=None)`](#knowledge_search) | Search reference documents by collection. |
 | [`memory_search(query, k=5, kind=None, delivery=None, include_superseded=False)`](#memory_search) | Search memory only. |
 | [`session_search(query, limit=5, surface="")`](#session_search) | Search prior session transcripts by content and return expandable session ids. |
-| [`recall_session(session_id, entry=None)`](#recall_session) | Expand one `<prior_sessions>` line into that session's full summary. |
+| [`recall_session(session_id, entry=None, offset=0)`](#recall_session) | Expand one `<prior_sessions>` line into that session's full summary; page through a long entry with `offset`. |
 | [`memory_list(kind=None, delivery=None, review_state=None, limit=10)`](#memory_list) | List recent memories, ending with per-kind counts. |
 | [`memory_forget(memory_id, reason="")`](#memory_forget) | Hard-delete one memory by ID. |
 
@@ -584,7 +584,11 @@ so on those turns this search is the ONLY way back to a past session, wording gu
 ### `recall_session` {#recall_session}
 
 ```python
-async def recall_session(session_id: str, entry: int | None = None) -> str
+async def recall_session(
+    session_id: str,
+    entry: int | Literal["final"] | None = None,
+    offset: int = 0,
+) -> str
 ```
 
 Expands one entry of the auto-injected `<prior_sessions>` digest into that session's full
@@ -592,8 +596,20 @@ persisted summary — messages and final output, reasoning-stripped, capped at ~
 ([ADR 0069](/adr/0069-memory-delivery-layer)). The digest itself carries only one attributed
 line per prior session (id · timestamp · surface · topic · message count), so this is the
 on-demand path to the content. The result also lists up to 20 recent history entries;
-pass `entry=<id>` to expand one belonging to the session, capped at 6,000 characters.
+pass `entry=<id>` to expand one belonging to the session, capped at 6,000 characters, or
+`entry="final"` for the session's final answer, capped at 12,500 characters.
 Errors cleanly on an unknown or malformed id.
+
+`offset` pages through an entry (or the final answer) longer than its cap — for example a
+background subagent's long report, which the lead's notification only excerpts. It is a
+character position in the entry's text *after* reasoning-stripping and redaction, so no page
+shows anything the unpaged read hides. Every page repeats the `Session … · <kind> · entry=…`
+header (not counted in the offset) and stays within the same cap. A cut-off page ends with
+`… (truncated; showing chars A–B of M — continue with recall_session(session_id=…, entry=…, offset=B))`;
+call again with that offset until a page has no truncation marker. A negative offset returns
+an `Error:`; an offset at or past the end says the entry has `M` characters and nothing more.
+`offset` is ignored without `entry`. Withheld sessions and entries from other sessions answer
+the same "not found" whatever the offset.
 
 ### `memory_list` {#memory_list}
 

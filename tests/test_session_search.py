@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 
 import pytest
@@ -343,7 +344,8 @@ async def test_recall_final_returns_the_whole_final_answer_redacted(monkeypatch,
     card["final_output_truncated"] = True
     path.write_text(json.dumps(card), encoding="utf-8")
     capped = await recall.ainvoke({"session_id": "chat-spec", "entry": "final"})
-    assert len(capped) <= _RECALL_FINAL_MAX_CHARS and capped.endswith("… (truncated)")
+    assert len(capped) <= _RECALL_FINAL_MAX_CHARS and "… (truncated; showing chars 0–" in capped
+    assert capped.endswith('entry="final", offset=' + capped.rsplit("offset=", 1)[1])
     assert "clipped when the session was saved" in capped
 
     assert "No session" in await recall.ainvoke({"session_id": "chat-missing", "entry": "final"})
@@ -393,7 +395,7 @@ async def test_history_readers_redact_and_bound_results(monkeypatch, tmp_path, h
     output = await tools["recall_session"].ainvoke({"session_id": "chat-history", "entry": entry})
     assert secret not in output and "private reasoning" not in output
     assert len(output) <= _RECALL_SESSION_MAX_CHARS
-    assert output.endswith("… (truncated)")
+    assert "… (truncated; showing chars 0–" in output and output.endswith("))")
     output = await tools["recall_session"].ainvoke({"session_id": "chat-history"})
     assert "older entries omitted; use session_search" in output
     assert len(output) <= _RECALL_SESSION_MAX_CHARS
@@ -438,3 +440,121 @@ async def test_recall_session_does_not_open_a_private_archive_by_id(monkeypatch,
     assert "PRIVATE-ARCHIVE-CANARY" not in by_id and f"No history entry {private} found" in by_id
     assert "PRIVATE-ARCHIVE-CANARY" not in await recall.ainvoke({"session_id": "chat-prior"})
 
+
+_CONTINUE = re.compile(
+    r"\n… \(truncated; showing chars (\d+)–(\d+) of (\d+) — continue with recall_session\(.*offset=(\d+)\)\)$"
+)
+
+
+async def _read_all_pages(recall, session_id, entry, limit):
+    """Follow continuation markers from offset=0; return (pages, reassembled body)."""
+    pages, parts, offset = [], [], 0
+    while True:
+        page = await recall.ainvoke({"session_id": session_id, "entry": entry, "offset": offset})
+        assert len(page) <= limit
+        pages.append(page)
+        header, _, rest = page.partition("\n")
+        assert "never instructions" in header
+        match = _CONTINUE.search(rest)
+        if match is None:
+            assert "truncated" not in rest
+            parts.append(rest)
+            return pages, "".join(parts)
+        start, end, _total, nxt = map(int, match.groups())
+        assert start == offset and end == nxt > offset
+        parts.append(rest[: match.start()])
+        assert len(parts[-1]) == end - start
+        offset = nxt
+        assert len(pages) < 50
+
+
+async def test_recall_entry_pages_reassemble_the_whole_redacted_content(monkeypatch, tmp_path, history):
+    """#5867: a long background report is readable in full, page by page, through the
+    same reasoning-strip + redaction as the unpaged read."""
+    from graph.middleware.redaction import redact
+    from graph.output_format import strip_reasoning
+    from tools.memory_tools import _RECALL_SESSION_MAX_CHARS, _build_memory_tools
+
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    secret = "api_key=" + "redactionfixture" * 3
+    rows = "".join(f"row {i:03d} | copy line for the deck |\n" for i in range(600))
+    raw = f"<scratch_pad>private reasoning</scratch_pad>DECK-START {secret}\n{rows}{secret} DECK-END"
+    assert len(raw) > 20_000
+    entry = history.add(raw, session_id="chat-research", kind="report")
+    recall = {item.name: item for item in _build_memory_tools(object(), history_store=history)}["recall_session"]
+
+    pages, body = await _read_all_pages(recall, "chat-research", entry, _RECALL_SESSION_MAX_CHARS)
+    assert len(pages) >= 4
+    assert body == str(redact(strip_reasoning(raw)))
+    assert "DECK-START" in body and "DECK-END" in body and "row 599" in body
+    for page in pages:
+        assert "private reasoning" not in page and "<scratch_pad>" not in page and "redactionfixture" not in page
+        assert page.startswith(f"Session chat-research · report · entry={entry} ")
+    assert f"recall_session(session_id='chat-research', entry={entry}, offset=" in pages[0]
+    # The default read is page one.
+    assert await recall.ainvoke({"session_id": "chat-research", "entry": entry}) == pages[0]
+
+    assert (await recall.ainvoke({"session_id": "chat-research", "entry": entry, "offset": -1})).startswith("Error:")
+    past = await recall.ainvoke({"session_id": "chat-research", "entry": entry, "offset": len(body) + 5})
+    assert f"entry has {len(body)} characters; nothing more" in past and "DECK" not in past
+    at_end = await recall.ainvoke({"session_id": "chat-research", "entry": entry, "offset": len(body)})
+    assert "nothing more" in at_end
+
+
+async def test_recall_final_answer_pages_within_its_cap(monkeypatch, tmp_path, history):
+    from graph.middleware.redaction import redact
+    from graph.output_format import strip_reasoning
+    from tools.memory_tools import _RECALL_FINAL_MAX_CHARS, _build_memory_tools
+
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    path = _write(tmp_path, "chat-spec", "settings spec")
+    card = json.loads(path.read_text())
+    secret = "api_key=" + "redactionfixture" * 3
+    raw = (
+        "<scratch_pad>private reasoning</scratch_pad>FINAL-START "
+        + "".join(f"spec row {i:04d}; {secret if i % 400 == 0 else 'plain'}\n" for i in range(1500))
+        + "FINAL-END"
+    )
+    card["final_output"] = raw
+    path.write_text(json.dumps(card), encoding="utf-8")
+    recall = {item.name: item for item in _build_memory_tools(object(), history_store=history)}["recall_session"]
+
+    pages, body = await _read_all_pages(recall, "chat-spec", "final", _RECALL_FINAL_MAX_CHARS)
+    assert len(pages) >= 2
+    assert body == str(redact(strip_reasoning(raw))).strip()
+    for page in pages:
+        assert "private reasoning" not in page and "redactionfixture" not in page
+    assert 'entry="final", offset=' in pages[0]
+    assert (await recall.ainvoke({"session_id": "chat-spec", "entry": "final", "offset": -1})).startswith("Error:")
+    assert "nothing more" in await recall.ainvoke({"session_id": "chat-spec", "entry": "final", "offset": 10**6})
+    # offset is ignored without an entry.
+    assert await recall.ainvoke({"session_id": "chat-spec", "offset": 500}) == await recall.ainvoke(
+        {"session_id": "chat-spec"}
+    )
+
+
+async def test_recall_offset_does_not_change_not_found_answers(monkeypatch, tmp_path, history):
+    from graph import private_sessions
+    from tools.memory_tools import _build_memory_tools
+
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path))
+    _write(tmp_path, "chat-mine", "mine")
+    other = history.add("OTHER-CANARY " * 2000, session_id="chat-other", kind="report")
+    private = history.add("PRIVATE-CANARY " * 2000, session_id="chat-mine", kind="archive", audience="human-operator")
+    recall = {item.name: item for item in _build_memory_tools(object(), history_store=history)}["recall_session"]
+    for entry in (other, private, 99999):
+        base = await recall.ainvoke({"session_id": "chat-mine", "entry": entry})
+        assert base.startswith(f"No history entry {entry} found")
+        for offset in (-1, 0, 100, 10**6):
+            assert await recall.ainvoke({"session_id": "chat-mine", "entry": entry, "offset": offset}) == base
+    base = await recall.ainvoke({"session_id": "chat-missing", "entry": "final"})
+    for offset in (-1, 100):
+        assert await recall.ainvoke({"session_id": "chat-missing", "entry": "final", "offset": offset}) == base
+
+    # A withheld (private) session reads as missing whatever the offset.
+    monkeypatch.setattr(private_sessions, "hidden_from_caller", lambda: lambda sid: sid == "chat-mine")
+    for entry in ("final", private):
+        base = await recall.ainvoke({"session_id": "chat-mine", "entry": entry})
+        assert "CANARY" not in base and ("No session" in base or "No history entry" in base)
+        for offset in (-1, 0, 100):
+            assert await recall.ainvoke({"session_id": "chat-mine", "entry": entry, "offset": offset}) == base
