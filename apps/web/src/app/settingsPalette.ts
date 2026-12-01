@@ -193,7 +193,8 @@ export const SETTINGS_PALETTE_EXCLUDED: readonly SettingsSectionId[] = ["develop
  *
  * Rows land in the "Commands" group labelled "Settings: <Section>", matching the two
  * hand-written rows this replaces, so the root view's structure is unchanged. The trailing
- * hint is the section's own nav heading (Agent · Capabilities · Box · This console), which
+ * hint is the section's own nav heading (Agent · Capabilities · Box · This console) — or
+ * nothing, for a section in an unnamed group — which
  * both disambiguates same-named rows and makes the heading searchable — typing
  * "capabilities" lists exactly the five capability panes. Each row wears the same glyph its
  * section wears in the Settings rail, so ⌘K reads like the rail it deep-links into. (The
@@ -215,7 +216,9 @@ export function settingsPaletteCommands(navigate: SettingsNavigate): PaletteComm
             id: `settings:${section.id}`,
             label: `Settings: ${section.label}`,
             group: "Commands",
-            hint: group.label,
+            // A named group's heading, verbatim; an UNNAMED group contributes no hint at all —
+            // the key is omitted, so the row can't render "undefined" or invent a heading.
+            ...(group.label ? { hint: group.label } : {}),
             // Default size (18) — what every other palette row's icon renders at (the
             // plugin-view rows, the chat row); the Settings rail's own 15 would read as a
             // second, smaller class of row.
