@@ -150,10 +150,10 @@ it("edits code, input mappings, expression, outputs and branches and saves them;
 
 it.each([{ existing: [] }, { existing: ["next"] }])("preserves and deduplicates dependencies when changing or clearing a condition ($existing)", async ({ existing }) => {
   render({ ...initial, steps: [
-    { id: "work", kind: "code", code: "result = {}", depends_on: ["start", "previous", ...existing], when: { step: "previous", is: false } },
+    { id: "work", subagent: "", prompt: "", kind: "code", code: "result = {}", depends_on: ["start", "previous", ...existing], when: { step: "previous", is: false } },
     ...initial.steps,
-    { id: "previous", kind: "condition", expr: "true" },
-    { id: "next", kind: "condition", expr: "true" },
+    { id: "previous", subagent: "", prompt: "", kind: "condition", expr: "true" },
+    { id: "next", subagent: "", prompt: "", kind: "condition", expr: "true" },
   ] });
   select("When condition", "next");
   await act(async () => button("Save").click());
