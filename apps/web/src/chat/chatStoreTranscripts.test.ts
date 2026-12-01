@@ -53,9 +53,10 @@ describe("booting onto IndexedDB", () => {
     expect(snap.sessions.map((s) => s.id).sort()).toEqual(["h1", "h2"]);
     expect(snap.currentSessionId).toBe("h2");
     expect(snap.sessions.find((s) => s.id === "h1")!.messages).toHaveLength(24);
-    // The transcript keys are gone from localStorage; the dismissal set stays.
+    // The transcript keys are gone from localStorage (other agents' after the boot); the
+    // dismissal set stays.
     expect(localStorage.getItem(MAIN)).toBeNull();
-    expect(localStorage.getItem(`${MAIN}:other-1`)).toBeNull();
+    await vi.waitFor(() => expect(localStorage.getItem(`${MAIN}:other-1`)).toBeNull());
     expect(localStorage.getItem(`${MAIN}.dismissed`)).toBe("[]");
     // The other agent's chats were imported too.
     const store = await reopen();
@@ -274,6 +275,48 @@ describe("which saves are failing", () => {
 });
 
 describe("a boot that runs past its deadline", () => {
+  it("other agents' chats move after the boot, so a slow move of them never makes it late", async () => {
+    localStorage.setItem(MAIN, v1([{ id: "h1", messages: chat(1) }]));
+    localStorage.setItem(`${MAIN}:other-1`, v1([{ id: "o1", messages: chat(2) }]));
+    const { initTranscriptBackend } = await freshStore();
+    const { TranscriptStore } = await import("./transcriptStore");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = TranscriptStore.prototype.putSessions;
+    vi.spyOn(TranscriptStore.prototype, "putSessions").mockImplementation(async function (this: InstanceType<typeof TranscriptStore>, slug, sessions) {
+      if (slug === "other-1") await gate; // another agent's chats are the slow import
+      return real.call(this, slug, sessions);
+    });
+    expect(await initTranscriptBackend({ deadlineMs: 50 })).toBe("idb");
+    expect(localStorage.getItem(MAIN)).toBeNull();
+    expect(localStorage.getItem(`${MAIN}:other-1`)).not.toBeNull(); // not in the store yet: kept
+    release();
+    await vi.waitFor(() => expect(localStorage.getItem(`${MAIN}:other-1`)).toBeNull());
+    const store = await reopen();
+    expect((await store.loadAgent("other-1")).sessions.map((s) => s.id)).toEqual(["o1"]);
+    store.close();
+  });
+
+  it("keeps another agent's key that a localStorage tab saved to during the move", async () => {
+    localStorage.setItem(MAIN, v1([{ id: "h1", messages: chat(1) }]));
+    localStorage.setItem(`${MAIN}:other-1`, v1([{ id: "o1", messages: chat(1) }]));
+    const { initTranscriptBackend } = await freshStore();
+    const { TranscriptStore } = await import("./transcriptStore");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = TranscriptStore.prototype.putSessions;
+    vi.spyOn(TranscriptStore.prototype, "putSessions").mockImplementation(async function (this: InstanceType<typeof TranscriptStore>, slug, sessions) {
+      if (slug === "other-1") await gate;
+      return real.call(this, slug, sessions);
+    });
+    expect(await initTranscriptBackend()).toBe("idb");
+    const newer = v1([{ id: "o1", messages: chat(2), updatedAt: 9 }]);
+    localStorage.setItem(`${MAIN}:other-1`, newer); // that agent's tab, still on localStorage
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(localStorage.getItem(`${MAIN}:other-1`)).toBe(newer);
+  });
+
   it("keeps every localStorage transcript the migration copied: the page mounts and writes there", async () => {
     localStorage.setItem(MAIN, v1([{ id: "h1", messages: chat(1) }]));
     const { chatStore, initTranscriptBackend, flushChatPersist } = await freshStore();
