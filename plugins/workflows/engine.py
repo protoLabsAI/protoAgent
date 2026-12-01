@@ -25,6 +25,13 @@ before dispatching each ready step, and if that returns ``"pause"`` it parks the
 run (via ``pause_fn``) and returns a paused envelope instead of running the step —
 so the gated step's subagent is never spawned. When ``gate_check`` is ``None`` the
 loop is byte-for-byte the pre-gate path.
+
+A ``kind: code`` step (ADR 0136 D3) carries a Python ``code`` string and an optional
+``inputs: {name: template}`` mapping instead of ``subagent``/``prompt``. The engine
+renders each input template and hands ``(code, rendered_inputs, step_id)`` to the
+injected ``run_code`` callback — it never executes code itself. The callback's text is
+treated exactly like a subagent step's output (timeouts, inline failures, typed
+``outputs``); raising ``CodeStepError`` records its message verbatim as a failure.
 """
 
 from __future__ import annotations
@@ -44,6 +51,14 @@ _OUTPUT_NAME_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*\Z")
 _JSON_FENCE_RE = re.compile(r"```json\s*\n(.*?)```", re.DOTALL)
 # A step `timeout` given as exactly one input reference — `"{{inputs.finder_timeout}}"`.
 _TIMEOUT_REF_RE = re.compile(r"\A\{\{\s*inputs\.([a-zA-Z0-9_]+)\s*\}\}\Z")
+
+
+class CodeStepError(Exception):
+    """Raised by a ``run_code`` callback to fail a code step inline; ``str(exc)`` becomes
+    the step's recorded output verbatim (e.g. ``"Error: …"``)."""
+
+
+_NO_CODE_RUNNER = "Error: step {sid!r}: code steps need the execute_code plugin (enable it to run `kind: code` steps)"
 
 
 def _refs(text: str) -> list[str]:
@@ -130,7 +145,19 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
                 errors.append(f"step {sid!r}: unknown subagent {step['subagent']!r}")
             if not isinstance(step.get("prompt"), str) or not step["prompt"].strip():
                 errors.append(f"step {sid!r}: missing 'prompt'")
-        elif kind != "code":
+        elif kind == "code":
+            if not isinstance(step.get("code"), str) or not step["code"].strip():
+                errors.append(f"step {sid!r}: missing 'code'")
+            for key in ("subagent", "prompt"):
+                if key in step:
+                    errors.append(f"step {sid!r}: a code step takes no {key!r}")
+            code_inputs = step.get("inputs")
+            if code_inputs is not None and (
+                not isinstance(code_inputs, dict)
+                or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in code_inputs.items())
+            ):
+                errors.append(f"step {sid!r}: 'inputs' must map names to template strings")
+        else:
             errors.append(f"step {sid!r}: unknown kind {kind!r}")
         names: set[str] = set()
         if "outputs" in step:
@@ -192,7 +219,14 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
         errors.append("steps form a dependency cycle")
 
     # template references must resolve to a declared input or an existing step output
-    for text in [s.get(key, "") for s in steps if isinstance(s, dict) for key in ("prompt", "expr") if isinstance(s.get(key, ""), str)] + [recipe.get("output", "")]:
+    code_input_templates = [
+        v
+        for s in steps
+        if isinstance(s, dict) and s.get("kind") == "code" and isinstance(s.get("inputs"), dict)
+        for v in s["inputs"].values()
+        if isinstance(v, str)
+    ]
+    for text in [s.get(key, "") for s in steps if isinstance(s, dict) for key in ("prompt", "expr") if isinstance(s.get(key, ""), str)] + code_input_templates + [recipe.get("output", "")]:
         for ref in _refs(text):
             if ref.startswith("inputs."):
                 if ref[len("inputs.") :] not in input_names:
@@ -286,6 +320,24 @@ def render_template(text: str, inputs: dict, step_outputs: dict, structured: dic
         return m.group(0)
 
     return _REF_RE.sub(sub, text or "")
+
+
+def _render_code_input(text: str, inputs: dict, step_outputs: dict, structured: dict) -> Any:
+    """Keep a whole-reference input's native type; mixed templates remain text.
+
+    Do not JSON-decode rendered strings: values such as ``"001"`` or ``"true"``
+    must remain strings. Missing fields retain the prompt renderer's raw-output
+    fallback, including inline failures from upstream steps.
+    """
+    if match := _REF_RE.fullmatch(text):
+        ref = match.group(1)
+        if ref.startswith("inputs."):
+            return inputs.get(ref[len("inputs.") :], "")
+        if step_ref := _step_ref(ref):
+            sid, name = step_ref
+            fields = structured.get(sid, {}) if name is not None else {}
+            return fields[name] if name in fields else step_outputs.get(sid, "")
+    return render_template(text, inputs, step_outputs, structured)
 
 
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
@@ -390,6 +442,7 @@ async def execute_workflow(
     prompt_overrides: dict[str, str] | None = None,
     prefailed: dict[str, str] | None = None,
     skip_gate: set[str] | None = None,
+    run_code: Callable[[str, dict, str], Awaitable[str]] | None = None,
 ) -> dict:
     """Run the recipe's step DAG. ``run_step(subagent, prompt, step_id) -> output``.
 
@@ -431,6 +484,10 @@ async def execute_workflow(
     failed with the given error text (a *rejected* resume) so its dependents inherit
     the error — exactly like an inline failure. These options default to empty, so a
     from-scratch run retains the pre-resume behavior.
+
+    ``run_code(code, rendered_inputs, step_id) -> output`` (optional) runs a ``kind:
+    code`` step; ``prompt_overrides`` replaces such a step's ``code``. Without it a code
+    step fails inline with a message naming the execute_code plugin.
     """
     steps = recipe["steps"]
     # A recipe's declared fan-out width wins over the caller's default: the caller's cap
@@ -488,13 +545,22 @@ async def execute_workflow(
                     expr = render_template(step["expr"], inputs, done, structured, expression=True)
                     return sid, evaluate_condition(expr), False
                 timeout = _step_timeout(step, inputs)
+                if step.get("kind") == "code" and run_code is None:
+                    return sid, _NO_CODE_RUNNER.format(sid=sid), True
                 # ADR 0115 D6 (#3760): the step's subagent runs under `bulk`, scoped to just
                 # this step execution — a fan-out is exactly the wide, non-urgent load the
                 # limiter should queue behind interactive chat. `run_one` is its own task (via
                 # gather), so this class is isolated to it and inherited by the subagent.
                 with _bulk_priority_scope():
-                    profile_kwargs = {"profile": step["profile"]} if step.get("profile") else {}
-                    call = run_step(step["subagent"], prompt, sid, **profile_kwargs)
+                    if step.get("kind") == "code":
+                        code = prompt_overrides[sid] if sid in prompt_overrides else step["code"]
+                        rendered = {
+                            k: _render_code_input(v, inputs, done, structured) for k, v in (step.get("inputs") or {}).items()
+                        }
+                        call = run_code(code, rendered, sid)
+                    else:
+                        profile_kwargs = {"profile": step["profile"]} if step.get("profile") else {}
+                        call = run_step(step["subagent"], prompt, sid, **profile_kwargs)
                     if timeout is not None:
                         out = await asyncio.wait_for(call, timeout)
                     else:
@@ -513,6 +579,8 @@ async def execute_workflow(
                 # (distinct from `failed`) so the caller can see it happened.
                 degraded.append(sid)
                 return sid, _TIMEOUT_GAP.format(sid=sid, timeout=timeout), False
+            except CodeStepError as exc:
+                return sid, str(exc), True
             except Exception as exc:  # noqa: BLE001 — record inline, keep the DAG going
                 return sid, f"Error: step {sid!r} raised {type(exc).__name__}: {exc}", True
             finally:
