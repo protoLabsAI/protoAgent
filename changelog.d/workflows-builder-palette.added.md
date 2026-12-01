@@ -1,0 +1,1 @@
+- **Workflow builder step palette and list view.** Add code and condition steps, edit their inputs, outputs and branch conditions, and inspect connections in an accessible table with a canvas legend and responsive inspector.
