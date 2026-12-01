@@ -1,0 +1,1 @@
+- **Settings panes separate context from save status.** Optional pane subtitles describe their purpose, save status sits beside Save & apply, and fields can reveal additional detail through an Info button.
