@@ -630,9 +630,9 @@ export function SettingsCategory({
 // Where a field's value comes from (ADR 0047 `source` + `scope`), told only when it says
 // something (#5812). An unset field with an empty built-in value gets no badge: its input
 // is empty and its placeholder says what blank means.
-//   member, source=="host"                  → "From this machine"
-//   member, source=="agent" && scope=="host" → "Set for this agent" + what the machine uses + reset
-//   host,   scope=="host" (set)              → "Every agent on this machine" (+ who sets their own)
+//   member, source=="host"                  → "From this computer"
+//   member, source=="agent" && scope=="host" → "Set for this agent" + what this computer uses + reset
+//   host,   scope=="host" (set)              → "Every agent on this computer" (+ who sets their own)
 //   host,   scope=="host" && source=="agent" → the host agent's own value shadows the box's (#1459)
 //   source=="default" with a real value      → "Built-in"
 export type FieldOrigin = {
@@ -677,18 +677,18 @@ export function fieldOrigin(field: SettingsField, onHost: boolean): FieldOrigin 
         label: "Set for this agent only",
         status: "warning",
         overridden: true,
-        note: "This agent's own config sets it, so the machine value isn't used here.",
+        note: "This agent sets its own value, so this computer's value isn't used here.",
       };
     if (isEmptySetting(field)) return null;
-    return { label: "Every agent on this machine", status: "info", overridden: false, note: setByAgentsNote(field.set_by_agents) };
+    return { label: "Every agent on this computer", status: "info", overridden: false, note: setByAgentsNote(field.set_by_agents) };
   }
-  if (field.source === "host") return isEmptySetting(field) ? null : { label: "From this machine", status: "neutral", overridden: false };
+  if (field.source === "host") return isEmptySetting(field) ? null : { label: "From this computer", status: "neutral", overridden: false };
   if (field.source === "agent" && field.scope === "host") {
     const machine = field.host_value;
     const note =
       machine === undefined || isEmptySetting(field, machine)
-        ? "The machine doesn't set this."
-        : `The machine uses ${describeValue(machine)}.`;
+        ? "This computer doesn't set this."
+        : `This computer uses ${describeValue(machine)}.`;
     return { label: "Set for this agent", status: "warning", overridden: true, note };
   }
   if (field.source === "default") return builtIn;
@@ -754,7 +754,7 @@ function SettingRow({
             {inherit.overridden && onReset ? (
               <Button variant="ghost" size="sm" type="button" onClick={onReset} loading={resetting}>
                 {resetting ? null : <RotateCcw size={13} />}
-                Use machine value
+                Use this computer's value
               </Button>
             ) : null}
           </p>
