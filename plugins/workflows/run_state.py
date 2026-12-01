@@ -112,7 +112,7 @@ def _step_snapshot(steps: list[dict] | None) -> list[dict]:
         }
         if s.get("gate") == "human":
             snap["gate"] = "human"
-        for key in ("kind", "prompt", "code", "inputs", "expr", "outputs", "when", "ui"):
+        for key in ("kind", "prompt", "code", "inputs", "tool", "args", "expr", "outputs", "when", "ui"):
             if key in s:
                 snap[key] = copy.deepcopy(s[key])
         out.append(snap)

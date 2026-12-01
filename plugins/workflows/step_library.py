@@ -19,7 +19,7 @@ from plugins.workflows.engine import validate_recipe
 
 LIBRARY_FILE = "step-library.json"
 NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
-STEP_KEYS = ("kind", "subagent", "prompt", "code", "inputs", "expr", "outputs", "gate", "timeout", "profile")
+STEP_KEYS = ("kind", "subagent", "prompt", "code", "inputs", "tool", "args", "expr", "outputs", "gate", "timeout", "profile")
 _PROBE_ID = "library_step"
 
 # A library step has no neighbours and no recipe inputs, so its references to other
