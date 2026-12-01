@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 // sidenav splits into two labeled groups — Agent (always) and Box (host console only). The
 // old Global overlay + the old rail Settings surface both fold into this one dialog; there is
 // no scope toggle and no "Configuration" section (host-scoped FIELDS edit inline in the Agent
-// group says it reaches every agent on this machine). Each section renders GET /api/settings/schema groups and
+// group says it reaches every agent on this computer). Each section renders GET /api/settings/schema groups and
 // saves via POST /api/settings.
 
 // Open the consolidated settings dialog from the utility-bar pill.
@@ -159,17 +159,17 @@ test("a restart-flagged Behavior field shows the restart banner", async ({ page 
 });
 
 // On the HOST console the host-scoped fields ARE the box defaults — a set one says it
-// reaches every agent on this machine (#5812; editing these writes the host layer).
+// reaches every agent on this computer (#5812; editing these writes the host layer).
 // model.name / routing.aux_model are host-scoped.
-test("host-scoped fields say they reach every agent on this machine", async ({ page }) => {
+test("host-scoped fields say they reach every agent on this computer", async ({ page }) => {
   await openSettings(page);
   await section(page, "Model");
   await expandAllGroups(page);
   await expect(page.locator('.setting-row[data-key="model.name"] .setting-inheritance')).toContainText(
-    "Every agent on this machine",
+    "Every agent on this computer",
   );
   await expect(page.locator('.setting-row[data-key="routing.aux_model"] .setting-inheritance')).toContainText(
-    "Every agent on this machine",
+    "Every agent on this computer",
   );
   // An agent-scoped field (no host layer) carries no inheritance badge on the host.
   await expect(page.locator('.setting-row[data-key="routing.fallback_models"] .setting-inheritance')).toHaveCount(0);
@@ -177,7 +177,7 @@ test("host-scoped fields say they reach every agent on this machine", async ({ p
   // the host console warns instead of claiming it reaches every agent, and offers reset (issue #1459).
   const temp = page.locator('.setting-row[data-key="model.temperature"]');
   await expect(temp.locator(".setting-inheritance")).toContainText("Set for this agent only");
-  await expect(temp.getByRole("button", { name: /Use machine value/ })).toBeVisible();
+  await expect(temp.getByRole("button", { name: /Use this computer's value/ })).toBeVisible();
 });
 
 // On the host these same host-scoped edits save to the host layer (ADR 0047): the mock echoes
@@ -193,22 +193,22 @@ test("a host-scoped edit on the host console saves to the host layer", async ({ 
 });
 
 // On a FLEET MEMBER console (/agent/<slug>/) the same fields show the ADR 0047 inheritance
-// view instead — from-this-machine / set-for-this-agent badges + reset. The Box group
+// view instead — from-this-computer / set-for-this-agent badges + reset. The Box group
 // narrows to Fleet there (see the next test).
 test("per-agent (fleet member) settings say where each value comes from + reset", async ({ page }) => {
   await openSettings(page, "/app/agent/ava/");
   await section(page, "Model");
   await expandAllGroups(page);
   await expect(page.locator('.setting-row[data-key="model.name"] .setting-inheritance')).toContainText(
-    "From this machine",
+    "From this computer",
   );
   await expect(page.locator('.setting-row[data-key="routing.aux_model"] .setting-inheritance')).toContainText(
     "Built-in",
   );
   const temp = page.locator('.setting-row[data-key="model.temperature"]');
   await expect(temp.locator(".setting-inheritance")).toContainText("Set for this agent");
-  await expect(temp.locator(".setting-inheritance")).toContainText("The machine doesn't set this.");
-  await temp.getByRole("button", { name: /Use machine value/ }).click();
+  await expect(temp.locator(".setting-inheritance")).toContainText("This computer doesn't set this.");
+  await temp.getByRole("button", { name: /Use this computer's value/ }).click();
   await expect(page.locator(".pl-toast", { hasText: /inherited/i })).toBeVisible();
   await expect(page.locator('.setting-row[data-key="routing.fallback_models"] .setting-inheritance')).toHaveCount(0);
 });

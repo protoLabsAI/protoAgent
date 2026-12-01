@@ -10,14 +10,14 @@ function field(over: Partial<SettingsField>): SettingsField {
 }
 
 describe("fieldOrigin on a fleet member", () => {
-  it("names the machine when the value comes from it", () => {
-    expect(fieldOrigin(field({ scope: "host", source: "host", value: "Josh" }), false)?.label).toBe("From this machine");
+  it("names this computer when the value comes from it", () => {
+    expect(fieldOrigin(field({ scope: "host", source: "host", value: "Josh" }), false)?.label).toBe("From this computer");
   });
 
-  it("says what the machine uses when this agent sets its own, and offers the reset", () => {
+  it("says what this computer uses when this agent sets its own, and offers the reset", () => {
     const o = fieldOrigin(field({ scope: "host", source: "agent", value: "a", host_value: "protolabs/reasoning" }), false);
-    expect(o).toMatchObject({ label: "Set for this agent", overridden: true, note: "The machine uses protolabs/reasoning." });
-    expect(fieldOrigin(field({ scope: "host", source: "agent", value: "a" }), false)?.note).toBe("The machine doesn't set this.");
+    expect(o).toMatchObject({ label: "Set for this agent", overridden: true, note: "This computer uses protolabs/reasoning." });
+    expect(fieldOrigin(field({ scope: "host", source: "agent", value: "a" }), false)?.note).toBe("This computer doesn't set this.");
   });
 
   it("marks a real built-in value and stays quiet on an empty one", () => {
@@ -36,7 +36,7 @@ describe("fieldOrigin on a fleet member", () => {
 describe("fieldOrigin on the main instance", () => {
   it("says a set box-wide value reaches every agent, and who sets their own", () => {
     const o = fieldOrigin(field({ scope: "host", source: "host", value: "Josh", set_by_agents: ["Frank"] }), true);
-    expect(o).toMatchObject({ label: "Every agent on this machine", note: "1 agent sets its own: Frank." });
+    expect(o).toMatchObject({ label: "Every agent on this computer", note: "1 agent sets its own: Frank." });
     const many = fieldOrigin(field({ scope: "host", source: "host", value: "m", set_by_agents: ["A", "B", "C", "D", "E"] }), true);
     expect(many?.note).toBe("5 agents set their own: A, B, C and 2 more.");
   });
@@ -50,6 +50,7 @@ describe("fieldOrigin on the main instance", () => {
       label: "Set for this agent only",
       status: "warning",
       overridden: true,
+      note: "This agent sets its own value, so this computer's value isn't used here.",
     });
   });
 
