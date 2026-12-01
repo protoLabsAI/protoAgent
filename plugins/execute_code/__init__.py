@@ -143,7 +143,9 @@ def _effective_tools(explicit, extra, all_tools):
 # run_code's success body is ``<stdout>\n--- result ---\n<json>`` — but with EMPTY stdout it
 # is the bare JSON (or "(script produced no stdout)"), which can't be told apart from a
 # script that printed JSON. The service prints a per-run sentinel line first so stdout is
-# never empty and the result tail always carries the marker; the sentinel is stripped.
+# never empty and the result tail always carries the marker, and a second per-run line
+# after the script so the engine's marker (which directly follows it) can't be confused
+# with one the script printed itself; both sentinels are stripped.
 _RESULT_MARKER = "\n--- result ---\n"
 _STDOUT_BEFORE_FAILURE = "\n\n--- stdout before failure ---\n"
 _ERROR_PREFIXES = (
@@ -176,8 +178,23 @@ def _crlf_to_lf(text: str) -> str:
     return text.replace("\r\n", "\n")
 
 
-def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> dict:
+def _cut_at_end(text: str, end: str) -> str:
+    """Drop the end-of-script sentinel line (and anything the engine appended after it)."""
+    head, sep, _ = text.partition(end)
+    if not sep:
+        return text
+    return head[:-1] if head.endswith("\n") else head
+
+
+def _parse_run_output(out: str, sentinel: str, end: str, truncate: int | None = None) -> dict:
     """Map run_code's text reply onto the service's ``{ok, stdout, result, error}`` shape.
+
+    ``sentinel`` is the line the service prints before the script, ``end`` the line it prints
+    after the script's last statement. The engine appends ``--- result ---`` + JSON only when
+    the script set ``result``, and it does so right after stdout — i.e. right after ``end``.
+    So a result is read ONLY from a marker that immediately follows ``end``: a script that
+    prints its own ``--- result ---`` line (with or without setting ``result``) can never be
+    mistaken for the engine's marker.
 
     ``truncate`` is the ``output_truncate`` the reply was capped at. run_code appends the
     result AFTER stdout and then cuts the whole reply, so an over-long reply has lost its
@@ -187,7 +204,7 @@ def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> d
         notice = out[truncate:].strip()
         return {
             "ok": False,
-            "stdout": _strip_sentinel(_crlf_to_lf(out[:truncate]), sentinel),
+            "stdout": _strip_sentinel(_cut_at_end(_crlf_to_lf(out[:truncate]), end), sentinel),
             "result": None,
             "error": (
                 f"Error: the script's output exceeded output_truncate ({truncate} chars), so "
@@ -199,21 +216,22 @@ def _parse_run_output(out: str, sentinel: str, truncate: int | None = None) -> d
     out = _crlf_to_lf(out)
     if out.startswith(_ERROR_PREFIXES):
         error, sep, before = out.partition(_STDOUT_BEFORE_FAILURE)
-        stdout = _strip_sentinel(before, sentinel) if sep else ""
+        stdout = _strip_sentinel(_cut_at_end(before, end), sentinel) if sep else ""
         return {"ok": False, "stdout": stdout, "result": None, "error": error.strip()}
     result = None
-    stdout, sep, tail = out.rpartition(_RESULT_MARKER)
+    head, sep, tail = out.rpartition(end)
     if not sep:
+        # The script exited (sys.exit) before its last statement: the engine's result
+        # epilogue was skipped too, so there is no result — everything is stdout.
         stdout = out
     else:
-        try:
-            result = json.loads(tail)
-        except ValueError:
-            # The last marker was printed by the script itself (no result set); keep it as stdout.
-            stdout, result = out, None
+        stdout = head[:-1] if head.endswith("\n") else head
+        if tail.startswith(_RESULT_MARKER):
+            try:
+                result = json.loads(tail[len(_RESULT_MARKER) :])
+            except ValueError:
+                result = None
     stdout = _strip_sentinel(stdout, sentinel)
-    if stdout == "(script produced no stdout)":
-        stdout = ""
     return {"ok": True, "stdout": stdout, "result": result, "error": ""}
 
 
@@ -246,11 +264,12 @@ def _build_run_service(registry):
         effective_timeout = float(timeout) if timeout is not None else float(cfg.get("timeout", 30.0))
         truncate = int(cfg.get("output_truncate", 6000))
         sentinel = f"__ec_run_{secrets.token_hex(8)}__"
+        end = f"__ec_end_{secrets.token_hex(8)}__"
         inputs_json = json.dumps(inputs if inputs is not None else {}, default=str)
         prelude = f"import json as _j; inputs = _j.loads({inputs_json!r})\nprint({sentinel!r})\n"
         try:
             out = await run_code(
-                prelude + (code or ""),
+                prelude + (code or "") + f"\nprint({end!r})\n",
                 {},  # no tool bridge: a workflow code step gets no agent tools
                 timeout=effective_timeout,
                 truncate=truncate,
@@ -264,7 +283,7 @@ def _build_run_service(registry):
                 "result": None,
                 "error": f"Error: execute_code harness failed: {type(exc).__name__}: {exc}",
             }
-        return _parse_run_output(out, sentinel, truncate)
+        return _parse_run_output(out, sentinel, end, truncate)
 
     return run
 

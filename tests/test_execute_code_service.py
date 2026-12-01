@@ -122,7 +122,7 @@ async def test_timeout_defaults_to_config_and_reports_error():
 def test_no_runtime_message_is_an_error():
     from plugins.execute_code.engine import _NO_RUNTIME_MESSAGE
 
-    r = _parse_run_output(_NO_RUNTIME_MESSAGE, "__s__")
+    r = _parse_run_output(_NO_RUNTIME_MESSAGE, "__s__", "__e__")
     assert r["ok"] is False and r["error"] == _NO_RUNTIME_MESSAGE.strip()
 
 
@@ -156,23 +156,55 @@ async def test_reply_within_cap_keeps_result():
 
 
 def test_parse_flags_truncation_only_at_the_cut():
-    sentinel = "__s__"
+    sentinel, end = "__s__", "__e__"
     body = f"{sentinel}\n" + "z" * 50
     cut = body[:20] + "\n\n…[truncated to 20 chars]"
-    assert _parse_run_output(cut, sentinel, 20)["ok"] is False
+    assert _parse_run_output(cut, sentinel, end, 20)["ok"] is False
     # Same notice text printed by the script itself, within the cap, is plain stdout.
-    own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]"
-    assert _parse_run_output(own, sentinel, 6000)["ok"] is True
+    own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]\n{end}"
+    assert _parse_run_output(own, sentinel, end, 6000)["ok"] is True
 
 
 def test_parse_normalises_windows_line_endings():
     # A Windows child prints CRLF: the sentinel line and stdout must still split cleanly.
-    sentinel = "__s__"
-    ok = _parse_run_output(f"{sentinel}\r\nhi\r\nthere\n--- result ---\n[1]", sentinel)
+    sentinel, end = "__s__", "__e__"
+    ok = _parse_run_output(f"{sentinel}\r\nhi\r\nthere\r\n{end}\n--- result ---\n[1]", sentinel, end)
     assert ok == {"ok": True, "stdout": "hi\nthere", "result": [1], "error": ""}
     failed = _parse_run_output(
         f"Error: script exited with code 1\r\nboom\n\n--- stdout before failure ---\n{sentinel}\r\nbefore",
         sentinel,
+        end,
     )
     assert failed["ok"] is False and failed["stdout"] == "before"
     assert failed["error"] == "Error: script exited with code 1\nboom"
+
+
+async def test_printed_result_marker_without_result_is_plain_stdout():
+    # The script never sets `result` but prints text shaped like the engine's marker + JSON:
+    # that is stdout, not a result.
+    run = _run_service()
+    r = await run("print('hi')\nprint('--- result ---')\nprint('{\"n\": 5}')")
+    assert r == {"ok": True, "stdout": 'hi\n--- result ---\n{"n": 5}', "result": None, "error": ""}
+
+
+async def test_printed_marker_and_real_result_keeps_the_real_one():
+    run = _run_service()
+    r = await run("print('--- result ---')\nprint('[9]')\nresult = 'real'")
+    assert r == {"ok": True, "stdout": "--- result ---\n[9]", "result": "real", "error": ""}
+
+
+async def test_placeholder_text_is_kept_as_real_stdout():
+    run = _run_service()
+    r = await run("print('(script produced no stdout)')")
+    assert r == {"ok": True, "stdout": "(script produced no stdout)", "result": None, "error": ""}
+
+
+async def test_sys_exit_zero_before_end_has_no_result():
+    run = _run_service()
+    r = await run("import sys\nresult = 1\nprint('--- result ---')\nprint('1')\nsys.exit(0)")
+    assert r == {"ok": True, "stdout": "--- result ---\n1", "result": None, "error": ""}
+
+
+async def test_empty_script_is_empty_stdout():
+    run = _run_service()
+    assert await run("") == {"ok": True, "stdout": "", "result": None, "error": ""}
