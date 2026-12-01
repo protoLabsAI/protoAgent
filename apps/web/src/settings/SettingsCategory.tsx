@@ -17,6 +17,7 @@ import { api, isHostConsole } from "../lib/api";
 import { errMsg } from "../lib/format";
 import { queryKeys, settingsSchemaQuery } from "../lib/queries";
 import type { PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
+import { InfoButton } from "./InfoButton";
 import { ModelChainInput, foldLegacyFallbacks } from "./ModelChainInput";
 import { ModelRolesGroup } from "./ModelRolesGroup";
 import { PathListPicker } from "./PathListPicker";
@@ -84,6 +85,7 @@ export function isLiveSettingsTab(tab: Pick<PluginSettingsTab, "path" | "apply">
 export function SettingsCategoryPanel(props: {
   category: string;
   title?: string;
+  subtitle?: string;
   emptyHint?: string;
   footer?: SettingsFooter;
   lead?: ReactNode;
@@ -109,6 +111,7 @@ export function SettingsCategory({
   // together under a single Save bar (ADR 0047).
   categories,
   title = "Settings",
+  subtitle,
   emptyHint,
   footer,
   // Rendered ABOVE the field groups — for the section that must be seen before
@@ -133,6 +136,7 @@ export function SettingsCategory({
   category: string;
   categories?: string[];
   title?: string;
+  subtitle?: string;
   emptyHint?: string;
   footer?: SettingsFooter;
   lead?: ReactNode;
@@ -250,7 +254,7 @@ export function SettingsCategory({
   const isVisible = (field: SettingsField): boolean => fieldVisible(field, (k) => currentValues.get(k));
 
 
-  // Active agent runtime (ADR 0033) — for the banner + header badge when this category
+  // Active agent runtime (ADR 0033) — for the banner when this category
   // carries the selector. Keyed on the field, not the category: agent_runtime now lives in
   // the Model section (ADR 0033 D1 amended), so the "running on X — the model settings below
   // power protoAgent's own calls" banner finally sits above the model fields it names.
@@ -486,37 +490,33 @@ export function SettingsCategory({
     <>
       {(!pluginId || groups.length > 0) ? <PanelHeader
         title={title}
-        kicker={
-          // A pending edit on a save-then-apply tab still announces itself from any tab (so
-          // switching to a live tab doesn't hide that you have unsaved work elsewhere); an
-          // otherwise-clean live tab says its changes apply as you edit (settings-ux C2, #4489).
-          dirtyKeys.length
-            ? `${dirtyKeys.length} unsaved change${dirtyKeys.length === 1 ? "" : "s"}`
-            : activeTabLive
-              ? "changes apply as you edit"
-              : runtimeField
-                ? `runtime: ${acpAgent ? `${acpAgent} (ACP)` : "native"}`
-                : "applies on save"
-        }
-        // A live tab owns no Save/Discard — its fields apply on change (settings-ux C2,
-        // #4489) — so the pane never shows a live control next to a Save button.
+        kicker={subtitle}
         actions={
-          activeTabLive ? undefined : (
-            <>
-              {/* "Get models" and "Test connection" lived here when there was exactly ONE
-                  gateway to probe — the form's api_base/key (#1386). With a registry of
-                  connections (ADR 0106) neither has an answer: "test WHICH connection?"
-                  Both moved onto the connection rows in Settings ▸ Model ▸ Connections,
-                  where the question is unambiguous and the result belongs to a row. */}
-              {/* Pilot of the protoLabs design system (ADR 0037 D7) — the real @protolabsai/ui Button. */}
-              <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
-                <RotateCcw size={15} /> Discard
-              </Button>
-              <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length}>
-                <Save size={16} /> Save &amp; apply
-              </Button>
-            </>
-          )
+          <>
+            <span role="status" className="settings-save-state">
+              {/* Preserve pending edits from other tabs when switching to a live tab. */}
+              {dirtyKeys.length
+                ? `${dirtyKeys.length} unsaved change${dirtyKeys.length === 1 ? "" : "s"}`
+                : activeTabLive ? "Changes apply as you edit" : "All changes saved"}
+            </span>
+            {/* Live tabs own their writes and show no Save/Discard buttons. */}
+            {!activeTabLive ? (
+              <>
+                {/* "Get models" and "Test connection" lived here when there was exactly ONE
+                    gateway to probe — the form's api_base/key (#1386). With a registry of
+                    connections (ADR 0106) neither has an answer: "test WHICH connection?"
+                    Both moved onto the connection rows in Settings ▸ Model ▸ Connections,
+                    where the question is unambiguous and the result belongs to a row. */}
+                {/* Pilot of the protoLabs design system (ADR 0037 D7) — the real @protolabsai/ui Button. */}
+                <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
+                  <RotateCcw size={15} /> Discard
+                </Button>
+                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length}>
+                  <Save size={16} /> Save &amp; apply
+                </Button>
+              </>
+            ) : null}
+          </>
         }
       /> : null}
       <div className="stage-body">
@@ -744,6 +744,7 @@ function SettingRow({
               change is COLLECTED in the one pending-restart banner after it saves, so the
               badge is never the only signal. */}
         </label>
+        {field.info ? <InfoButton label={field.label}>{field.info}</InfoButton> : null}
         {status}
         {field.description ? <p className="setting-desc">{field.description}</p> : null}
         {inherit ? (
