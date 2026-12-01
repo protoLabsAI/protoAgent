@@ -118,7 +118,7 @@ test("Settings ▸ Keyboard lists the bindings (opened via mod+,)", async ({ pag
   // (and therefore its global keybindings) intentionally mounts only after that probe.
   await expect(page.locator(".app-shell-main")).toBeVisible();
   await page.keyboard.press("ControlOrMeta+Comma"); // settings.open
-  await page.getByText("Keyboard", { exact: true }).click();
+  await page.getByText("Keyboard shortcuts", { exact: true }).click();
   await expect(page.getByText("Command palette", { exact: true })).toBeVisible();
   await expect(page.locator(".kb-row", { hasText: "New chat" })).toBeVisible();
   for (const [label, key] of [["Previous", "["], ["Next", "]"]]) {

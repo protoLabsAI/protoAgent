@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 async function openIntegrations(page) {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "Delegates", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Outside agents", exact: true }).click();
 }
 
 test("lists configured delegates with type + secret badges", async ({ page }) => {

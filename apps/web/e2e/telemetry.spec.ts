@@ -10,7 +10,7 @@ test("Box ▸ Telemetry shows the summary cards and recent turns", async ({ page
   // Settings pill — the single Settings door (ADR 0048; the drawer shortcut was removed).
   await page.getByTestId("settings-widget").click();
   await expect(page.locator(".settings-overlay")).toBeVisible();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Telemetry", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Usage & cost", exact: true }).click();
 
   const surface = page.getByTestId("telemetry-surface");
   await expect(surface).toBeVisible();
@@ -88,7 +88,7 @@ test("Box ▸ Telemetry shows the summary cards and recent turns", async ({ page
 test("Box ▸ Telemetry exposes every setting without mixing save layers", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Telemetry", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Usage & cost", exact: true }).click();
 
   const surface = page.getByTestId("telemetry-surface");
   await surface.getByRole("button", { name: "Telemetry and prompt capture settings" }).click();
@@ -157,7 +157,7 @@ test("Box ▸ Telemetry says tracing is off rather than showing an empty trace c
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
   await expect(page.locator(".settings-overlay")).toBeVisible();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Telemetry", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Usage & cost", exact: true }).click();
 
   const surface = page.getByTestId("telemetry-surface");
   await expect(surface).toBeVisible();

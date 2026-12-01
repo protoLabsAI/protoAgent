@@ -1,0 +1,1 @@
+- **Clearer Settings navigation.** Group settings by plain-language names, separate Access, and place Copy & move last while preserving section links and visibility rules.

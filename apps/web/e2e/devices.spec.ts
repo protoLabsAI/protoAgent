@@ -22,7 +22,7 @@ async function openDevices(page) {
   await page.goto("/app/?flag:settings.devices=on", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Devices", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Paired devices", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
 }
 

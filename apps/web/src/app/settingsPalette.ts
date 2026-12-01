@@ -104,33 +104,33 @@ export type SettingsNavigate = (intent: { kind: "global"; section?: string }) =>
  * vocabulary fails to compile rather than shipping a row nobody can find by name.
  */
 const SECTION_KEYWORDS: Record<SettingsSectionId, string[]> = {
-  identity: ["name", "rename", "persona", "soul", "soul.md", "system prompt", "instructions", "who"],
+  identity: ["identity", "name", "rename", "soul", "soul.md", "system prompt", "instructions", "who"],
   // "a2a": the A2A bearer and the federation token (ADR 0066) are Identity-category fields
   // and render HERE, not on Delegates — which owns the word otherwise.
-  access: ["owner", "org", "organization", "auth", "bearer", "token", "a2a", "federation", "project directory"],
-  devices: ["pair", "pairing", "qr", "phone", "mobile", "tablet", "revoke"],
+  access: ["operator", "org", "organization", "auth", "bearer", "token", "a2a", "federation", "project directory"],
+  devices: ["pairing", "qr", "phone", "mobile", "tablet", "revoke"],
   model: ["llm", "provider", "api key", "keys", "gateway", "litellm", "routing", "connection", "oauth", "temperature", "sampling", "caching", "runtime"],
   behavior: ["goals", "goal mode", "autonomy", "watches", "compaction", "middleware", "background", "security", "redaction", "egress", "self-improvement"],
   knowledge: ["rag", "recall", "memory", "embeddings", "retrieval", "ingestion", "index", "documents", "history"],
   tracing: ["trace", "langfuse", "spans", "observability", "debug"],
   secrets: ["vault", "credentials", "keys", "manager", "external"],
   plugins: ["extensions", "integrations", "install", "uninstall", "enable", "disable", "addons", "marketplace"],
-  snapshot: ["export", "import", "backup", "restore", "clone", "migrate", "portable"],
+  snapshot: ["snapshot", "export", "import", "backup", "restore", "clone", "migrate", "portable"],
   tools: ["toolset", "allowlist", "functions", "python", "runtime", "execute code", "filesystem", "work folders"],
-  mcp: ["model context protocol", "servers", "connectors", "stdio", "sse"],
+  mcp: ["mcp", "model context protocol", "servers", "stdio", "sse"],
   skills: ["playbooks", "procedures", "recipes", "how-to", "skill.md"],
-  subagents: ["workers", "task", "delegation", "roles"],
+  subagents: ["subagents", "workers", "task", "delegation", "roles"],
   // "delegation" landed on Subagents alone, which is the wrong half of a real ambiguity:
   // subagents are in-process `task()` workers, delegates are the external A2A/ACP agents.
   // Both are delegation; the word must reach both.
-  delegates: ["a2a", "acp", "cli", "coding agent", "claude code", "codex", "peers", "remote", "delegation"],
-  overview: ["status", "health", "runtime", "system", "diagnostics", "version", "storage", "disk", "about"],
+  delegates: ["delegates", "a2a", "acp", "cli", "coding agent", "claude code", "codex", "peers", "remote", "delegation"],
+  overview: ["overview", "health", "runtime", "system", "diagnostics", "version", "storage", "disk", "about"],
   // The tail is the "Box runtime" QuickSetting in this panel's header (FleetManagerPanel's
   // BOX_RUNTIME_KEYS: network.bind · fleet.port_base · discovery ports/mDNS · keep-warm).
   // It is the ONLY home of those knobs in the whole dialog, and no word on any row reached
   // it — "port" and "network" are what an operator types, and neither is in a label.
-  fleet: ["agents", "roster", "members", "spawn", "new agent", "start", "stop", "archetype", "box runtime", "network", "port", "discovery", "keep-warm"],
-  telemetry: ["metrics", "usage", "cost", "spend", "tokens", "analytics", "rollup"],
+  fleet: ["fleet", "roster", "members", "spawn", "new agent", "start", "stop", "archetype", "box runtime", "network", "port", "discovery", "keep-warm"],
+  telemetry: ["telemetry", "metrics", "spend", "tokens", "analytics", "rollup"],
   theme: ["appearance", "colors", "dark mode", "light mode", "accent", "brand", "palette", "contrast", "preset"],
   chat: ["transcript", "usage", "tokens", "cost", "context window", "footer", "meter"],
   // Deliberately overlaps `SHORTCUT_KEYWORDS` (palette/keybindingCommands.ts) so ONE
@@ -143,7 +143,7 @@ const SECTION_KEYWORDS: Record<SettingsSectionId, string[]> = {
   // This is also why there is no hand-written `box:keybindings` deep-link: #3295 added one to
   // carry exactly this vocabulary, and it shipped as a DUPLICATE "Settings: Keyboard" the
   // moment the generator landed beside it. The vocabulary belongs on the generated row.
-  keybindings: ["shortcuts", "hotkeys", "keybinding", "chord", "hotkey", "rebind", "keys"],
+  keybindings: ["hotkeys", "keybinding", "chord", "hotkey", "rebind", "keys"],
   // This browser's copy of the console's data (Settings ▸ Storage). "storage" and "disk" stay
   // on Overview, which is the box's own disk; these are the browser's words.
   storage: ["browser storage", "indexeddb", "localstorage", "clear chats", "quota", "free up space", "keep data", "cache"],
@@ -156,7 +156,7 @@ const SECTION_KEYWORDS: Record<SettingsSectionId, string[]> = {
  * Sections that deliberately get NO palette row.
  *
  * Only `developer`, and the reason is the one quirk the two declarative gate axes cannot
- * express. The Developer panel is appended to "This console" at render time when
+ * express. The Developer panel is appended to "This device" at render time when
  * `developerPanelVisible(channel)` — a CHANNEL decision (a dev build, a non-prod channel,
  * or an explicit `?dev` reveal), not a `flag:` key and not the host-console axis. The seam
  * offers `flag` and `hostOnly` and nothing else, so an honest row is impossible:
@@ -193,10 +193,10 @@ export const SETTINGS_PALETTE_EXCLUDED: readonly SettingsSectionId[] = ["develop
  *
  * Rows land in the "Commands" group labelled "Settings: <Section>", matching the two
  * hand-written rows this replaces, so the root view's structure is unchanged. The trailing
- * hint is the section's own nav heading (Agent · Capabilities · Box · This console) — or
+ * hint is the section's own nav heading (This agent · What it can use · Access · This computer · This device) — or
  * nothing, for a section in an unnamed group — which
  * both disambiguates same-named rows and makes the heading searchable — typing
- * "capabilities" lists exactly the five capability panes. Each row wears the same glyph its
+ * "what it can use" lists exactly the five capability panes. Each row wears the same glyph its
  * section wears in the Settings rail, so ⌘K reads like the rail it deep-links into. (The
  * four hand-written Commands rows took glyphs of their own at the same time — see
  * palette/registry: the row has no icon gutter, so a half-glyphed group steps.)

@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }, testInfo) => {
 test("MCP tab lists servers and adds one inline", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
   await expect(page.locator(".mcp-server-name").filter({ hasText: "echo" })).toBeVisible();
@@ -36,7 +36,7 @@ test("MCP tab lists servers and adds one inline", async ({ page }) => {
 test("MCP tab imports servers from pasted JSON", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
   await page.getByRole("button", { name: /Add server/ }).click();
   await page.getByRole("button", { name: "Paste JSON", exact: true }).click();
@@ -50,7 +50,7 @@ test("MCP tab imports servers from pasted JSON", async ({ page }) => {
 test("MCP catalog quick-adds a common server that needs an input", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
   await page.getByRole("button", { name: /Browse servers/ }).click();
   // Scope to the dialog — the panel behind it has its own "Add server" trigger. The
@@ -72,7 +72,7 @@ test("MCP catalog quick-adds a common server that needs an input", async ({ page
 test("MCP catalog adds a no-input server in one click", async ({ page }) => {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
   await page.getByRole("button", { name: /Browse servers/ }).click();
   const dialog = page.getByRole("dialog", { name: "Add a common MCP server" });
@@ -93,7 +93,7 @@ test("MCP servers show tier badges and share / unshare", async ({ page }, testIn
   await page.request.post("/api/__test__/mcp/layered", { headers: { "x-e2e-mcp": mcpScope(testInfo) } });
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
   const sharedRow = page.locator(".table-row", { hasText: "shared-fs" });
   const localRow = page.locator(".table-row", { hasText: "local-fs" });

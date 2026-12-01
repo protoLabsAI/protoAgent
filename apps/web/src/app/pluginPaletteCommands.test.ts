@@ -854,7 +854,7 @@ describe("plugin rows arriving late never steal the operator's selection", () =>
     // anyone adds. What it does care about: `Settings` ranks first (exact beats prefix), and
     // the row it arrows onto is the one it later presses Enter on.
     await vi.waitFor(() => expect(rowLabels()[0]).toBe("Settings"));
-    expect(rowLabels()).toContain("Settings: Fleet");
+    expect(rowLabels()).toContain("Settings: Agents");
     press("ArrowDown");
     // The list settles asynchronously (the root view's provider read), so wait for the move
     // rather than reading straight after the keypress.
