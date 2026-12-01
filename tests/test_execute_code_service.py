@@ -156,24 +156,25 @@ async def test_reply_within_cap_keeps_result():
 
 
 def test_parse_flags_truncation_only_at_the_cut():
-    sentinel, end = "__s__", "__e__"
+    sentinel, key = "__s__", "__k__"
     body = f"{sentinel}\n" + "z" * 50
     cut = body[:20] + "\n\n…[truncated to 20 chars]"
-    assert _parse_run_output(cut, sentinel, end, 20)["ok"] is False
+    assert _parse_run_output(cut, sentinel, key, 20)["ok"] is False
     # Same notice text printed by the script itself, within the cap, is plain stdout.
-    own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]\n{end}"
-    assert _parse_run_output(own, sentinel, end, 6000)["ok"] is True
+    own = f"{sentinel}\nhi\n\n…[truncated to 20 chars]"
+    assert _parse_run_output(own, sentinel, key, 6000)["ok"] is True
 
 
 def test_parse_normalises_windows_line_endings():
     # A Windows child prints CRLF: the sentinel line and stdout must still split cleanly.
-    sentinel, end = "__s__", "__e__"
-    ok = _parse_run_output(f"{sentinel}\r\nhi\r\nthere\r\n{end}\n--- result ---\n[1]", sentinel, end)
+    sentinel, key = "__s__", "__k__"
+    wrapped = '{"__k__": "[1]"}'
+    ok = _parse_run_output(f"{sentinel}\r\nhi\r\nthere\n--- result ---\n{wrapped}", sentinel, key)
     assert ok == {"ok": True, "stdout": "hi\nthere", "result": [1], "error": ""}
     failed = _parse_run_output(
         f"Error: script exited with code 1\r\nboom\n\n--- stdout before failure ---\n{sentinel}\r\nbefore",
         sentinel,
-        end,
+        key,
     )
     assert failed["ok"] is False and failed["stdout"] == "before"
     assert failed["error"] == "Error: script exited with code 1\nboom"
@@ -208,3 +209,23 @@ async def test_sys_exit_zero_before_end_has_no_result():
 async def test_empty_script_is_empty_stdout():
     run = _run_service()
     assert await run("") == {"ok": True, "stdout": "", "result": None, "error": ""}
+
+
+async def test_atexit_output_keeps_result_and_shutdown_stdout():
+    # atexit output lands AFTER the script's last statement but BEFORE the engine's
+    # result marker: both the result and the shutdown stdout must survive.
+    run = _run_service()
+    r = await run("import atexit\natexit.register(lambda: print('bye'))\nprint('hi')\nresult = {'n': 3}")
+    assert r == {"ok": True, "stdout": "hi\nbye", "result": {"n": 3}, "error": ""}
+
+
+async def test_atexit_printed_marker_without_result_is_plain_stdout():
+    run = _run_service()
+    r = await run("import atexit\natexit.register(lambda: print('--- result ---\\n[4]'))")
+    assert r == {"ok": True, "stdout": "--- result ---\n[4]", "result": None, "error": ""}
+
+
+async def test_unserialisable_result_falls_back_to_string():
+    run = _run_service()
+    r = await run("result = {(1, 2): 'tuple key'}")
+    assert r["ok"] is True and r["result"] == "{(1, 2): 'tuple key'}"
