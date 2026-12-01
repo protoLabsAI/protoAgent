@@ -659,6 +659,12 @@ export type WorkflowRecipe = {
     depends_on?: string[] | string;
     gate?: string;
     timeout?: number;
+    kind?: "subagent" | "code" | "condition";
+    code?: string;
+    inputs?: Record<string, string>;
+    expr?: string;
+    outputs?: { name: string; type: "text" | "json" }[];
+    when?: { step: string; is: boolean };
     /** Builder canvas position — unmanaged authoring metadata, engine-inert. */
     ui?: { x: number; y: number };
   }[];
