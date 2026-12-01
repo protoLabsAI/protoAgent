@@ -263,6 +263,9 @@ async def _start_background(
     inputs: dict,
     notify: Callable[[str, dict], None] | None = None,
     run_store: WorkflowRunStore | None = None,
+    *,
+    seed_outputs: dict[str, str] | None = None,
+    seed_run_id: str | None = None,
 ) -> str:
     """The Studio's run shape: validate NOW (a bad request fails the caller, it never
     mints a failed run record), create the run record, execute detached, return the
@@ -276,7 +279,10 @@ async def _start_background(
 
     async def _run() -> None:
         try:
-            result = await _run_prepared(recipe, name, resolved, run_store, run_id)
+            result = await _run_prepared(
+                recipe, name, resolved, run_store, run_id,
+                seed_outputs=seed_outputs, seed_run_id=seed_run_id,
+            )
         except Exception:  # noqa: BLE001 — the record is already finished(FAILED)
             log.exception("[workflows] background run %s (%s) failed", run_id, name)
             if notify:
@@ -1023,6 +1029,45 @@ def register(registry: Any) -> None:
             return await _resume(_reg(), run_id, action, edits)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/runs/{run_id}/rerun")
+    async def _rerun_route(run_id: str, body: dict = Body(default={})) -> dict:
+        store = WorkflowRunStore(_writable_dir() / ".runs")
+        state = store.load(run_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail=f"no run {run_id!r}")
+        if state.get("status") not in (STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED):
+            raise HTTPException(status_code=400, detail="run must be done, failed or cancelled")
+        reg = _reg()
+        name = state["recipe_name"]
+        try:
+            recipe, _ = _prepare(reg, name, state["inputs"])
+            step_id = (body or {}).get("step_id")
+            step_ids = [step["id"] for step in recipe["steps"]]
+            if not isinstance(step_id, str) or step_id not in step_ids:
+                raise ValueError(f"no step {step_id!r} in workflow {name!r}")
+            rerun = {step_id}
+            while True:
+                downstream = {
+                    step["id"] for step in recipe["steps"] if rerun.intersection(_deps(step))
+                }
+                if downstream <= rerun:
+                    break
+                rerun.update(downstream)
+            seed_outputs = {
+                sid: output for sid, output in state.get("step_outputs", {}).items()
+                if sid in step_ids and sid not in rerun
+            }
+            new_run_id = await _start_background(
+                reg, name, state["inputs"], notify=_notify,
+                seed_outputs=seed_outputs, seed_run_id=run_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "started": True, "run_id": new_run_id, "source_run_id": run_id,
+            "rerun": [sid for sid in step_ids if sid in rerun],
+        }
 
     @router.get("/{name}/recipe")
     async def _recipe(name: str) -> dict:
