@@ -946,6 +946,21 @@ class _ExecuteCodeTool(StructuredTool):
         return super()._parse_input(tool_input, tool_call_id if tool_call_id is not None else "")
 
 
+def _bridge_tool_map(all_tools: list, tools=None) -> dict:
+    """``{name: tool}`` for the bridge allowlist — the one resolution both the
+    ``execute_code`` tool and the ``execute_code.call_tool`` service use.
+
+    ``tools`` empty/None means the curated ``_DEFAULT_BRIDGE_TOOLS``; a list is
+    taken as-is. ``_NEVER_BRIDGED`` (HITL, delegation, ``execute_code`` itself) is
+    always subtracted."""
+    from graph.tool_renames import migrate_tool_names
+
+    # ADR 0125: a caller-supplied list may still name the removed memory tools.
+    allow = set(migrate_tool_names(tools, source="execute_code.tools")) or set(_DEFAULT_BRIDGE_TOOLS)
+    allow -= _NEVER_BRIDGED
+    return {t.name: t for t in all_tools if t.name in allow}
+
+
 def build_execute_code_tool(
     all_tools: list,
     *,
@@ -969,12 +984,7 @@ def build_execute_code_tool(
     kernel per session so variables carry across calls; with it off the tool is
     unchanged — a fresh subprocess each call, and ``fresh`` is a no-op.
     """
-    from graph.tool_renames import migrate_tool_names
-
-    # ADR 0125: a caller-supplied list may still name the removed memory tools.
-    allow = set(migrate_tool_names(tools, source="execute_code.tools")) or set(_DEFAULT_BRIDGE_TOOLS)
-    allow -= _NEVER_BRIDGED
-    tool_map = {t.name: t for t in all_tools if t.name in allow}
+    tool_map = _bridge_tool_map(all_tools, tools)
     enforcement_gate = _build_enforcement_gate(graph_config)
     ordered = [tool_map[n] for n in sorted(tool_map)]
     sig_lines = [_tool_signature(t) for t in ordered[:_MAX_SIGNATURE_LINES]]
