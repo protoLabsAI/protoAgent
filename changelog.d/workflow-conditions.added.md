@@ -1,0 +1,1 @@
+- **Conditional workflow branches.** Add safe condition expressions, boolean branch guards, and persisted skipped step status, including across human-gate resumes. The run timeline labels skipped branches explicitly instead of showing them as completed.

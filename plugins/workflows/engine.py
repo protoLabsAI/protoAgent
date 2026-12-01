@@ -29,8 +29,10 @@ loop is byte-for-byte the pre-gate path.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
+import operator
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -117,12 +119,19 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
             errors.append(f"duplicate step id {sid!r}")
         else:
             ids.append(sid)
-        if not isinstance(step.get("subagent"), str) or not step["subagent"].strip():
-            errors.append(f"step {sid!r}: missing 'subagent'")
-        elif known_subagents is not None and step["subagent"] not in known_subagents:
-            errors.append(f"step {sid!r}: unknown subagent {step['subagent']!r}")
-        if not isinstance(step.get("prompt"), str) or not step["prompt"].strip():
-            errors.append(f"step {sid!r}: missing 'prompt'")
+        kind = step.get("kind", "subagent")
+        if kind == "condition":
+            if not isinstance(step.get("expr"), str) or not step["expr"].strip():
+                errors.append(f"step {sid!r}: missing 'expr'")
+        elif kind == "subagent":
+            if not isinstance(step.get("subagent"), str) or not step["subagent"].strip():
+                errors.append(f"step {sid!r}: missing 'subagent'")
+            elif known_subagents is not None and step["subagent"] not in known_subagents:
+                errors.append(f"step {sid!r}: unknown subagent {step['subagent']!r}")
+            if not isinstance(step.get("prompt"), str) or not step["prompt"].strip():
+                errors.append(f"step {sid!r}: missing 'prompt'")
+        elif kind != "code":
+            errors.append(f"step {sid!r}: unknown kind {kind!r}")
         names: set[str] = set()
         if "outputs" in step:
             specs = step["outputs"]
@@ -162,10 +171,20 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
             )
 
     id_set = set(ids)
+    condition_ids = {s.get("id") for s in steps if isinstance(s, dict) and s.get("kind") == "condition" and isinstance(s.get("id"), str)}
     # depends_on references + cycle check
     for step in steps:
         if not isinstance(step, dict):
             continue
+        if "when" in step:
+            when = step["when"]
+            if not isinstance(when, dict) or not isinstance(when.get("step"), str) or type(when.get("is")) is not bool:
+                errors.append(f"step {step.get('id')!r}: 'when' requires a step and boolean 'is'")
+            else:
+                if when["step"] not in condition_ids:
+                    errors.append(f"step {step.get('id')!r}: when must reference a condition step")
+                if when["step"] not in (step.get("depends_on") or []):
+                    errors.append(f"step {step.get('id')!r}: when step must be in depends_on")
         for dep in step.get("depends_on", []) or []:
             if dep not in id_set:
                 errors.append(f"step {step.get('id')!r}: depends_on unknown step {dep!r}")
@@ -173,7 +192,7 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
         errors.append("steps form a dependency cycle")
 
     # template references must resolve to a declared input or an existing step output
-    for text in [s.get("prompt", "") for s in steps if isinstance(s, dict)] + [recipe.get("output", "")]:
+    for text in [s.get(key, "") for s in steps if isinstance(s, dict) for key in ("prompt", "expr") if isinstance(s.get(key, ""), str)] + [recipe.get("output", "")]:
         for ref in _refs(text):
             if ref.startswith("inputs."):
                 if ref[len("inputs.") :] not in input_names:
@@ -248,20 +267,64 @@ def parse_step_outputs(step: dict, raw: str) -> dict:
     return {name: value[name] for name in names}
 
 
-def render_template(text: str, inputs: dict, step_outputs: dict, structured: dict | None = None) -> str:
+def render_template(text: str, inputs: dict, step_outputs: dict, structured: dict | None = None, *, expression: bool = False) -> str:
+    def render(value: Any, *, json_scalar: bool = False) -> str:
+        if expression:
+            return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else repr(value)
+        return _render_value(value, json_scalar=json_scalar)
+
     def sub(m: re.Match) -> str:
         ref = m.group(1)
         if ref.startswith("inputs."):
-            return _render_value(inputs.get(ref[len("inputs.") :], ""))
+            return render(inputs.get(ref[len("inputs.") :], ""))
         if step_ref := _step_ref(ref):
             sid, name = step_ref
             fields = (structured or {}).get(sid, {}) if name is not None else {}
             if name in fields:
-                return _render_value(fields[name], json_scalar=True)
-            return _render_value(step_outputs.get(sid, ""))
+                return render(fields[name], json_scalar=True)
+            return render(step_outputs.get(sid, ""))
         return m.group(0)
 
     return _REF_RE.sub(sub, text or "")
+
+
+_COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+            ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+            ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
+
+
+def evaluate_condition(expr: str) -> str:
+    """Evaluate literal comparisons and boolean combinations without executing code."""
+    tree = ast.parse(expr.strip(), mode="eval")
+    allowed = (ast.Expression, ast.Constant, ast.Compare, ast.BoolOp, ast.UnaryOp,
+               ast.Not, ast.And, ast.Or, ast.List, ast.Tuple, ast.Load, *_COMPARE)
+    # Reject disallowed nodes even in short-circuited branches.
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            raise ValueError(f"disallowed node: {type(node).__name__}")
+
+    def walk(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, (ast.List, ast.Tuple)):
+            values = [walk(item) for item in node.elts]
+            return tuple(values) if isinstance(node, ast.Tuple) else values
+        if isinstance(node, ast.UnaryOp):
+            return not walk(node.operand)
+        if isinstance(node, ast.BoolOp):
+            values = (bool(walk(value)) for value in node.values)
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.Compare):
+            left = walk(node.left)
+            for op, comparator in zip(node.ops, node.comparators):
+                right = walk(comparator)
+                if not _COMPARE[type(op)](left, right):
+                    return False
+                left = right
+            return True
+        raise ValueError(f"disallowed node: {type(node).__name__}")
+
+    return "true" if walk(tree.body) else "false"
 
 
 def _step_timeout(step: dict, inputs: dict) -> float | None:
@@ -323,6 +386,7 @@ async def execute_workflow(
     gate_check: Callable[[dict], str | None] | None = None,
     pause_fn: Callable[[str, dict], str | None] | None = None,
     seed_outputs: dict[str, str] | None = None,
+    seed_skipped: list[str] | None = None,
     prompt_overrides: dict[str, str] | None = None,
     prefailed: dict[str, str] | None = None,
     skip_gate: set[str] | None = None,
@@ -333,7 +397,8 @@ async def execute_workflow(
     steps without it retain the three-argument callback contract.
 
     Returns ``{"output": str, "steps": {id: output}, "failed": [ids],
-    "outputs": {id: {name: value}}, "degraded": [ids], "timings": {id: seconds}, "output_steps": [ids],
+    "outputs": {id: {name: value}}, "degraded": [ids], "skipped": [ids],
+    "timings": {id: seconds}, "output_steps": [ids],
     "output_failed": bool}`` — ``output_failed`` is set when a step the output is
     rendered from failed, or every step did. Step failures are recorded inline
     (the step's output becomes the error text) so independent branches still complete —
@@ -359,12 +424,13 @@ async def execute_workflow(
 
     **Resume** (F3): a paused run is continued by re-invoking with the stored state.
     ``seed_outputs`` pre-loads already-completed steps (they are treated as done and
-    never re-dispatched); ``skip_gate`` names step ids whose ``gate: human`` is
+    never re-dispatched); ``seed_skipped`` retains skipped status for those outputs;
+    ``skip_gate`` names step ids whose ``gate: human`` is
     bypassed (the operator already approved them); ``prompt_overrides`` substitutes a
     step's prompt verbatim (an *edited* resume); ``prefailed`` pre-records a step as
     failed with the given error text (a *rejected* resume) so its dependents inherit
-    the error — exactly like an inline failure. All four default to empty, so a
-    from-scratch run is byte-for-byte the pre-resume path.
+    the error — exactly like an inline failure. These options default to empty, so a
+    from-scratch run retains the pre-resume behavior.
     """
     steps = recipe["steps"]
     # A recipe's declared fan-out width wins over the caller's default: the caller's cap
@@ -380,6 +446,7 @@ async def execute_workflow(
     structured: dict[str, dict] = {}
     failed: list[str] = []
     degraded: list[str] = []
+    skipped = [sid for sid in (seed_skipped or []) if sid in done and sid in by_id]
     prompt_overrides = prompt_overrides or {}
     skip_gate = set(skip_gate or ())
     sem = asyncio.Semaphore(max(1, max_concurrency))
@@ -393,7 +460,7 @@ async def execute_workflow(
             if sid not in failed:
                 failed.append(sid)
     for sid, raw in list(done.items()):
-        if sid in by_id and by_id[sid].get("outputs") and sid not in failed:
+        if sid in by_id and by_id[sid].get("outputs") and sid not in failed and sid not in skipped:
             if _TIMEOUT_GAP_RE.match(str(raw)):
                 # A step that timed out before the pause stays degraded on resume: there
                 # are no fields to extract, and typed refs fall back to the Gap text
@@ -412,11 +479,14 @@ async def execute_workflow(
 
     async def run_one(sid: str) -> tuple[str, str, bool]:
         step = by_id[sid]
-        prompt = prompt_overrides[sid] if sid in prompt_overrides else render_template(step["prompt"], inputs, done, structured)
+        prompt = prompt_overrides[sid] if sid in prompt_overrides else render_template(step.get("prompt", ""), inputs, done, structured)
         timeout = None
         async with sem:
             started = time.monotonic()
             try:
+                if step.get("kind") == "condition":
+                    expr = render_template(step["expr"], inputs, done, structured, expression=True)
+                    return sid, evaluate_condition(expr), False
                 timeout = _step_timeout(step, inputs)
                 # ADR 0115 D6 (#3760): the step's subagent runs under `bulk`, scoped to just
                 # this step execution — a fan-out is exactly the wide, non-urgent load the
@@ -457,9 +527,21 @@ async def execute_workflow(
                 done[sid] = f"Error: step {sid!r} skipped (unsatisfiable dependencies)"
                 failed.append(sid)
             break
+        for sid in list(ready):
+            when = by_id[sid].get("when")
+            reason = None
+            if when and done[when["step"]] != str(when["is"]).lower():
+                reason = f"condition {when['step']} was {done[when['step']]}"
+            elif pending[sid] and pending[sid] <= set(skipped):
+                reason = "all dependencies were skipped"
+            if reason:
+                done[sid] = f"Skipped: {reason}"
+                skipped.append(sid)
+                pending.pop(sid)
+                ready.remove(sid)
         if gate_check is not None:
             gated = next(
-                (sid for sid in ready if sid not in skip_gate and gate_check(by_id[sid]) == "pause"),
+                (sid for sid in ready if by_id[sid].get("kind") != "condition" and sid not in skip_gate and gate_check(by_id[sid]) == "pause"),
                 None,
             )
             if gated is not None:  # park BEFORE spawning any subagent → no wasted work
@@ -471,6 +553,7 @@ async def execute_workflow(
                     "steps": dict(done),
                     "outputs": dict(structured),
                     "failed": list(failed),
+                    "skipped": list(skipped),
                     # Steps that ran before the gate are timed; omitting them here made
                     # the two completion paths disagree about the result shape, and a
                     # long step before a pause is exactly what you want to see.
@@ -502,6 +585,7 @@ async def execute_workflow(
         "outputs": structured,
         "steps": done,
         "failed": failed,
+        "skipped": skipped,
         "degraded": degraded,
         "timings": timings,
         "output_steps": output_steps,

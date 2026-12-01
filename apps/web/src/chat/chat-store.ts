@@ -1119,21 +1119,25 @@ export async function catchUpSavedSession(sessionId: string): Promise<void> {
   }
 }
 
-/** Every agent's transcript keys in localStorage, imported into the store, newer copy winning,
- *  then removed (with their chunk keys). Dismissal sets stay where they are. */
-/** Import every localStorage transcript into the store. Returns the keys it imported; the
- *  caller removes them only once the page has committed to the store. A boot past its deadline
- *  mounts on localStorage and writes to those keys, so removing them then would delete chats
- *  the store never got (the next boot imports them again; the newer copy wins). */
-async function migrateLocalTranscripts(store: TranscriptStore): Promise<string[]> {
-  const imported: string[] = [];
+/** A localStorage transcript key the store now holds, with the raw value it was imported from. */
+type MigratedKey = { key: string; raw: string | null };
+
+/** Import localStorage transcripts into the store (the agents `include` accepts), newer copy
+ *  winning. Returns the keys it imported; the caller removes them only once the page has
+ *  committed to the store. A boot past its deadline mounts on localStorage and writes to those
+ *  keys, so removing them then would delete chats the store never got (the next boot imports
+ *  them again; the newer copy wins). Dismissal sets stay where they are. */
+async function migrateLocalTranscripts(store: TranscriptStore, include: (agent: string) => boolean): Promise<MigratedKey[]> {
+  const imported: MigratedKey[] = [];
   for (const key of listKeys("local")) {
     const match = matchKey("local", key);
     if (match?.spec.id !== "chat.sessions") continue;
     const agent = match.slug ?? "host";
+    if (!include(agent)) continue;
     let parsed: PersistedChatState | null = null;
+    let raw: string | null = null;
     try {
-      const raw = readKey("local", key);
+      raw = readKey("local", key);
       parsed = raw ? sanitizePersisted(expandSessions(key, JSON.parse(raw), readChunkOf)) : null;
     } catch {
       parsed = null; // corrupt: nothing to keep
@@ -1148,15 +1152,29 @@ async function migrateLocalTranscripts(store: TranscriptStore): Promise<string[]
         await store.putAgent({ slug: agent, order: parsed.sessions.map((s) => s.id), currentSessionId: parsed.currentSessionId });
       }
     }
-    imported.push(key);
+    imported.push({ key, raw });
   }
   return imported;
 }
 
-function removeMigratedKeys(keys: string[]): void {
-  for (const key of keys) {
+/** Remove imported transcript keys (and their chunks). A key whose value changed since the
+ *  import (a tab still on localStorage saved to it) stays: the next import picks it up. */
+function removeMigratedKeys(keys: MigratedKey[]): void {
+  for (const { key, raw } of keys) {
+    if (readKey("local", key) !== raw) continue;
     removeKey("local", key);
     for (const chunk of listKeys("local")) if (chunk.startsWith(agentChunkPrefix(key))) removeKey("local", chunk);
+  }
+}
+
+/** Other agents' localStorage transcripts, imported after this page committed to the store.
+ *  Never inside the boot deadline: a few MB of them through a slow localStorage would push
+ *  every boot past it, leave the page on localStorage, and fill it (the late-boot trap). */
+async function migrateOtherAgents(store: TranscriptStore): Promise<void> {
+  try {
+    removeMigratedKeys(await migrateLocalTranscripts(store, (agent) => agent !== AGENT));
+  } catch (err) {
+    console.warn("[chat] moving other agents' localStorage chats to IndexedDB failed; the next boot retries", err);
   }
 }
 
@@ -1194,7 +1212,8 @@ async function bootTranscripts(open: typeof openTranscriptStore, isLate: () => b
   try {
     // Anything this page saved to localStorage before the store opened goes in first.
     flushChatPersist();
-    const migrated = await migrateLocalTranscripts(store);
+    // Only this agent's chats inside the deadline (see migrateOtherAgents).
+    const migrated = await migrateLocalTranscripts(store, (agent) => agent === AGENT);
     const { sessions: loaded, currentSessionId: savedCurrent } = await store.loadAgent(AGENT);
     if (isLate()) {
       // The migration may have copied chats into the store, but it removed nothing: this page
@@ -1224,6 +1243,7 @@ async function bootTranscripts(open: typeof openTranscriptStore, isLate: () => b
       transcriptChannel = null; // no BroadcastChannel: other tabs catch up on reload
     }
     listeners.forEach((listener) => listener());
+    void migrateOtherAgents(store);
     return "idb";
   } catch (err) {
     console.error("[chat] IndexedDB transcripts unavailable; staying on localStorage", err);

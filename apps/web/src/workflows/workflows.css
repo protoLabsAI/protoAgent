@@ -518,7 +518,8 @@
   color: var(--pl-color-status-warning);
 }
 
-.run-step-cancelled {
+.run-step-cancelled,
+.run-step-skipped {
   color: var(--pl-color-fg-subtle);
 }
 

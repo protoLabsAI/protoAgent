@@ -211,6 +211,7 @@ async def _run_prepared(
         raise
     result.update(run_store.receipt_fields())
     if result.get("paused"):  # parked at a `gate: human` step — durable + resumable, not terminal
+        run_store.record_engine_steps(result)
         result.setdefault("run_id", run_id)
         result["output"] = _paused_message(name, result)
         return result
@@ -510,6 +511,7 @@ async def _resume(
         "gate_check": _gate_check,
         "pause_fn": lambda step_id, done: run_store.pause(step_id, done),
         "seed_outputs": completed,
+        "seed_skipped": state.get("skipped", []),
         "skip_gate": {pending_step},  # the operator already decided this gate's fate
     }
     if action == "reject":
@@ -538,6 +540,7 @@ async def _resume(
         raise
     result.update(run_store.receipt_fields())
     if result.get("paused"):  # a DOWNSTREAM gate — durable + resumable again, not terminal
+        run_store.record_engine_steps(result)
         result.setdefault("run_id", run_id)
         result["output"] = _paused_message(name, result)
         return result

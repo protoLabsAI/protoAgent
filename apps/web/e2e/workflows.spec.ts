@@ -17,7 +17,8 @@ test("lists a recipe with its DAG lanes and inputs", async ({ page }) => {
   await openWorkflows(page);
   // The kicker reads "…recipes the engine runs over subagents · 1 recipe" (ADR 0009 contrast copy).
   await expect(page.getByText(/\b1 recipe\b/)).toBeVisible();
-  await expect(page.getByText("Research a topic, then write a brief.")).toBeVisible();
+  // Inactive tabs stay mounted; Gallery also carries the recipe description.
+  await expect(page.locator(".stage-body > div:not([hidden])").getByText("Research a topic, then write a brief.")).toBeVisible();
   // Dependency depth renders as lanes: gather | brief in two columns.
   const lanes = page.locator(".workflow-lanes .workflow-lane");
   await expect(lanes).toHaveCount(2);
@@ -116,6 +117,6 @@ test("save & test lands on the run form with the recipe selected", async ({ page
   // The builder closes onto the run view: recipe selected, inputs seeded
   // (the optional input shows its default), Run available.
   await expect(page.locator(".builder-prompt")).toHaveCount(0);
-  await expect(page.getByText("Research a topic, then write a brief.")).toBeVisible();
+  await expect(page.locator(".stage-body > div:not([hidden])").getByText("Research a topic, then write a brief.")).toBeVisible();
   await expect(page.locator('input[placeholder="default: deep"]')).toBeVisible();
 });
