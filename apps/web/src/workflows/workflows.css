@@ -556,6 +556,7 @@
 
 .workflow-picker-actions {
   display: flex;
+  align-items: center;
   gap: var(--pl-space-1);
   padding-bottom: var(--pl-space-0_5);
 }
@@ -864,4 +865,92 @@
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--pl-color-fg-subtle);
+}
+
+/* Gallery (§7) — one DS Card per recipe, bundled first; the import drop zone on top. */
+.workflow-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-3);
+  padding: var(--pl-space-3);
+}
+
+.workflow-dropzone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-3);
+  border: 1px dashed var(--pl-color-border);
+  border-radius: var(--pl-radius-md);
+  color: var(--pl-color-fg-muted);
+  font-size: var(--pl-font-size-sm);
+}
+
+.workflow-dropzone-active {
+  border-color: var(--pl-color-accent);
+  background: var(--pl-color-bg-raised);
+}
+
+.workflow-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--pl-space-3);
+}
+
+.workflow-gallery-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+}
+
+.workflow-gallery-card .workflow-desc {
+  margin: 0;
+}
+
+.workflow-gallery-head,
+.workflow-gallery-meta,
+.workflow-export-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pl-space-2);
+}
+
+.workflow-gallery-head strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workflow-gallery-steps {
+  color: var(--pl-color-fg-muted);
+  font-size: var(--pl-font-size-sm);
+}
+
+/* Import dialog + Export panel. */
+.workflow-import {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+}
+
+.workflow-import .workflow-desc {
+  margin: 0;
+}
+
+.workflow-import-errors {
+  margin: 0;
+  padding-left: var(--pl-space-4);
+}
+
+.workflow-export {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  margin: var(--pl-space-2) var(--pl-space-3);
+}
+
+.workflow-export-head strong {
+  flex: 1 1 auto;
 }

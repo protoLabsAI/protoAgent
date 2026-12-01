@@ -77,7 +77,7 @@ it("opens history in Studio showing that run", async () => {
   expect(timeline?.textContent).toContain("Previous output");
   expect(timeline?.textContent).toContain("previous recipe");
 });
-it("supports arrow navigation and shows the Gallery placeholder", async () => {
+it("supports arrow navigation and shows the empty Gallery", async () => {
   tabs()[0].focus();
   for (const index of [1, 2, 0]) {
     await act(async () => document.activeElement!.dispatchEvent(
@@ -86,7 +86,7 @@ it("supports arrow navigation and shows the Gallery placeholder", async () => {
     expect(document.activeElement).toBe(tabs()[index]);
     expect(tabs()[index].getAttribute("aria-selected")).toBe("true");
     const gallery = container.querySelector(".pl-empty");
-    expect(gallery?.textContent).toContain("Recipe gallery coming soon");
+    expect(gallery?.textContent).toContain("No recipes yet");
     expect(visible(gallery)).toBe(index === 2);
   }
   await act(async () => document.activeElement!.dispatchEvent(
