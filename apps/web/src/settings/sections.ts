@@ -172,7 +172,13 @@ export type SettingsSectionIcon = (typeof ALL_SECTIONS)[number]["icon"];
  */
 export type SettingsSection = (typeof ALL_SECTIONS)[number];
 
-export type SectionGroup = { label: SettingsGroupLabel; sections: SettingsSection[] };
+/**
+ * A nav group. `label` is OPTIONAL: an unnamed group (slice 2a moves "Copy & move" into one at
+ * the bottom) renders no heading in the rail — DS SideNav skips a null label — and gives its
+ * palette rows no hint. Consumers must treat a missing label as "no heading", never as a
+ * placeholder such as "Other".
+ */
+export type SectionGroup = { label?: SettingsGroupLabel; sections: SettingsSection[] };
 
 export type SectionVisibility = {
   /** ADR 0068 flag predicate — useFlagPredicate() in the console. */

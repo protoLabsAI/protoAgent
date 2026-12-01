@@ -27,7 +27,7 @@ import {
   settingsPaletteCommands,
   type SettingsNavigate,
 } from "./settingsPalette";
-import { ALL_SECTIONS, settingsSections } from "../settings/sections";
+import { ALL_SECTIONS, settingsSectionGroups, settingsSections } from "../settings/sections";
 import type { SectionMeta } from "../settings/sections";
 import { sectionIcon } from "../settings/sectionIcons";
 import { registeredPaletteCommands, visiblePaletteCommands } from "../ext/paletteRegistry";
@@ -115,11 +115,59 @@ describe("the row shape is the one the docs and the ranking claim", () => {
     expect(byId("settings:fleet")).toMatchObject({ label: "Settings: Fleet", hint: "Box" });
     expect(byId("settings:tools")).toMatchObject({ label: "Settings: Tools", hint: "Capabilities" });
     expect(byId("settings:model")).toMatchObject({ label: "Settings: Model", hint: "Agent" });
-    // Uniform, not just for the four spot-checked rows.
+    // Uniform, not just for the four spot-checked rows. The expected hint is read from the
+    // section's ACTUAL group in the table (not a fixed list of headings), so this holds for
+    // today's four named groups and for a regrouped table with an unnamed group alike.
+    const groupOf = new Map(
+      settingsSectionGroups({ flagOn: () => true, onHost: true, developerVisible: true }).flatMap((g) =>
+        g.sections.map((s) => [s.id as string, g.label] as const),
+      ),
+    );
     for (const c of rows()) {
+      const id = c.id.slice("settings:".length);
       expect(c.group).toBe("Commands");
-      expect(c.label).toBe(`Settings: ${meta(c.id.slice("settings:".length)).label}`);
-      expect(["Agent", "Capabilities", "Box", "This console"]).toContain(c.hint);
+      expect(c.label).toBe(`Settings: ${meta(id).label}`);
+      expect(groupOf.has(id), `${id} is in no group`).toBe(true);
+      const heading = groupOf.get(id);
+      if (heading) expect(c.hint).toBe(heading);
+      else expect("hint" in c, `${c.id} is in an unnamed group but carries a hint`).toBe(false);
+    }
+  });
+
+  it("a section in an UNNAMED group gets no hint — not undefined, not a made-up heading", async () => {
+    // Slice 2a moves "Copy & move" (snapshot) into an unnamed group at the bottom. Simulate
+    // that table here so the palette is proven ready before the regroup lands.
+    vi.resetModules();
+    vi.doMock("../settings/sections", async (importOriginal) => {
+      const real = await importOriginal<typeof import("../settings/sections")>();
+      return {
+        ...real,
+        settingsSectionGroups: (v: Parameters<typeof real.settingsSectionGroups>[0]) => {
+          const groups = real.settingsSectionGroups(v);
+          const snapshot = groups.flatMap((g) => g.sections).filter((s) => s.id === "snapshot");
+          return [
+            ...groups.map((g) => ({ ...g, sections: g.sections.filter((s) => s.id !== "snapshot") })),
+            { sections: snapshot },
+          ];
+        },
+      };
+    });
+    try {
+      const mod = await import("./settingsPalette");
+      const regrouped = mod.settingsPaletteCommands(nav);
+      const snap = regrouped.find((c) => c.id === "settings:snapshot")!;
+      expect(snap).toBeDefined();
+      expect(snap.label).toBe(`Settings: ${meta("snapshot").label}`);
+      expect(snap.group).toBe("Commands");
+      expect("hint" in snap).toBe(false);
+      expect(JSON.stringify(snap)).not.toMatch(/undefined|Other/);
+      // Named groups are untouched: exact headings, same ids.
+      expect(regrouped.find((c) => c.id === "settings:fleet")).toMatchObject({ hint: "Box" });
+      expect(regrouped.find((c) => c.id === "settings:model")).toMatchObject({ hint: "Agent" });
+      expect(regrouped.map((c) => c.id).sort()).toEqual(rows().map((c) => c.id).sort());
+    } finally {
+      vi.doUnmock("../settings/sections");
+      vi.resetModules();
     }
   });
 

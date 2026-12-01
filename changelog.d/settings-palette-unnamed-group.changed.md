@@ -1,0 +1,1 @@
+- **Command-palette Settings rows handle a pane with no group heading.** A Settings pane in an unnamed nav group now shows no hint in ⌘K (never "undefined" or a placeholder), while panes in named groups keep their exact heading as the hint; command ids and navigation are unchanged. Prepares the Settings regroup (settings readability, slice 2a0).
