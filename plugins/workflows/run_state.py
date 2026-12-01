@@ -26,6 +26,8 @@ console's polling target while it executes, not just a post-mortem):
   folded in at finish).
 * ``output`` / ``failed`` / ``degraded`` — the final envelope, persisted at
   ``finish()`` so history inspection doesn't need the caller's return value.
+* ``step_structured_outputs`` — optional named values from declared step outputs,
+  persisted from the engine envelope on completion or pause.
 """
 
 from __future__ import annotations
@@ -297,6 +299,9 @@ class WorkflowRunStore:
         for step_id, output in outputs.items():
             origins[step_id] = "unknown"
             if source and source.get("step_outputs", {}).get(step_id) == output:
+                structured = source.get("step_structured_outputs", {})
+                if step_id in structured:
+                    self._state.setdefault("step_structured_outputs", {})[step_id] = copy.deepcopy(structured[step_id])
                 prior = source.get("review_context", {}).get("steps", {}).get(step_id, {})
                 if prior.get("status") in ("observed", "unknown") and prior.get("execution_id"):
                     origins[step_id] = {k: prior[k] for k in ("run_id", "step_id", "execution_id")}
@@ -339,6 +344,12 @@ class WorkflowRunStore:
         if self._state is None:
             return
         self._state["skipped"] = list(result.get("skipped") or [])
+        for sid, values in (result.get("outputs") or {}).items():
+            structured = self._state.setdefault("step_structured_outputs", {})
+            # Seeds retain the source run's values, even if the recipe changed.
+            if sid in structured and self._state["step_meta"].get(sid, {}).get("status") == STATUS_SEEDED:
+                continue
+            structured[sid] = copy.deepcopy(values)
         for sid, output in (result.get("steps") or {}).items():
             self._state["step_outputs"][sid] = output
             meta = self._state["step_meta"].setdefault(sid, {})
