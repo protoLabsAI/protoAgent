@@ -1736,6 +1736,14 @@ _FOLLOWUP_BACKOFF_AFTER = 2
 _FOLLOWUP_BACKOFF_SECONDS = 3600
 _FOLLOWUP_WAITING_SUMMARY = "Still waiting on you. Checking hourly until something changes."
 
+# A recurring job that keeps reporting nothing new while nothing in the app waits on the
+# operator (#5859: its work is done, or it waits on GitHub/an outside answer) backs off too,
+# silently, after this many consecutive unchanged runs: to hourly, doubling with every further
+# quiet run up to once a day. Never stretches a job that already fires this rarely. A run that
+# posts a card, an edit or a cancel restores the job's own cadence.
+_IDLE_BACKOFF_AFTER = 6
+_IDLE_BACKOFF_MAX_SECONDS = 24 * 3600
+
 # Timestamps are volatile run-to-run — an "as of 09:10" line would defeat the repeat
 # guard — so they normalize to a placeholder before hashing: ISO dates/datetimes and
 # clock times (with optional seconds/offset/meridiem).
@@ -2092,6 +2100,26 @@ def _followup_waiting_card(job, origin: str, generation: str, *, task_id: str) -
     }
 
 
+def _apply_idle_backoff(job, generation: str, count: int) -> None:
+    """Back off a quiet recurring job nothing in the app is waiting on (#5859): from the
+    ``_IDLE_BACKOFF_AFTER``-th unchanged run, skip fires for an hour, doubling per further
+    quiet run up to a day — unless the job already fires that rarely. No card: there is
+    nothing for the operator to do; a run with news restores the cadence."""
+    from scheduler import followup_backoff
+
+    if count < _IDLE_BACKOFF_AFTER:
+        return
+    seconds = min(_FOLLOWUP_BACKOFF_SECONDS * 2 ** (count - _IDLE_BACKOFF_AFTER), _IDLE_BACKOFF_MAX_SECONDS)
+    interval = followup_backoff.cron_interval_seconds(str(getattr(job, "schedule", "") or ""))
+    if interval is None or interval >= seconds:
+        return
+    followup_backoff.set_backoff(job.id, generation, (datetime.now(UTC) + timedelta(seconds=seconds)).timestamp(), kind="idle")
+    log.info(
+        "[scheduler] job %s has reported nothing new %d times in a row — next check in %d min",
+        job.id, count, seconds // 60,
+    )
+
+
 def _apply_followup_backoff(outcome, payload):
     """Fold the follow-up backoff into the delivery decision (ADR 0129 S14, #5270).
 
@@ -2115,9 +2143,11 @@ def _apply_followup_backoff(outcome, payload):
     if count < _FOLLOWUP_BACKOFF_AFTER:
         return None
     if not _followup_waiting_on_operator(origin):
-        # Quiet, but the chat isn't waiting on the operator — no backoff; clear a stale
-        # one and the streak (the waiting task was answered / the decision settled).
-        _reset_followup(job.id, generation)
+        # Quiet, and the chat isn't waiting on the operator. A WAITING backoff from before
+        # is stale (the task was answered / the decision settled): drop it, keep the streak.
+        if followup_backoff.backoff_kind(job.id, generation) == "waiting":
+            followup_backoff.clear(job.id, generation)
+        _apply_idle_backoff(job, generation, count)
         return None
     # Quiet AND waiting past the threshold: back off to hourly. Post the card only on the
     # transition into backoff; a later hourly fire that is still quiet-and-waiting just
@@ -2125,7 +2155,8 @@ def _apply_followup_backoff(outcome, payload):
     # can clear this backoff the moment the chat stops waiting (it owns neither store —
     # import layering — so the server, which does, injects its waiting test here). Idempotent.
     register_followup_waiting_check()
-    already = followup_backoff.backoff_until(job.id, generation)
+    # An idle backoff (#5859) said nothing to the chat, so the move into waiting still gets its card.
+    already = followup_backoff.backoff_until(job.id, generation) if followup_backoff.backoff_kind(job.id, generation) == "waiting" else None
     followup_backoff.set_backoff(
         job.id, generation, (datetime.now(UTC) + timedelta(seconds=_FOLLOWUP_BACKOFF_SECONDS)).timestamp()
     )

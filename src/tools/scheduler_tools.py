@@ -149,7 +149,10 @@ def _build_scheduler_tools(scheduler) -> list:
                 For a recurring check, tell it to end the reply with a final line ``NO_UPDATE``
                 when nothing changed: such a run posts no result card back to this chat (it is
                 still recorded in Activity), and a run repeating the last delivered result is
-                not re-posted either.
+                not re-posted either. If the job exists to finish something, give it a done
+                condition and tell it to call ``cancel_schedule`` with its own job id once that
+                holds, never to keep replying ``NO_UPDATE`` (a job that only idles is backed
+                off to hourly, then daily, but it still costs a turn every fire).
             when: 5-field cron (``"0 9 * * 1-5"``) or ISO-8601 datetime for a one-shot. Compute
                 times with ``current_time``.
             job_id: optional id (auto-generated); needed to cancel.
