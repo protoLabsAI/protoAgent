@@ -258,7 +258,13 @@ it("switches the builder canvas between Build and Run for a saved recipe", async
   const [build, run] = [...group.querySelectorAll("button")];
   expect(build.getAttribute("aria-pressed")).toBe("true");
   expect(container.querySelector('[data-testid="dag-canvas"]')).not.toBeNull();
+  const builderButton = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+  await act(async () => builderButton("Code").click());
+  await act(async () => builderButton("List view").click());
+  expect(container.querySelectorAll('table[aria-label="Steps"] tbody tr')).toHaveLength(2);
   await act(async () => run.click());
+  expect(container.querySelector('[aria-label="Add a step"]')).toBeNull();
+  expect(builderButton("List view")).toBeUndefined();
   expect(container.querySelector('[data-testid="run-canvas"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="dag-canvas"]')).toBeNull();
   expect(card("draft").className).toContain("pl-flownode--running");
@@ -273,5 +279,10 @@ it("switches the builder canvas between Build and Run for a saved recipe", async
   });
   expect(inspector().querySelector(".run-inspector-source")).toBeNull();
   await act(async () => build.click());
+  expect(builderButton("List view").getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelectorAll('table[aria-label="Steps"] tbody tr')).toHaveLength(2);
+  expect(container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("result = {}");
+  await act(async () => builderButton("List view").click());
   expect(container.querySelector('[data-testid="dag-canvas"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="code-copy, code step"]')).not.toBeNull();
 });
