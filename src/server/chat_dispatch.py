@@ -470,6 +470,7 @@ async def _pre_turn_dispatch(pre: _PreTurn, session_id: str, request_metadata: d
         raise
     for _row in _usage_frames(_mention_usage):
         yield _row
+    _route_failed = isinstance(_at_reply, _chat_rooms._DelegateRouteFailure)
     if _mention_tool is not None:
         _failed = sum(not bool(item.get("ok")) for item in (_at_outcome or []))
         # Distinct participants, not dispatches: over three rounds two delegates
@@ -488,6 +489,8 @@ async def _pre_turn_dispatch(pre: _PreTurn, session_id: str, request_metadata: d
                 # card is the only place the operator learns it took more than
                 # one, since a settle is deliberately quiet in the reply text.
                 _status += f" over {_rounds} rounds"
+        elif _route_failed:
+            _status = "Routing failed"
         else:
             # Every stopped local target can fall through to the lead's normal
             # consent/start path (#3126); the addressed wait itself still ended.
@@ -498,10 +501,15 @@ async def _pre_turn_dispatch(pre: _PreTurn, session_id: str, request_metadata: d
                 "id": _mention_tool["id"],
                 "name": _mention_tool["name"],
                 "output": _status,
-                "error": bool(_failed and not _answered),
+                "error": _route_failed or bool(_failed and not _answered),
             },
         )
     if _at_reply is not None:
+        if _route_failed:
+            pre.handled = True
+            yield ("text", str(_at_reply))
+            yield ("error", "Delegate routing failed")
+            return
         for _exchange in _at_outcome or []:
             # Every dispatched run finished one tracker, in this same order — consume its
             # timeline even for a silence, so a later round's reply gets its own.
