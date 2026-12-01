@@ -31,6 +31,9 @@ class Field:
     type: str  # string|text|number|bool|select|string_list|model_chain|secret|path
     section: str
     description: str = ""
+    # Technical detail (config keys, file names, ADR numbers) the console shows behind
+    # an Info button, NOT as visible text. Emitted as `info` only when set.
+    info: str = ""
     restart: bool = False  # True = needs a full process restart (not hot-reload)
     options: list[str] = field(default_factory=list)
     options_source: str = ""  # "models" → filled dynamically by the endpoint
@@ -2943,6 +2946,8 @@ def build_schema(
             entry["maximum"] = f.maximum
         if f.option_labels:
             entry["option_labels"] = dict(f.option_labels)  # select: value → visible text
+        if f.info:
+            entry["info"] = f.info  # technical detail behind the console's Info button
         if f.depends_on:
             entry["depends_on"] = f.depends_on  # #963 — full dotted sibling key
         if is_credential_plane_key(f.key):
@@ -3005,6 +3010,8 @@ def build_schema(
             entry["is_set"] = bool(current)
         else:
             entry["value"] = _jsonable(current)
+        if spec.get("info"):
+            entry["info"] = str(spec["info"])  # technical detail behind the Info button
         if spec.get("minimum") is not None:
             entry["minimum"] = spec["minimum"]
         if spec.get("maximum") is not None:

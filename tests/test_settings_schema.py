@@ -592,3 +592,38 @@ def test_mcp_sharing_field_reads_in_plain_words():
     # A select without labels keeps the wire shape it always had.
     skills = next(f for g in build_schema(LangGraphConfig()) for f in g["fields"] if f["key"] == "skills.scope")
     assert "option_labels" not in skills
+
+
+def test_core_field_info_emitted_only_when_set(monkeypatch):
+    """Settings readability 1a — a core Field's `info` (technical detail for the
+    console's Info button) is emitted only when non-empty; otherwise no key at all."""
+    from graph.settings_schema import Field
+
+    with_info = Field(
+        "demo.with_info", "compaction_keep_messages", "With info", "number", "Demo",
+        description="Plain words.", info="Sets compaction.keep_messages (ADR 0001).",
+    )
+    without_info = Field("demo.without_info", "compaction_keep_messages", "Without", "number", "Demo")
+    monkeypatch.setattr("graph.settings_schema.FIELDS", [with_info, without_info])
+    fields = {e["key"]: e for g in build_schema(LangGraphConfig()) for e in g["fields"]}
+    assert fields["demo.with_info"]["info"] == "Sets compaction.keep_messages (ADR 0001)."
+    assert fields["demo.with_info"]["description"] == "Plain words."
+    assert "info" not in fields["demo.without_info"]
+
+
+def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
+    """Settings readability 1a — a plugin spec's `info` is emitted when set; a spec
+    without it (or with an empty one) emits no `info` key."""
+    _fake_plugin_specs(
+        monkeypatch,
+        [
+            {"key": "with_info", "label": "With", "type": "string", "info": "Stored at artifact.with_info."},
+            {"key": "without_info", "label": "Without", "type": "string"},
+            {"key": "empty_info", "label": "Empty", "type": "string", "info": ""},
+        ],
+    )
+    fields = {f["key"]: f for g in build_schema(LangGraphConfig()) for f in g["fields"]}
+    assert fields["artifact.with_info"]["info"] == "Stored at artifact.with_info."
+    assert "info" not in fields["artifact.without_info"]
+    assert "info" not in fields["artifact.empty_info"]
+
