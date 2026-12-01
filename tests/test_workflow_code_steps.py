@@ -41,8 +41,8 @@ async def _echo_step(_subagent, prompt, _sid, **_kw):
 
 
 async def _fake_run_code(code, inputs, sid):
-    """Stand-in for execute_code: evaluates the script with integer inputs."""
-    scope = {"inputs": {k: int(v) for k, v in inputs.items()}}
+    """Stand-in for execute_code: evaluates the script with inputs unchanged."""
+    scope = {"inputs": inputs}
     exec(code, scope)  # noqa: S102 — trusted test fixture
     return json.dumps(scope["result"])
 
@@ -52,6 +52,40 @@ def test_code_step_typed_output_feeds_a_later_step():
     assert result["failed"] == []
     assert result["outputs"]["add"] == {"total": 5}
     assert result["output"] == "total=5"
+
+
+@pytest.mark.parametrize("value", [2, 1.5, {"nested": [1, False, None]}, [1, "two"], True, None, "001", "true"])
+def test_code_inputs_preserve_reference_types_and_render_mixed_text(value):
+    recipe = {
+        "name": "types",
+        "inputs": [{"name": "value"}],
+        "steps": [
+            {"id": "source", "subagent": "researcher", "prompt": "unused",
+             "outputs": [{"name": "value", "type": "json"}]},
+            {"id": "code", "kind": "code", "depends_on": ["source"],
+             "code": "result = inputs", "inputs": {
+                 "direct": "{{ inputs.value }}",
+                 "typed": "{{steps.source.outputs.value}}",
+                 "raw": "{{steps.source.output}}",
+                 "mixed": "value={{steps.source.outputs.value}}",
+                 "literal": "123",
+             }},
+        ],
+    }
+    raw = json.dumps({"value": value})
+    result = asyncio.run(execute_workflow(
+        recipe, {"value": value}, run_step=_echo_step, run_code=_fake_run_code,
+        seed_outputs={"source": raw},
+    ))
+    assert result["failed"] == []
+    rendered = json.loads(result["steps"]["code"])
+    assert rendered == {
+        "direct": value, "typed": value, "raw": raw,
+        "mixed": "value=" + (value if isinstance(value, str) else json.dumps(value)),
+        "literal": "123",
+    }
+    assert type(rendered["direct"]) is type(value)
+    assert type(rendered["typed"]) is type(value)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +175,7 @@ def test_plugin_runs_code_through_execute_code_service(tmp_path, monkeypatch):
     store = WorkflowRunStore(tmp_path)
     result = asyncio.run(wf._execute(_Reg(_recipe()), "sum", {"a": 3, "b": 4}, run_store=store))
     assert result["output"] == "total=7"
-    assert calls == [(SUM_CODE, {"a": "3", "b": "4"}, f"workflow:{result['run_id']}")]
+    assert calls == [(SUM_CODE, {"a": 3, "b": 4}, f"workflow:{result['run_id']}")]
     state = store.load(result["run_id"])
     assert state["status"] == STATUS_DONE
     assert state["step_meta"]["add"]["prompt_chars"] == len(SUM_CODE)
@@ -176,8 +210,17 @@ def test_plugin_stdout_is_output_when_no_result(tmp_path, monkeypatch):
     assert result["output"] == "got hello\n"
 
 
-def test_gated_code_step_pauses_then_resumes(tmp_path, monkeypatch):
-    calls = _patch_sdk(monkeypatch, lambda code, inputs: {"ok": True, "stdout": "", "result": {"total": 9}})
+@pytest.mark.parametrize("action, code, total", [
+    ("approve", SUM_CODE, 9),
+    ("edit", "result = {'total': inputs['a'] * inputs['b']}", 20),
+])
+def test_gated_code_step_pauses_then_resumes(tmp_path, monkeypatch, action, code, total):
+    def service(code, inputs):
+        scope = {"inputs": inputs}
+        exec(code, scope)  # noqa: S102 — trusted test fixture
+        return {"ok": True, "result": scope["result"]}
+
+    calls = _patch_sdk(monkeypatch, service)
     reg = _Reg(_recipe(gate="human"))
     store = WorkflowRunStore(tmp_path)
     paused = asyncio.run(wf._execute(reg, "sum", {"a": 4, "b": 5}, run_store=store))
@@ -186,7 +229,7 @@ def test_gated_code_step_pauses_then_resumes(tmp_path, monkeypatch):
     assert store.load(paused["run_id"])["status"] == STATUS_PAUSED
     assert wf._list_paused_runs(reg, store)[0]["prompt"] == SUM_CODE
 
-    result = asyncio.run(wf._resume(reg, paused["run_id"], "approve", run_store=store))
-    assert [c[1] for c in calls] == [{"a": "4", "b": "5"}]
-    assert result["failed"] == [] and result["output"] == "total=9"
+    result = asyncio.run(wf._resume(reg, paused["run_id"], action, edits={"prompt": code}, run_store=store))
+    assert calls == [(code, {"a": 4, "b": 5}, f"workflow:{paused['run_id']}")]
+    assert result["failed"] == [] and result["output"] == f"total={total}"
     assert store.load(paused["run_id"])["status"] == STATUS_DONE

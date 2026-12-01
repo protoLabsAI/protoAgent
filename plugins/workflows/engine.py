@@ -322,6 +322,24 @@ def render_template(text: str, inputs: dict, step_outputs: dict, structured: dic
     return _REF_RE.sub(sub, text or "")
 
 
+def _render_code_input(text: str, inputs: dict, step_outputs: dict, structured: dict) -> Any:
+    """Keep a whole-reference input's native type; mixed templates remain text.
+
+    Do not JSON-decode rendered strings: values such as ``"001"`` or ``"true"``
+    must remain strings. Missing fields retain the prompt renderer's raw-output
+    fallback, including inline failures from upstream steps.
+    """
+    if match := _REF_RE.fullmatch(text):
+        ref = match.group(1)
+        if ref.startswith("inputs."):
+            return inputs.get(ref[len("inputs.") :], "")
+        if step_ref := _step_ref(ref):
+            sid, name = step_ref
+            fields = structured.get(sid, {}) if name is not None else {}
+            return fields[name] if name in fields else step_outputs.get(sid, "")
+    return render_template(text, inputs, step_outputs, structured)
+
+
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
             ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
@@ -537,7 +555,7 @@ async def execute_workflow(
                     if step.get("kind") == "code":
                         code = prompt_overrides[sid] if sid in prompt_overrides else step["code"]
                         rendered = {
-                            k: render_template(v, inputs, done, structured) for k, v in (step.get("inputs") or {}).items()
+                            k: _render_code_input(v, inputs, done, structured) for k, v in (step.get("inputs") or {}).items()
                         }
                         call = run_code(code, rendered, sid)
                     else:
