@@ -1,0 +1,1 @@
+- **Run inspectors retain their original source.** Capture step source in durable run records instead of showing later recipe edits or unsaved editor changes. Older records omit source they did not capture.

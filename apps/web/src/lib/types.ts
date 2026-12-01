@@ -690,7 +690,7 @@ export type WorkflowRunRecord = {
   run_id: string;
   recipe_name: string;
   inputs: Record<string, unknown>;
-  steps: { id: string; subagent: string; depends_on: string[]; gate?: string }[];
+  steps: (Partial<WorkflowRecipe["steps"][number]> & { id: string; subagent: string; depends_on: string[] })[];
   step_outputs: Record<string, string>;
   step_meta: Record<string, WorkflowStepMeta>;
   status: WorkflowRunStatus;
@@ -701,6 +701,8 @@ export type WorkflowRunRecord = {
   failed?: string[];
   degraded?: string[];
   skipped?: string[];
+  // Named values a step's declared `outputs` produced (step id → output name → value).
+  step_structured_outputs?: Record<string, Record<string, unknown>>;
   // Why a run that never returned its envelope failed (e.g. its turn stalled, #3940).
   error?: string;
 };

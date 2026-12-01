@@ -42,21 +42,6 @@
   min-width: 0;
 }
 
-.builder-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--pl-radius-pill);
-  flex: 0 0 auto;
-}
-
-.builder-dot-ok {
-  background: var(--pl-color-status-success);
-}
-
-.builder-dot-err {
-  background: var(--pl-color-status-error);
-}
-
 .builder-step-head {
   flex-wrap: wrap;
 }
@@ -953,4 +938,15 @@
 
 .workflow-export-head strong {
   flex: 1 1 auto;
+}
+
+/* Run mode (spec §5): the running node's status dot stops pulsing when the
+   operator asks for reduced motion (class set from matchMedia, plus the query). */
+.run-node-still .pl-dot--pulse {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-canvas .pl-dot--pulse {
+    animation: none;
+  }
 }
