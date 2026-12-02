@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.265.1] - 2026-12-02
+
+### Fixed
+- **The Docker image builds again (#5903).** The console typecheck in the image build could not find the theme preset list that `set_theme` added, which stopped the v0.265.0 image and GitHub release. The build now copies that file in.
+
 ## [0.265.0] - 2026-12-02
 
 ### Added

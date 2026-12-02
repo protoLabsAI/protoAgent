@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.265.1",
+    "date": "2026-12-02",
+    "changes": [
+      "The Docker image builds again (#5903)."
+    ]
+  },
+  {
     "version": "v0.265.0",
     "date": "2026-12-02",
     "changes": [
