@@ -236,7 +236,7 @@ export function groupHomeKey(a: Pick<FleetAgent, "remote" | "group">, groupIds: 
 export function groupNameError(raw: string, groups: readonly { id: string; name: string }[], exceptId?: string): string | null {
   const name = raw.trim();
   if (!name) return "Give the group a name.";
-  if (name.toLowerCase() === "remote") return '"Remote" is reserved for agents on paired machines.';
+  if (name.toLowerCase() === "remote") return '"Remote" is reserved for agents on paired computers.';
   if (groups.some((g) => g.id !== exceptId && g.name.toLowerCase() === name.toLowerCase()))
     return `There's already a group called "${name}".`;
   return null;
@@ -265,7 +265,7 @@ export function fleetRowBadges(
   if (auth) badges.push({ key: "status", label: auth.label, status: auth.status, title: auth.title });
   if (a.host) badges.push({ key: "main", label: "Main", status: "neutral", title: "The main agent on this computer" });
   else if (a.remote) badges.push({ key: "remote", label: "Remote", status: "neutral", title: "An agent on another computer, paired with this one" });
-  else if (isDelegate) badges.push({ key: "delegate", label: "Delegate", status: "info", title: "This agent can hand work to it" });
+  else if (isDelegate) badges.push({ key: "delegate", label: "Outside agent", status: "info", title: "This agent can hand work to it" });
   return badges;
 }
 
@@ -533,7 +533,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
           title: `Added ${name}`,
           message: "Registered, but it isn't reachable yet — it'll connect when it comes online.",
         })
-      : toast({ tone: "success", title: `Added ${name}`, message: `${name} joined the fleet.` });
+      : toast({ tone: "success", title: `Added ${name}`, message: `${name} is now one of your agents.` });
 
   // …or join the fleet outright (ADR 0042 §I): the remote becomes a SWITCHABLE member —
   // a slug window, console + A2A reverse-proxied through this hub.
@@ -722,11 +722,11 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                 disabled={enableDelegates.isPending || addDelegate.isPending}
                 onClick={() => enableDelegates.mutate(needsEnable)}
                 data-testid="enable-delegates">
-                {enableDelegates.isPending ? "Enabling…" : "Enable delegates on this agent"}
+                {enableDelegates.isPending ? "Enabling…" : "Turn on outside agents for this agent"}
               </Button>
             }
           >
-            This agent can't hold delegates yet — the delegates plugin isn't enabled on it.
+            This agent can't use outside agents yet. Turn them on to continue.
           </Alert>
         ) : null}
         {/* The keyboard reorder path's announcer (#3197). Visually hidden, but clipped rather than
@@ -737,7 +737,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
           {announcement}
         </p>
         {fleet.isLoading ? (
-          <Empty>Loading the fleet…</Empty>
+          <Empty>Loading agents…</Empty>
         ) : agents.length === 0 ? (
           <Empty
             title="No agents yet"
@@ -975,7 +975,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                           onClick={() => openEdit(a)}>
                           <Pencil size={14} />
                         </Button>
-                        <Button icon variant="ghost" title="Remove from this fleet (the remote agent is untouched)"
+                        <Button icon variant="ghost" title="Remove from your agents (the agent on the other computer isn't changed)"
                           disabled={removeMember.isPending}
                           onClick={() => removeMember.mutate(a)}>
                           <Trash2 size={14} />
@@ -1105,7 +1105,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                       : "Adding…"
                     : editingId
                       ? "Save changes"
-                      : "Add to fleet"}
+                      : "Add agent"}
                 </Button>
               </div>
             </form>
@@ -1134,7 +1134,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                         onClick={() => openPair(d)}>
                         <KeyRound size={14} aria-hidden /> Pair…
                       </Button>
-                      <Button icon variant="ghost" title="Add to this fleet without a token (a switchable remote member — for an open remote)"
+                      <Button icon variant="ghost" title="Add without an access token (only for an agent that doesn't need one)"
                         disabled={addMember.isPending}
                         onClick={() => addMember.mutate(d)}>
                         <Plus size={14} />
@@ -1192,14 +1192,14 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
             (#2384). Now Remove retires the agent and leaves every byte on disk. */}
         <p>
           {purge
-            ? "Stops the agent, removes it from the fleet, and deletes its workspace — chats, knowledge, tasks and config. This cannot be undone."
-            : "Stops the agent and removes it from the fleet. Its workspace stays on disk, so nothing is lost."}
+            ? "Stops the agent, removes it from your agents, and deletes its data — chats, knowledge, tasks and settings. This cannot be undone."
+            : "Stops the agent and removes it from your agents. Its data stays on this computer, so nothing is lost."}
         </p>
         <Switch
           className="fleet-purge"
           checked={purge}
           onCheckedChange={setPurge}
-          label="Also delete its workspace data (irreversible)"
+          label="Also delete its data (can't be undone)"
         />
       </ConfirmDialog>
     </section>

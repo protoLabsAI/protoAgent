@@ -502,7 +502,7 @@ test("a member that IS a delegate can be unlinked from its row (#2266)", async (
 
   await openAgents(page);
   const ava = page.locator(".fleet-row", { hasText: "ava" });
-  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Delegate"); // the state badge
+  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Outside agent"); // the state badge
   await ava.getByRole("button", { name: "Stop handing work to ava" }).click();
 
   await expect.poll(() => deleted).toBe("ava"); // removal lands on the FOCUSED agent's registry
@@ -549,7 +549,7 @@ test("host without delegates: add → 404 → Enable delegates → retried add s
     .click();
 
   const error = page.locator(".pl-alert--error");
-  await expect(error).toContainText("can't hold delegates");
+  await expect(error).toContainText("can't use outside agents");
   await page.getByTestId("enable-delegates").click();
 
   await expect.poll(() => enablePosts).toBe(1); // delegates enabled via the dedicated endpoint
@@ -584,7 +584,7 @@ test("discover → add to fleet → switch into the remote member (ADR 0042 §I)
   const found = page.locator(".fleet-row--found", { hasText: "remy" });
   await expect(found).toBeVisible();
 
-  await found.getByRole("button", { name: "Add to this fleet without a token (a switchable remote member — for an open remote)" }).click();
+  await found.getByRole("button", { name: "Add without an access token (only for an agent that doesn't need one)" }).click();
 
   // …and it leaves the found list: an agent that's already a member must not keep offering
   // "Add to this fleet", which would 400. (The re-scan satisfies this too — the point of the
@@ -610,7 +610,7 @@ test("discover → add to fleet → switch into the remote member (ADR 0042 §I)
   // console first — the member window we navigated into doesn't carry the Box group.
   await openAgents(page);
   await page.locator(".fleet-row", { hasText: "remy" })
-    .getByRole("button", { name: /Remove from this fleet/ }).click();
+    .getByRole("button", { name: /Remove from your agents/ }).click();
   await expect(page.locator(".fleet-row", { hasText: "remy" })).toHaveCount(0);
 });
 
@@ -705,9 +705,9 @@ test("Add a remote by URL: a token to a plain-http LAN address needs the same op
   await expect(form.getByRole("alert")).toHaveCount(0);
   await form.getByLabel(/Token/).fill("s3cret");
   await expect(form.getByRole("alert")).toContainText("unencrypted on your network");
-  await expect(form.getByRole("button", { name: "Add to fleet" })).toBeDisabled();
+  await expect(form.getByRole("button", { name: "Add agent" })).toBeDisabled();
   await form.getByText("I trust this network — send it unencrypted").click();
-  await expect(form.getByRole("button", { name: "Add to fleet" })).toBeEnabled();
+  await expect(form.getByRole("button", { name: "Add agent" })).toBeEnabled();
   // A tailnet URL clears the question (and the consent — it was for another host).
   await form.getByLabel("URL").fill("http://100.64.1.2:7870");
   await expect(form.getByRole("alert")).toHaveCount(0);

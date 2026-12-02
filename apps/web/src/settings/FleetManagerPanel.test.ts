@@ -536,9 +536,9 @@ describe("groupNameError — the spec's rename rules + error copy", () => {
     expect(groupNameError("   ", groups)).toBe("Give the group a name.");
   });
 
-  it("reserves 'Remote' (case-insensitive) for paired machines", () => {
-    expect(groupNameError("Remote", groups)).toBe('"Remote" is reserved for agents on paired machines.');
-    expect(groupNameError("remote", groups)).toBe('"Remote" is reserved for agents on paired machines.');
+  it("reserves 'Remote' (case-insensitive) for paired computers", () => {
+    expect(groupNameError("Remote", groups)).toBe('"Remote" is reserved for agents on paired computers.');
+    expect(groupNameError("remote", groups)).toBe('"Remote" is reserved for agents on paired computers.');
   });
 
   it("rejects a duplicate (case-insensitive) with the name echoed back", () => {
@@ -679,7 +679,7 @@ describe("FleetGroupsPanel — desktop group cards", () => {
     setInput(input, "Remote");
     keydown(input, "Enter");
     await flush();
-    expect(err()).toBe('"Remote" is reserved for agents on paired machines.');
+    expect(err()).toBe('"Remote" is reserved for agents on paired computers.');
 
     setInput(input, "Personal");
     keydown(input, "Enter");
@@ -997,7 +997,7 @@ describe("fleetRowBadges — at most two badges per row, in priority order", () 
   });
 
   it("badges a local delegate, and a plain local member not at all", () => {
-    expect(fleetRowBadges({}, true).map((b) => b.label)).toEqual(["Delegate"]);
+    expect(fleetRowBadges({}, true).map((b) => b.label)).toEqual(["Outside agent"]);
     expect(fleetRowBadges({}, false)).toEqual([]);
   });
 
@@ -1089,7 +1089,7 @@ describe("FleetManagerPanel — the roster's visible text", () => {
   it('shows at most two badges per row — "Main" on the host, status then Remote, Delegate', async () => {
     await mountManager();
     expect(badges("atlas")).toEqual(["Main"]); // the active host: no "active", no version badge
-    expect(badges("nova")).toEqual(["Delegate"]); // version skew is NOT a badge any more
+    expect(badges("nova")).toEqual(["Outside agent"]); // version skew is NOT a badge any more
     expect(badges("orion")).toEqual([]);
     expect(badges("pulsar")).toEqual(["paired", "Remote"]); // a remote delegate: still two
     for (const li of document.querySelectorAll(".fleet-row")) {
