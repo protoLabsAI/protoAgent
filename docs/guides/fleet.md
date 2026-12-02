@@ -190,6 +190,8 @@ Open **Settings → Fleet** to create, start, stop, rename, or remove members.
 when mDNS is enabled. **mDNS is off by default**; enable **Local network discovery** under
 **Network & ports** to advertise and browse LAN agents. This does not affect the
 local roster, which reads your members from disk.
+**Computer settings**, beside it on Agents, holds this computer's settings: start
+at sign-in, stay awake, the memory limit, and agent health checks and restarts.
 
 For quick start/stop controls, press **⌘⇧K → Fleet Room**. Only other local
 members have these controls; the host, remote members, and the agent serving

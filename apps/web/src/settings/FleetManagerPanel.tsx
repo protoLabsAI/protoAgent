@@ -1,7 +1,7 @@
 import "../fleet/fleet.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, ChevronUp, Folder, GripVertical, KeyRound, Link2, Pencil, Play, Plus, Radar, Server, Square, Star, Trash2, Unlink2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, Folder, GripVertical, KeyRound, Link2, Monitor, Pencil, Play, Plus, Radar, Server, Square, Star, Trash2, Unlink2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge, Button, Card, Empty } from "@protolabsai/ui/primitives";
@@ -59,6 +59,27 @@ export const BOX_RUNTIME_KEYS: string[] = [
   "fleet.discovery.mdns",
   "fleet.warm.max",
   "fleet.warm.grace_seconds",
+];
+
+/** The "Computer settings" button's field set (slice 6c): the settings that belong to this
+ * computer — start at sign-in, stay awake, the memory limit — then the agent health checks
+ * and restarts (shown nowhere else in the app). Order is the dialog's row order. Mixed
+ * scope: `runtime.autostart_on_boot` is agent-scoped, the other eleven host-scoped, so the
+ * QuickSetting splits its save per layer (ADR 0047, slice 6c0). Exported so the set is
+ * unit-tested without rendering the panel. */
+export const COMPUTER_SETTINGS_KEYS: string[] = [
+  "runtime.autostart_on_boot",
+  "runtime.stay_awake",
+  "runtime.memory_ceiling_mb",
+  "runtime.memory_ceiling_exit",
+  "fleet.health.enabled",
+  "fleet.health.interval_seconds",
+  "fleet.health.failure_threshold",
+  "fleet.health.restart_dead",
+  "fleet.health.max_attempts",
+  "fleet.health.window_seconds",
+  "fleet.health.backoff_seconds",
+  "fleet.member_restart_enabled",
 ];
 
 /** Resolve the host's durable autostart roster from the settings schema response. */
@@ -669,13 +690,12 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
         actions={
           <>
             {/* Box-runtime knobs — host-scoped box defaults, set right where you manage
-                the fleet (ADR 0047 D8 / 0048). */}
-            <QuickSetting
-              keys={BOX_RUNTIME_KEYS}
-              title="Network & ports"
-              label="Network and port settings"
-              icon={<Server size={15} />}
-            />
+                the fleet (ADR 0047 D8 / 0048). Visible labelled buttons (slice 6c): the
+                accessible name IS the visible text (WCAG 2.5.3). */}
+            <QuickSetting keys={BOX_RUNTIME_KEYS} title="Network & ports" icon={<Server size={15} />} showLabel />
+            {/* This computer's settings — sign-in start, stay awake, memory limit, agent
+                health checks and restarts — in one labelled place (slice 6c). */}
+            <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" icon={<Monitor size={15} />} showLabel />
             {/* The group editor (docs/design/fleet-switcher-groups.md): organize the switcher into
                 sections. A sibling view of the roster, so it rides the same FleetSurface toggle. */}
             {onGroups ? (

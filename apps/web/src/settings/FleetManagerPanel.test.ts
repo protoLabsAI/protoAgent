@@ -10,6 +10,7 @@ import fleetCss from "../fleet/fleet.css?raw";
 import fleetPanelSrc from "./FleetManagerPanel.tsx?raw";
 import {
   BOX_RUNTIME_KEYS,
+  COMPUTER_SETTINGS_KEYS,
   canAddRemote,
   canMove,
   defaultGroupName,
@@ -265,6 +266,30 @@ describe("BOX_RUNTIME_KEYS — the Box runtime chip's field set (#2880)", () => 
       "fleet.warm.max",
       "fleet.warm.grace_seconds",
     ]);
+  });
+});
+
+describe("COMPUTER_SETTINGS_KEYS — the Computer settings button's field set (slice 6c)", () => {
+  it("pins the four runtime fields, then the eight health and restart fields, in order", () => {
+    // QuickSetting renders keys in this order and silently skips misses — golden-pin it.
+    expect(COMPUTER_SETTINGS_KEYS).toEqual([
+      "runtime.autostart_on_boot",
+      "runtime.stay_awake",
+      "runtime.memory_ceiling_mb",
+      "runtime.memory_ceiling_exit",
+      "fleet.health.enabled",
+      "fleet.health.interval_seconds",
+      "fleet.health.failure_threshold",
+      "fleet.health.restart_dead",
+      "fleet.health.max_attempts",
+      "fleet.health.window_seconds",
+      "fleet.health.backoff_seconds",
+      "fleet.member_restart_enabled",
+    ]);
+  });
+
+  it("shares no key with the Network & ports set", () => {
+    expect(COMPUTER_SETTINGS_KEYS.filter((k) => BOX_RUNTIME_KEYS.includes(k))).toEqual([]);
   });
 });
 
@@ -1108,8 +1133,8 @@ describe("FleetManagerPanel — the roster's visible text", () => {
     expect(button("nova", "Stop handing work to nova")).toBeTruthy();
     expect(button("pulsar", "Stop handing work to pulsar")).toBeTruthy();
     expect(button("pulsar", "Re-pair using a fresh code from the other agent")).toBeTruthy();
-    const chip = container.querySelector('button[aria-label="Network and port settings"]');
-    expect(chip?.getAttribute("title")).toBe("Network and port settings");
+    const chip = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Network & ports");
+    expect(chip).toBeTruthy();
   });
 
   it("words the mid-flow copy in plain language (a discovered agent, the add form, an unpaired remote)", async () => {

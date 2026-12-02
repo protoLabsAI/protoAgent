@@ -61,9 +61,17 @@ test("Fleet tab lists the host (Main) + peers, host active by default", async ({
     expect(await row.locator(".pl-badge").count()).toBeLessThanOrEqual(2);
   }
   // The header chip names what it holds.
-  await page.getByRole("button", { name: "Network and port settings" }).click();
+  await page.getByRole("button", { name: "Network & ports" }).click();
   await expect(page.getByRole("dialog", { name: "Network & ports" })).toBeVisible();
   await page.keyboard.press("Escape");
+  // Closing hands focus back to the opener; the sibling Computer settings button opens from the keyboard.
+  await expect(page.getByRole("button", { name: "Network & ports" })).toBeFocused();
+  const computer = page.getByRole("button", { name: "Computer settings" });
+  await computer.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Computer settings" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(computer).toBeFocused();
   await expect(page.locator(".fleet-row", { hasText: "ava" })).toBeVisible();
   await expect(page.locator(".fleet-row", { hasText: "roxy" })).toBeVisible();
   // The host row has no stop/remove (can't act on itself); peers do.

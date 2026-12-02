@@ -5,7 +5,7 @@ import { Dialog, useToast } from "@protolabsai/ui/overlays";
 import { PanelHeader } from "@protolabsai/ui/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Save, Settings2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { api } from "../lib/api";
@@ -24,6 +24,7 @@ import { fieldVisible } from "./visibility";
 //
 //   <QuickSetting keys={["skills.scope"]} title="Skill sharing" />
 //   <QuickSetting keys={["model.temperature", "model.max_tokens"]} title="Model tuning" />
+//   <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" showLabel />
 
 export function QuickSetting({
   keys,
@@ -32,6 +33,7 @@ export function QuickSetting({
   icon,
   deepLink,
   summaryKey,
+  showLabel,
 }: {
   keys: string[];
   title?: string;
@@ -44,8 +46,33 @@ export function QuickSetting({
   /** When set, the trigger renders as a CHIP showing this field's current value
    * (e.g. the model alias on the chat composer) instead of an icon-only button. */
   summaryKey?: string;
+  /** When set, the trigger is a ghost Button showing the icon AND the title as visible
+   * text. Its accessible name comes from that text (WCAG 2.5.3 label-in-name), so no
+   * aria-label/title override is applied — `label` is ignored in this mode. */
+  showLabel?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // The DS Dialog traps focus while open but never returns it to the opener on close (and
+  // this dialog unmounts outright), so focus would fall to <body>. Remember the trigger on
+  // open and hand focus back to it on close — unless something else (e.g. a deep link's
+  // navigation) already took focus.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open || !openerRef.current) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    const lost = () => !document.activeElement || document.activeElement === document.body;
+    if (opener.isConnected && lost()) opener.focus();
+    // A backdrop mousedown can blur the restored trigger after this effect; repair it.
+    const frame = requestAnimationFrame(() => {
+      if (opener.isConnected && lost()) opener.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  const openDialog = (e: { currentTarget: HTMLElement }) => {
+    openerRef.current = e.currentTarget;
+    setOpen(true);
+  };
   // Only fetch the (cached) schema when a chip summary is requested.
   const schema = useQuery({ ...settingsSchemaQuery(), enabled: Boolean(summaryKey) });
   const summary = summaryKey
@@ -55,13 +82,18 @@ export function QuickSetting({
 
   return (
     <>
-      {summaryKey ? (
-        <Button variant="ghost" size="sm" type="button" title={tip} aria-label={tip} onClick={() => setOpen(true)}>
+      {showLabel ? (
+        <Button variant="ghost" type="button" onClick={openDialog}>
+          {icon ?? <Settings2 size={15} />}
+          {title}
+        </Button>
+      ) : summaryKey ? (
+        <Button variant="ghost" size="sm" type="button" title={tip} aria-label={tip} onClick={openDialog}>
           {icon ?? <Settings2 size={14} />}
           <span className="quick-setting-summary">{summary != null && summary !== "" ? String(summary) : title}</span>
         </Button>
       ) : (
-        <Button icon variant="ghost" type="button" title={tip} aria-label={tip} onClick={() => setOpen(true)}>
+        <Button icon variant="ghost" type="button" title={tip} aria-label={tip} onClick={openDialog}>
           {icon ?? <Settings2 size={15} />}
         </Button>
       )}
