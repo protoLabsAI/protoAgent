@@ -86,6 +86,9 @@ test("opening from the header drawer's Settings item shows the same dialog + the
   // The This computer group (host console) — Configuration is GONE (host fields are inline in the Agent group).
   await expect(sidenav.getByRole("tab", { name: "Status", exact: true })).toBeVisible();
   await expect(sidenav.getByRole("tab", { name: "Configuration", exact: true })).toHaveCount(0);
+  // The pane's title matches its menu label (Settings readability, slice 2b2).
+  await sidenav.getByRole("tab", { name: "Status", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Status", exact: true })).toBeVisible();
   // Fleet section shows the agents panel; Telemetry renders the dashboard.
   await sidenav.getByRole("tab", { name: "Agents", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
@@ -336,7 +339,7 @@ test("the mobile section picker keeps the full navigation order", async ({ page 
   ]);
   await page.getByRole("menuitemradio", { name: "Copy & move", exact: true }).click();
   await expect(picker).toContainText("Copy & move");
-  await expect(page.getByRole("heading", { name: "Snapshot", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Copy & move", exact: true })).toBeVisible();
   await picker.click();
   await page.keyboard.press("Escape");
   await expect(picker).toBeFocused();

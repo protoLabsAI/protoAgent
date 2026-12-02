@@ -16,7 +16,7 @@ async function openSnapshot(page) {
 
 test("opens on the review: what must be re-supplied, and what was scrubbed", async ({ page }) => {
   await openSnapshot(page);
-  await expect(page.getByRole("heading", { name: "Snapshot" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Copy & move", exact: true })).toBeVisible();
 
   // Credentials the target needs — names only, and set-here vs merely-declared distinguished.
   await expect(page.getByText("model.api_key")).toBeVisible();

@@ -30,7 +30,7 @@ function StatusBody() {
   return (
     <>
       <PanelHeader
-        title="Overview"
+        title="Status"
         kicker={`${runtime.model?.name || "model not configured"}${runtime.version ? ` · v${runtime.version}` : ""}`}
       />
       <div className="stage-body">
