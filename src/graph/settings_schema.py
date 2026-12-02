@@ -1612,7 +1612,9 @@ FIELDS: list[Field] = [
           description="Base URL of the SearXNG service you run."),
     Field("web.extract_provider", "web_extract_provider", "Extract provider", "select", "Web",
           options=["none", "firecrawl", "tavily"],
-          description="Page extraction provider selection. Tool integration is pending. Keep API keys in environment variables."),
+          description="Where fetch_url sends pages to read their rendered text. If the chosen provider fails, the plain "
+                      "fetch answers instead. Keys come from the FIRECRAWL_API_KEY or TAVILY_API_KEY environment "
+                      "variable."),
     Field("spend_cap.enabled", "spend_cap_enabled", "Cap unattended spend", "bool", "Spend cap",
           description="Pause all unattended turns at either daily hard limit until an operator answers the decision."),
     Field("spend_cap.daily_cost_hard_limit", "spend_cap_daily_cost_hard_limit", "Daily cost hard limit (USD)",

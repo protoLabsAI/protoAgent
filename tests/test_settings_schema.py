@@ -864,6 +864,13 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "",
     ),
     (
+        "web.extract_provider", "Extract provider",
+        "Where fetch_url sends pages to read their rendered text. If the chosen provider fails, the plain "
+        "fetch answers instead. Keys come from the FIRECRAWL_API_KEY or TAVILY_API_KEY environment "
+        "variable.",
+        "",
+    ),
+    (
         "spend_cap.daily_cost_soft_limit", "Daily cost soft limit (USD)",
         "Send one notification a day when unattended cost passes this amount, before the hard limit pauses "
         "work. Set 0 for no notification.",
