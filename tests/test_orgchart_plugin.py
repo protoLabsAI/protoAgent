@@ -727,6 +727,26 @@ def test_empty_overlay_can_actually_hide():
     assert "Everything is filtered out" in js
 
 
+def test_empty_state_is_a_top_strip_not_a_centered_overlay():
+    """The self node always sits at the canvas center, so a full-canvas centered empty
+    message printed over its name and role. It is a top-anchored strip instead, still
+    click-through for panning except its Show all button."""
+    import re
+
+    _js, css, _html = _view_files()
+    rule = re.search(r"^\.empty \{([^}]*)\}", css, re.M)
+    assert rule, "the .empty rule is missing"
+    body = rule.group(1)
+    assert "place-content: center" not in body and "inset: 0" not in body
+    assert "top: 10px" in body and "left: 50%" in body and "translateX(-50%)" in body
+    assert "display: flex" in body and "flex-wrap: wrap" in body
+    assert "pointer-events: none" in body
+    assert "var(--bg-raised)" in body and "var(--border)" in body
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", body)
+    assert ".empty button { pointer-events: auto;" in css
+    assert ".empty[hidden] { display: none; }" in css
+
+
 def test_leaves_group_under_their_owner_and_fold_but_work_never_hides():
     # Josh 10-25: one shared leaf column fanned every agent's coders into one stack; with
     # projectManager's eight coders crawled it became unreadable. The view lays out a tree
