@@ -1,0 +1,1 @@
+- **Clearer tracing and plugin settings.** Explain tracing credentials and URLs, media access and link lifetimes, and desktop plugin dependencies in plain language, with technical details in Info.

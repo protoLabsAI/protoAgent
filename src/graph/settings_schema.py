@@ -1697,24 +1697,25 @@ FIELDS: list[Field] = [
         "Send traces to Langfuse",
         "bool",
         "Tracing",
-        "Emit the per-turn trace tree (tool calls, model calls, subagent spans) to Langfuse "
-        "so a telemetry row can deep-link to its trace. Needs the key pair below. "
-        "LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY in the environment still win — an "
-        "env-configured deploy traces whether or not this is on.",
+        "Send each turn's tool calls, model calls and helper agent activity to Langfuse. Usage records "
+        "can then link to their detailed trace. Requires the key pair below. Keys set through "
+        "environment variables take priority and enable tracing even when this is off.",
+        info="Environment overrides: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY.",
         restart=True,
     ),
     Field(
         "tracing.host",
         "tracing_host",
-        "Langfuse host",
+        "Langfuse URL",
         "string",
         "Tracing",
-        "Base URL of the Langfuse instance to send to, e.g. https://cloud.langfuse.com. "
-        "Blank falls back to http://host.docker.internal:3001, which only resolves inside the "
-        "bundled Docker compose — a desktop-launched agent needs a real URL here, or a "
-        "LANGFUSE_HOST in the environment, which blank falls back to first. Applies to the key "
-        "pair below; credentials from LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY use "
-        "LANGFUSE_HOST instead and never this (#3039).",
+        "Langfuse service URL, such as https://cloud.langfuse.com. Leave blank to use the URL from the "
+        "environment first, then the bundled Docker address. That default works only inside the bundled "
+        "Docker setup. An agent started from the desktop needs a reachable URL here or in the "
+        "environment. This setting applies only to the keys below. Keys supplied through the "
+        "environment always use the environment's URL, never this setting.",
+        info="Blank fallback: LANGFUSE_HOST, then http://host.docker.internal:3001. Credentials from "
+        "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY use LANGFUSE_HOST exclusively. See issue #3039.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
         # Where every trace (prompts, tool output) is sent — same reason as model.api_base.
@@ -1726,7 +1727,8 @@ FIELDS: list[Field] = [
         "Langfuse public key",
         "secret",
         "Tracing",
-        "Stored in secrets.yaml, never echoed back. Leave blank to keep the stored value.",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        info="Stored in secrets.yaml.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
     ),
@@ -1736,7 +1738,8 @@ FIELDS: list[Field] = [
         "Langfuse secret key",
         "secret",
         "Tracing",
-        "Stored in secrets.yaml, never echoed back. Leave blank to keep the stored value.",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        info="Stored in secrets.yaml.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
     ),
@@ -1785,9 +1788,10 @@ FIELDS: list[Field] = [
         "Serve media without auth",
         "bool",
         "Media",
-        "Expose /media/<file> (tool-generated images/audio/video) without any credential. "
-        "Off (default) = each file is reachable only via its signed URL or a bearer — the "
-        "default-deny gate holds. Turn on only when the whole store should be public.",
+        "Let anyone open images, audio and video created by tools, without signing in. Off, the "
+        "default: each file opens only through its signed link or with an access token. Turn this on "
+        "only if every saved media file should be public.",
+        info="Path: /media/<file>.",
     ),
     Field(
         "media.retention_days",
@@ -1804,9 +1808,10 @@ FIELDS: list[Field] = [
         "Remote file-link lifetime (seconds)",
         "number",
         "Media",
-        "How long a file link handed to an A2A peer or /v1 client stays valid (default "
-        "604800 = 7 days, at most 31536000 = a year; 0 = never expire). The console's own "
-        "inline links never expire.",
+        "How long a file link given to outside agents or model clients stays valid. The default is "
+        "604,800 seconds (7 days). The maximum is 31,536,000 seconds (1 year). Set 0 to never expire. "
+        "Links shown in the console never expire.",
+        info="Applies to A2A peers and /v1 clients.",
         minimum=0,
         maximum=31536000,
     ),
@@ -2393,9 +2398,11 @@ FIELDS: list[Field] = [
         "Install unbundled plugin deps (desktop)",
         "bool",
         "Plugins",
-        "Let the packaged desktop app install a plugin's declared pip deps as pure-Python "
-        "wheels into a writable per-instance dir (ADR 0093), instead of refusing them. Off by "
-        "default — installing packages runs code on import. No effect outside the frozen app.",
+        "Let the desktop app install the Python packages a plugin needs, instead of refusing them. "
+        "Packages are installed in a folder for this agent. Off by default, because installed packages "
+        "can run code. Has no effect outside the packaged desktop app.",
+        info="Installs declared pip dependencies as pure-Python wheels into a per-instance folder. See ADR "
+        "0093.",
     ),
     # ── Project onboarding (#2555) ───────────────────────────────────────────
     Field(

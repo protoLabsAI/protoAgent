@@ -1036,6 +1036,56 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "Quiet time before generating a session gist.",
         "",
     ),
+    # Settings readability 3d: Tracing and Plugins field text.
+    (
+        "tracing.enabled", "Send traces to Langfuse",
+        "Send each turn's tool calls, model calls and helper agent activity to Langfuse. Usage records "
+        "can then link to their detailed trace. Requires the key pair below. Keys set through "
+        "environment variables take priority and enable tracing even when this is off.",
+        "Environment overrides: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY.",
+    ),
+    (
+        "tracing.host", "Langfuse URL",
+        "Langfuse service URL, such as https://cloud.langfuse.com. Leave blank to use the URL from the "
+        "environment first, then the bundled Docker address. That default works only inside the bundled "
+        "Docker setup. An agent started from the desktop needs a reachable URL here or in the "
+        "environment. This setting applies only to the keys below. Keys supplied through the "
+        "environment always use the environment's URL, never this setting.",
+        "Blank fallback: LANGFUSE_HOST, then http://host.docker.internal:3001. Credentials from "
+        "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY use LANGFUSE_HOST exclusively. See issue #3039.",
+    ),
+    (
+        "tracing.public_key", "Langfuse public key",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        "Stored in secrets.yaml.",
+    ),
+    (
+        "tracing.secret_key", "Langfuse secret key",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        "Stored in secrets.yaml.",
+    ),
+    (
+        "media.public", "Serve media without auth",
+        "Let anyone open images, audio and video created by tools, without signing in. Off, the "
+        "default: each file opens only through its signed link or with an access token. Turn this on "
+        "only if every saved media file should be public.",
+        "Path: /media/<file>.",
+    ),
+    (
+        "media.remote_link_ttl_s", "Remote file-link lifetime (seconds)",
+        "How long a file link given to outside agents or model clients stays valid. The default is "
+        "604,800 seconds (7 days). The maximum is 31,536,000 seconds (1 year). Set 0 to never expire. "
+        "Links shown in the console never expire.",
+        "Applies to A2A peers and /v1 clients.",
+    ),
+    (
+        "plugins.allow_unbundled_deps", "Install unbundled plugin deps (desktop)",
+        "Let the desktop app install the Python packages a plugin needs, instead of refusing them. "
+        "Packages are installed in a folder for this agent. Off by default, because installed packages "
+        "can run code. Has no effect outside the packaged desktop app.",
+        "Installs declared pip dependencies as pure-Python wheels into a per-instance folder. See ADR "
+        "0093.",
+    ),
 ])
 def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
