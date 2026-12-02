@@ -120,12 +120,22 @@ function QuickSettingDialog({
     [fields, currentValues],
   );
 
-  // Save to the host layer iff every edited field is host-scoped (a mixed set is
-  // unusual for a quick-set; default to the agent leaf then).
-  const layer = fields.length && fields.every((f) => f.scope === "host") ? "host" : "agent";
-
+  // Each edit lands in its OWN field's layer (ADR 0047): a host-scoped field writes the
+  // host layer, an agent-scoped one the agent leaf. A dialog mixing both (e.g. "Computer
+  // settings") splits into one /api/settings call per layer; a single-scope dialog sends
+  // exactly one request, as before. Same split as SettingsCategory's host-console save.
   const save = useMutation({
-    mutationFn: () => api.saveSettings(dirty, layer),
+    mutationFn: async () => {
+      const scopeOf = (k: string) => fields.find((f) => f.key === k)?.scope ?? "agent";
+      const hostU: Record<string, unknown> = {};
+      const agentU: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(dirty)) (scopeOf(k) === "host" ? hostU : agentU)[k] = v;
+      const rs = await Promise.all([
+        ...(Object.keys(hostU).length ? [api.saveSettings(hostU, "host")] : []),
+        ...(Object.keys(agentU).length ? [api.saveSettings(agentU, "agent")] : []),
+      ]);
+      return { ok: rs.every((r) => r.ok), messages: rs.flatMap((r) => r.messages) };
+    },
     onSuccess: (r) => {
       if (!r.ok) {
         toast({ tone: "error", title: "Save failed", message: r.messages.join(" · ") });

@@ -614,8 +614,15 @@ export const SETTINGS_SCHEMA = [
     ],
   },
   {
-    section: "Runtime",
+    section: "Background",
     category: "Behavior",
+    fields: [
+      { key: "background.retention_days", label: "Finished job retention (days)", type: "number", section: "Background", restart: true, description: "", options: [], value: 0, default: 0, minimum: 0, scope: "agent", source: "agent" },
+    ],
+  },
+  {
+    section: "Runtime",
+    category: "Box",
     fields: [
       { key: "runtime.autostart_on_boot", label: "Start this agent when you sign in", type: "bool", section: "Runtime", restart: true, description: "Start this agent when you sign in to this computer.", info: "Installs or removes a macOS LaunchAgent.", options: [], value: false, default: false, scope: "agent", source: "agent" },
     ],

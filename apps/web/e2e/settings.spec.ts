@@ -78,7 +78,7 @@ test("the settings dialog lists the domain groups (host, no scope toggle)", asyn
   await expect(page.getByTestId("starter-save")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Save & apply", exact: true })).toBeVisible();
   await expect(page.locator(".pl-accordion__title").first()).toBeVisible();
-  expect(await page.locator(".pl-accordion__title").allTextContents()).toEqual(["Starter prompts", "Compaction", "Runtime"]);
+  expect(await page.locator(".pl-accordion__title").allTextContents()).toEqual(["Starter prompts", "Compaction", "Background"]);
 });
 
 // Settings readability, slice 2d — the regrouped menu, read GROUP BY GROUP: each named heading
@@ -224,7 +224,7 @@ test("a restart-flagged Behavior field shows the restart banner", async ({ page 
   await section(page, "Behavior");
   await expect(page.locator(".settings-banner")).toHaveCount(0);
   await expandAllGroups(page);
-  await page.locator('.setting-row[data-key="runtime.autostart_on_boot"] .pl-switch').click();
+  await page.locator('.setting-row[data-key="background.retention_days"] input').fill("1");
   await expect(page.locator(".settings-banner")).toContainText("restart");
 });
 
