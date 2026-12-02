@@ -625,6 +625,21 @@ test("discovered row: Pair… is primary; the code formats as typed; pairing add
   const code = dialog.getByTestId("fleet-pair-code");
   await expect(code).toBeFocused();
   await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
+  await expect(dialog.locator(".setting-desc")).toContainText("Settings ▸ Paired devices ▸ Pair an agent and type the code it shows. It expires in 5 minutes.");
+  const command = page.getByText("Or run protoagent pair on that computer.");
+  await expect(command).not.toBeVisible();
+  const info = dialog.getByRole("button", { name: "More about pairing an agent" });
+  // Reach help through the keyboard, past the network checkbox and URL field.
+  await code.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(info).toBeFocused();
+  await info.press("Enter");
+  await expect(command).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(command).not.toBeVisible();
+  await expect(info).toBeFocused();
+  await expect(dialog).toBeVisible();
   // Lower-case with a space in it — the field upper-cases and re-dashes as it goes.
   await code.pressSequentially("7kq2m x9d4p");
   await expect(code).toHaveValue("7KQ2M-X9D4P");
@@ -635,7 +650,7 @@ test("discovered row: Pair… is primary; the code formats as typed; pairing add
   await dialog.getByRole("button", { name: "Pair", exact: true }).click();
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("remy joined the fleet.")).toBeVisible();
+  await expect(page.getByText("remy is now one of your agents.")).toBeVisible();
   expect(pairBody).toEqual({ url: "http://192.168.5.50:7871", code: "7KQ2M-X9D4P", allow_insecure: true });
   await expect(page.locator(".fleet-row--found", { hasText: "remy" })).toHaveCount(0);
   const member = page.locator(".fleet-row:not(.fleet-row--found)", { hasText: "http://192.168.5.50:7871" });
@@ -711,7 +726,7 @@ test("remote rows show the auth verdict; Re-pair re-tokens a rejected member in 
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await dialog.getByTestId("fleet-pair-code").fill("ABCDE-FGHIJ");
   await dialog.getByRole("button", { name: "Re-pair", exact: true }).click();
-  await expect(page.getByText("Its new token is stored on this hub.")).toBeVisible();
+  await expect(page.getByText("Its new access token is saved on this computer.")).toBeVisible();
   await expect(rex.getByTestId("fleet-auth-badge")).toHaveText("paired");
 });
 

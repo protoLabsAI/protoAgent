@@ -603,8 +603,11 @@ export function DevicesPanel() {
                     connects. It will require a token
                   </>
                 )}
-                ; one is generated now if you don&apos;t have one. It takes a restart. Undo it any time with
-                Agents ▸ Network &amp; ports ▸ Only this computer.
+                ; one is generated now if you don&apos;t have one. It takes a restart. To undo it, open
+                Agents ▸ Network &amp; ports, set Bind interface to this computer&apos;s own address, then restart.{" "}
+                <InfoButton label="undoing network access">
+                  This computer&apos;s own address is 127.0.0.1. Type it into Bind interface to stop other devices from reaching this agent.
+                </InfoButton>
               </p>
               <div className="devices-hosts">
                 {unreachable.available.map((a) => {

@@ -691,7 +691,7 @@ export const SETTINGS_SCHEMA = [
       { key: "secrets_manager.enabled", label: "Pull secrets from a manager", type: "bool", section: "Secrets manager", restart: false, description: "", options: [], value: true, default: false, scope: "agent", source: "agent" },
       { key: "secrets_manager.host", label: "Server URL", type: "string", section: "Secrets manager", restart: false, description: "", options: [], value: "https://us.infisical.com", default: "https://us.infisical.com", scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
       { key: "secrets_manager.project_id", label: "Project ID", type: "string", section: "Secrets manager", restart: false, description: "", options: [], value: "proj-1", default: "", scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
-      { key: "secrets_manager.client_secret", label: "Machine identity client secret", type: "secret", section: "Secrets manager", restart: false, description: "Stored in secrets.yaml, never echoed back.", options: [], value: "", is_set: true, scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
+      { key: "secrets_manager.client_secret", label: "Machine identity client secret", type: "secret", section: "Secrets manager", restart: false, description: "Saved in local secret storage and never shown back. You can set it as an environment variable instead. This ID and secret are the only secrets that must stay on this computer. Everything else can live in Infisical.", info: "Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.", options: [], value: "", is_set: true, scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
     ],
   },
 ];

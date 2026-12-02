@@ -5,14 +5,19 @@
 // 127.0.0.1, tailnet, console or Fleet panel. The panel is mounted for real; only the toast,
 // the popover and fetch are stubbed.
 
-import { act, createElement as h, type ReactNode } from "react";
+import { act, cloneElement, createElement as h, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@protolabsai/ui/overlays", () => ({
   useToast: () => () => "t1",
-  // Render the trigger plus the content inline so the address is inspectable without a portal.
-  Popover: ({ trigger, children }: { trigger: ReactNode; children: ReactNode }) => h("span", null, trigger, children),
+  // Render open content inline so the explanation is inspectable without a portal.
+  Popover: ({ trigger, children, open, onOpenChange }: {
+    trigger: ReactElement<{ onClick: () => void }>;
+    children: ReactNode;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+  }) => h("span", null, cloneElement(trigger, { onClick: () => onOpenChange(!open) }), open ? children : null),
 }));
 
 import { DevicesPanel } from "./DevicesPanel";
@@ -85,6 +90,7 @@ it("labels each address button by kind, with a unique accessible name and the ad
   expect(info.tabIndex).toBe(0);
   info.focus();
   expect(document.activeElement).toBe(info);
+  await act(async () => info.click());
   expect(step.textContent).toContain("Address: 100.64.0.5");
 });
 
@@ -92,11 +98,15 @@ it("explains the reach step in plain words", async () => {
   const step = await openReachStep();
   const text = step.textContent!;
   expect(text).toContain("and on this computer so this app keeps working");
-  expect(text).toContain("Undo it any time with Agents ▸ Network & ports ▸ Only this computer.");
+  expect(text).toContain("To undo it, open Agents ▸ Network & ports, set Bind interface to this computer's own address, then restart.");
   expect(text).toContain("A Tailscale address is the safer one to share");
   for (const word of [/localhost/i, /127\.0\.0\.1/, /tailnet/i, /console/i, /Fleet panel/i]) {
     expect(text).not.toMatch(word);
   }
+  const info = step.querySelector<HTMLButtonElement>('button[aria-label="More about undoing network access"]')!;
+  expect(info.tabIndex).toBe(0);
+  await act(async () => info.click());
+  expect(step.textContent).toContain("This computer's own address is 127.0.0.1. Type it into Bind interface to stop other devices from reaching this agent.");
 });
 
 it("an older server: listens on all connections instead of only this computer, and keeps the token clause", async () => {
