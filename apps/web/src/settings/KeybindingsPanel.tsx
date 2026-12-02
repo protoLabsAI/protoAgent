@@ -156,7 +156,7 @@ export function KeybindingsPanel() {
   return (
     <SettingsSubPanel
       label="keyboard"
-      title="Keyboard"
+      title="Keyboard shortcuts"
       kicker="rebind any registered shortcut — saved on this device"
       actions={
         <Button variant="ghost" size="sm" onClick={resetAll} disabled={overrideCount === 0}>

@@ -43,7 +43,7 @@ export function SecretsPanel() {
   return (
     <SettingsCategoryPanel
       category="Secrets"
-      title="Secrets manager"
+      title="Secrets"
       footer={({ values }) => <SecretsStatusCard overrides={secretsTestOverrides(values)} />}
     />
   );

@@ -286,4 +286,13 @@ describe("SecretsPanel ▸ Test connection", () => {
     expect(card.textContent).not.toContain("connected");
     expect(card.textContent).toContain(readFails ? "Couldn’t load" : "Authentication failed");
   });
+
+  it("titles the pane Secrets, matching its menu label, and keeps the fields + status card", async () => {
+    await mount();
+    const headings = [...container.querySelectorAll("h1,h2,h3")].map((el) => el.textContent?.trim());
+    expect(headings).toContain("Secrets");
+    expect(headings).not.toContain("Secrets manager");
+    expect(container.querySelector('[data-key="secrets_manager.enabled"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="secrets-status"]')).not.toBeNull();
+  });
 });

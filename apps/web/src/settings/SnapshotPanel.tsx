@@ -91,8 +91,8 @@ export function SnapshotPanel() {
 
   return (
     <SettingsSubPanel
-      label="Snapshot"
-      title="Snapshot"
+      label="Copy & move"
+      title="Copy & move"
       kicker="export this agent's definition — secret-free, portable"
       actions={
         <>

@@ -1,0 +1,1 @@
+- **More Settings pane titles match their menu labels.** Secrets, Status, Copy & move, and Keyboard shortcuts now use the same name in the pane title as in the Settings menu, so you can tell you opened the right pane.
