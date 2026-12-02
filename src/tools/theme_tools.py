@@ -10,15 +10,18 @@ for it and said so (warBoss, 2026-12-01).
 - ``preset`` — a built-in theme family from the design system (``dracula``, ``nord``,
   ``synthwave``…). The tool stores the family id, not its colors: the families live in
   TypeScript (``@protolabsai/ui/theming``), so the console expands ``preset`` into the
-  family's tokens for the mode when it applies the theme. ``THEME_FAMILIES`` below is
-  the id list; ``apps/web/src/lib/themePreset.test.ts`` fails when it drifts from the
-  design system.
+  family's tokens for the mode when it applies the theme. The id list is
+  ``theme_families.json``; ``apps/web/src/lib/themePreset.test.ts`` fails when it drifts
+  from the design system.
 - ``overrides`` — ``--pl-*`` CSS custom properties → values, layered over the preset
   (or over the design-system defaults when there is none). They are recorded as the
   blob's ``edits``, so the panel's light/dark toggle carries them across modes.
 
-After writing, the tool publishes ``theme.changed`` on the event bus; the console
-refetches ``/api/theme`` and repaints without a reload. The operator can always undo a
+Every write carries ``rev`` (a timestamp), a reset included (``{"rev": …}`` and nothing
+else). The console keeps an unsaved panel tweak over the saved theme on reload (#1762),
+so without a stamp it could not tell its own stale copy from a theme the agent set while
+no console was open; a ``rev`` it has not applied yet wins. After writing, the tool
+publishes ``theme.changed`` on the event bus and an open console repaints without a reload. The operator can always undo a
 look from Settings → Theme ("Reset to default"), so a poor choice is cheap — the tool
 validates shape, not taste.
 """
@@ -28,6 +31,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
+from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
@@ -35,39 +40,11 @@ from langchain_core.tools import tool
 log = logging.getLogger("protoagent.tools.theme")
 
 # Built-in theme families, in the design system's gallery order (THEME_FAMILIES in
-# @protolabsai/ui/theming). Kept in sync by apps/web/src/lib/themePreset.test.ts.
+# @protolabsai/ui/theming). The list is data the console test imports too
+# (apps/web/src/lib/themePreset.test.ts), which fails when the design system drifts.
+_FAMILIES_FILE = Path(__file__).with_name("theme_families.json")
 THEME_FAMILIES: dict[str, str] = {
-    # protoLabs
-    "protolabs": "The studio default: near-black or cool off-white, lavender and indigo",
-    "steel": "Cool zinc gray grounds with the brand accent",
-    "walnut": "Warm stone grounds with the brand accent; light is cream paper",
-    "midnight": "Deep slate-blue grounds with the brand accent",
-    "graphite": "True neutral grays with a monochrome accent",
-    "amber": "Stock grounds with an amber accent",
-    "teal": "Stock grounds with a teal accent",
-    "rose": "Stock grounds with a rose accent",
-    "ocean": "Stock grounds with a sky-blue accent",
-    "plum": "Stock grounds with a magenta-plum accent",
-    "forest": "Stock grounds with a leaf-green accent",
-    "claudia": "Warm charcoal or cream with a coral accent",
-    # Classics
-    "nord": "Arctic blue-gray with frost-blue accents",
-    "dracula": "Blue-violet night with purple, pink and neon green accents",
-    "solarized": "Deep teal and warm cream grounds with blue accents",
-    "gruvbox": "Warm retro browns and parchment with orange accents",
-    "catppuccin": "Soft pastels on indigo-gray, with mauve accents",
-    "rose-pine": "Muted purple dusk with rose, iris and foam accents",
-    "tokyo-night": "Deep navy with neon blue and magenta accents",
-    "one": "Cool slate grays with bright blue accents",
-    "everforest": "Soft forest greens on gray-green and paper grounds",
-    "kanagawa": "Ink-dark indigo and washi paper with wave-blue accents",
-    # Moods
-    "phosphor": "Green CRT terminal in the dark; green-bar printout paper in the light",
-    "paper": "Sepia paper with ink-blue accents; lamplit brown-black in the dark",
-    "turf": "A sports pitch: crimson on dark turf, or on pale grass",
-    "synthwave": "Hot magenta and cyan on a deep purple night; a pastel sunset in the light",
-    "abyss": "Teal bioluminescence on navy-black; sea-glass shallows in the light",
-    "sakura": "Blossom pink and charcoal ink on warm white; pink on plum-charcoal at night",
+    f["id"]: f["blurb"] for f in json.loads(_FAMILIES_FILE.read_text(encoding="utf-8"))
 }
 
 # The token groups the theme panel edits (color, radius, border width) plus the brand gradient.
@@ -94,6 +71,16 @@ def _read_theme() -> dict | None:
         log.warning("[theme] unreadable theme.json at %s", f)
         return None
     return blob if isinstance(blob, dict) else None
+
+
+def _rev() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _write(theme: dict) -> None:
+    f = _theme_path()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(theme, indent=2) + "\n", encoding="utf-8")
 
 
 def _publish(theme: dict | None) -> None:
@@ -136,7 +123,7 @@ def _parse_overrides(raw: Any) -> tuple[dict[str, str] | None, str | None]:
 
 
 def _summary(theme: dict | None) -> str:
-    if not theme:
+    if not theme or not (theme.get("preset") or theme.get("overrides")):
         return "the design-system default"
     parts = []
     if theme.get("preset"):
@@ -161,10 +148,7 @@ def set_theme(
     The console repaints right away. Call with no arguments to see your current theme
     and the preset list.
 
-    - preset: a built-in theme family id. protoLabs: protolabs, steel, walnut, midnight,
-      graphite, amber, teal, rose, ocean, plum, forest, claudia. Classics: nord, dracula,
-      solarized, gruvbox, catppuccin, rose-pine, tokyo-night, one, everforest, kanagawa.
-      Moods: phosphor, paper, turf, synthwave, abyss, sakura. Picking a preset starts a
+    - preset: a built-in theme family id (listed at the end). Picking a preset starts a
       fresh look (earlier custom colors are dropped unless you pass them again).
     - mode: "dark" or "light". Every preset has both. Empty keeps the current mode.
     - overrides: custom colors as {token: CSS value}, layered over the preset or over the
@@ -184,10 +168,9 @@ def set_theme(
     current = _read_theme()
 
     if reset:
-        f = _theme_path()
-        if f.exists():
-            f.unlink()
-        _publish(None)
+        blob = {"rev": _rev()}
+        _write(blob)
+        _publish(blob)
         return "Theme reset to the design-system default."
 
     preset = (preset or "").strip().lower().replace(" ", "-").replace("é", "e")
@@ -200,7 +183,7 @@ def set_theme(
     if not preset and not mode and not custom:
         presets = ", ".join(THEME_FAMILIES)
         return json.dumps(
-            {"current": _summary(current), "theme": current, "presets": presets},
+            {"current": _summary(current), "presets": presets},
             indent=1,
         )
 
@@ -234,11 +217,13 @@ def set_theme(
         theme["preset"] = family
         theme["edits"] = list(new_overrides)
 
-    f = _theme_path()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(theme, indent=2) + "\n", encoding="utf-8")
+    theme["rev"] = _rev()
+    _write(theme)
     _publish(theme)
     return f"Theme set: {_summary(theme)}. The console has repainted."
+
+
+set_theme.description += "\n\nPresets: " + ", ".join(THEME_FAMILIES) + "."
 
 
 def build_theme_tools() -> list:

@@ -1,0 +1,142 @@
+[
+  {
+    "id": "protolabs",
+    "group": "protoLabs",
+    "blurb": "The studio default: near-black or cool off-white, lavender and indigo"
+  },
+  {
+    "id": "steel",
+    "group": "protoLabs",
+    "blurb": "Cool zinc gray grounds with the brand accent"
+  },
+  {
+    "id": "walnut",
+    "group": "protoLabs",
+    "blurb": "Warm stone grounds with the brand accent; light is cream paper"
+  },
+  {
+    "id": "midnight",
+    "group": "protoLabs",
+    "blurb": "Deep slate-blue grounds with the brand accent"
+  },
+  {
+    "id": "graphite",
+    "group": "protoLabs",
+    "blurb": "True neutral grays with a monochrome accent"
+  },
+  {
+    "id": "amber",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with an amber accent"
+  },
+  {
+    "id": "teal",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with a teal accent"
+  },
+  {
+    "id": "rose",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with a rose accent"
+  },
+  {
+    "id": "ocean",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with a sky-blue accent"
+  },
+  {
+    "id": "plum",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with a magenta-plum accent"
+  },
+  {
+    "id": "forest",
+    "group": "protoLabs",
+    "blurb": "Stock grounds with a leaf-green accent"
+  },
+  {
+    "id": "claudia",
+    "group": "protoLabs",
+    "blurb": "Warm charcoal or cream with a coral accent"
+  },
+  {
+    "id": "nord",
+    "group": "Classics",
+    "blurb": "Arctic blue-gray with frost-blue accents"
+  },
+  {
+    "id": "dracula",
+    "group": "Classics",
+    "blurb": "Blue-violet night with purple, pink and neon green accents"
+  },
+  {
+    "id": "solarized",
+    "group": "Classics",
+    "blurb": "Deep teal and warm cream grounds with blue accents"
+  },
+  {
+    "id": "gruvbox",
+    "group": "Classics",
+    "blurb": "Warm retro browns and parchment with orange accents"
+  },
+  {
+    "id": "catppuccin",
+    "group": "Classics",
+    "blurb": "Soft pastels on indigo-gray, with mauve accents"
+  },
+  {
+    "id": "rose-pine",
+    "group": "Classics",
+    "blurb": "Muted purple dusk with rose, iris and foam accents"
+  },
+  {
+    "id": "tokyo-night",
+    "group": "Classics",
+    "blurb": "Deep navy with neon blue and magenta accents"
+  },
+  {
+    "id": "one",
+    "group": "Classics",
+    "blurb": "Cool slate grays with bright blue accents"
+  },
+  {
+    "id": "everforest",
+    "group": "Classics",
+    "blurb": "Soft forest greens on gray-green and paper grounds"
+  },
+  {
+    "id": "kanagawa",
+    "group": "Classics",
+    "blurb": "Ink-dark indigo and washi paper with wave-blue accents"
+  },
+  {
+    "id": "phosphor",
+    "group": "Moods",
+    "blurb": "Green CRT terminal in the dark; green-bar printout paper in the light"
+  },
+  {
+    "id": "paper",
+    "group": "Moods",
+    "blurb": "Sepia paper with ink-blue accents; lamplit brown-black in the dark"
+  },
+  {
+    "id": "turf",
+    "group": "Moods",
+    "blurb": "A sports pitch: crimson on dark turf, or on pale grass"
+  },
+  {
+    "id": "synthwave",
+    "group": "Moods",
+    "blurb": "Hot magenta and cyan on a deep purple night; a pastel sunset in the light"
+  },
+  {
+    "id": "abyss",
+    "group": "Moods",
+    "blurb": "Teal bioluminescence on navy-black; sea-glass shallows in the light"
+  },
+  {
+    "id": "sakura",
+    "group": "Moods",
+    "blurb": "Blossom pink and charcoal ink on warm white; pink on plum-charcoal at night"
+  }
+]

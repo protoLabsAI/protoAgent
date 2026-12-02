@@ -2,7 +2,7 @@ import { applyStoredTheme } from "@protolabsai/ui/theming";
 
 import { currentSlug } from "./api";
 import { resolveThemeToPersist } from "./themeMerge";
-import { expandThemePreset } from "./themePreset";
+import { expandThemePreset, splitThemeRev } from "./themePreset";
 import { readKey, removeKey, writeKey } from "./storage";
 
 // Bridge the per-agent server theme (/api/theme, ADR 0042) to the DS ThemePanel, which is
@@ -17,6 +17,18 @@ const PL_THEME_KEY = "pl-theme"; // @protolabsai/ui theming.tsx LS_THEME
 // the focused agent's slug on every write so boot can tell "my unsaved tweak" from "another
 // agent's saved theme left behind" before deciding whether to merge (see #1762 blocker).
 const PL_THEME_OWNER_KEY = "pl-theme:agent";
+// The last agent-stamped `rev` (set_theme) this browser applied, as `<slug>:<rev>`. A server
+// theme with a different rev was set by the agent after this browser's working copy, so it
+// wins over that copy on boot instead of being merged under it.
+const PL_THEME_REV_KEY = "pl-theme:rev";
+
+function appliedRevIs(rev: number): boolean {
+  try {
+    return readKey("local", PL_THEME_REV_KEY) === `${currentSlug()}:${rev}`;
+  } catch {
+    return false;
+  }
+}
 
 function root(): HTMLElement {
   return document.documentElement;
@@ -42,12 +54,23 @@ function clearOverrides() {
  *  gaps, instead of the default blob clobbering the user's overrides on every mount. On an
  *  explicit switch/reset (the default) we adopt the incoming theme verbatim (ADR 0042). */
 export function applyAgentTheme(theme: unknown, opts: { animate?: boolean; preservePersisted?: boolean } = {}) {
-  const { animate = true, preservePersisted = false } = opts;
+  const { animate = true } = opts;
+  const { rev, theme: body } = splitThemeRev(theme);
+  // A theme the agent set (rev) that this browser hasn't applied yet is newer than any working
+  // copy here, so it replaces that copy even on boot.
+  const preservePersisted = (opts.preservePersisted ?? false) && (rev === undefined || appliedRevIs(rev));
   const apply = () => {
     clearOverrides();
     // Boot merges persisted user overrides OVER the agent default; switch/reset replaces.
     // A blob that names a family by `preset` alone (the agent's set_theme) gets the family's tokens.
-    const blob = resolveThemeToPersist(expandThemePreset(theme), currentThemeBlob(), { preservePersisted });
+    const blob = resolveThemeToPersist(expandThemePreset(body), currentThemeBlob(), { preservePersisted });
+    if (rev !== undefined) {
+      try {
+        writeKey("local", PL_THEME_REV_KEY, `${currentSlug()}:${rev}`);
+      } catch {
+        /* ignore */
+      }
+    }
     if (blob) {
       try {
         // Stamp the owner ONLY over a blob that actually landed: a stale blob stamped with the

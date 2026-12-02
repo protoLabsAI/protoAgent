@@ -1,8 +1,8 @@
 import { THEME_FAMILIES } from "@protolabsai/ui/theming";
 import { describe, expect, it } from "vitest";
 
-import themeToolsPy from "../../../../src/tools/theme_tools.py?raw";
-import { expandThemePreset } from "./themePreset";
+import themeFamilies from "../../../../src/tools/theme_families.json";
+import { expandThemePreset, splitThemeRev } from "./themePreset";
 
 describe("expandThemePreset", () => {
   const dracula = THEME_FAMILIES.find((f) => f.id === "dracula")!;
@@ -40,12 +40,21 @@ describe("expandThemePreset", () => {
   });
 });
 
-// The agent's set_theme tool validates preset ids against its own list, because the families
-// live here. Fail when the design system adds, renames or drops one.
+describe("splitThemeRev", () => {
+  it.each([
+    [{ mode: "dark", overrides: {}, rev: 5 }, 5, { mode: "dark", overrides: {} }],
+    [{ rev: 5 }, 5, null],
+    [{ mode: "dark", overrides: {} }, undefined, { mode: "dark", overrides: {} }],
+    [null, undefined, null],
+  ])("splits %j", (input, rev, theme) => {
+    expect(splitThemeRev(input)).toEqual({ rev, theme });
+  });
+});
+
+// The agent's set_theme tool checks preset ids against src/tools/theme_families.json, because
+// the families live here. Fail when the design system adds, renames or drops one.
 describe("set_theme preset list", () => {
   it("matches the design system's theme families", () => {
-    const block = themeToolsPy.slice(themeToolsPy.indexOf("THEME_FAMILIES: dict[str, str] = {"));
-    const ids = [...block.slice(0, block.indexOf("\n}")).matchAll(/^\s+"([a-z0-9-]+)":/gm)].map((m) => m[1]);
-    expect(ids).toEqual(THEME_FAMILIES.map((f) => f.id));
+    expect(themeFamilies.map((f) => [f.id, f.group])).toEqual(THEME_FAMILIES.map((f) => [f.id, f.group]));
   });
 });

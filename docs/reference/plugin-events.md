@@ -63,6 +63,7 @@ of what the emitting call sites pass; a key may be absent on a given event.
 | `scheduler.changed` | `action`, `job_id` | `src/operator_api/console_handlers.py`, `src/scheduler/local.py` +1 |
 | `scheduler.completed` | _(varies)_ | `src/server/a2a.py` |
 | `scheduler.fired` | `job_id`, `prompt`, `schedule` | `src/scheduler/local.py` |
+| `theme.changed` | `theme` | `src/tools/theme_tools.py` |
 | `turn.finished` | `ok`, `origin`, `origin_session`, `session_id`, `state`, `task_id`, `trigger` | `src/background/manager.py`, `src/scheduler/local.py` +1 |
 | `turn.input_required` | `context_id`, `prompt`, `task_id` | `src/server/a2a.py` |
 | `turn.resumed` | `context_id`, `task_id` | `src/server/a2a.py` |

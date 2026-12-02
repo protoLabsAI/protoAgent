@@ -150,3 +150,55 @@ describe("syncBrowserChrome — theme-color = surface, favicon = accent (#1923)"
     expect(meta().getAttribute("content")).toBe(BRAND_THEME_COLOR);
   });
 });
+
+// set_theme while no console is open (#5894 review): the boot apply keeps the browser's working
+// copy over the server theme (#1762), so an agent-stamped `rev` this browser hasn't applied must
+// win instead, or the agent's change is invisible until someone resets the panel.
+describe("applyAgentTheme — agent-set theme (rev) on boot", () => {
+  const stored = () => JSON.parse(localStorage.getItem("pl-theme") ?? "null");
+  const userTweak = { mode: "dark" as const, overrides: { "--pl-color-accent": "#00ff00" } };
+
+  beforeEach(() => {
+    localStorage.clear();
+    focusAgent("alpha");
+  });
+
+  it.each([
+    ["a theme", { mode: "dark", preset: "dracula", overrides: { "--pl-color-bg": "#101010" }, edits: ["--pl-color-bg"] }],
+    ["a reset", {}],
+  ])("adopts %s the agent set after this browser's working copy", (_label, body) => {
+    applyAgentTheme({ ...THEME, rev: 1 }, { animate: false });
+    localStorage.setItem("pl-theme", JSON.stringify(userTweak)); // an unsaved panel tweak
+
+    applyAgentTheme({ ...body, rev: 2 }, { animate: false, preservePersisted: true });
+
+    const blob = stored();
+    if (Object.keys(body).length) {
+      expect(blob.preset).toBe("dracula");
+      expect(blob.overrides["--pl-color-bg"]).toBe("#101010");
+      expect(blob.overrides["--pl-color-accent"]).not.toBe("#00ff00");
+      expect(blob.rev).toBeUndefined();
+    } else {
+      expect(blob).toBeNull();
+    }
+  });
+
+  it("keeps the user's tweak over a rev this browser already applied", () => {
+    applyAgentTheme({ ...THEME, rev: 7 }, { animate: false });
+    localStorage.setItem("pl-theme", JSON.stringify(userTweak));
+
+    applyAgentTheme({ ...THEME, rev: 7 }, { animate: false, preservePersisted: true });
+
+    expect(stored().overrides["--pl-color-accent"]).toBe("#00ff00");
+  });
+
+  it("treats another agent's applied rev as not applied here", () => {
+    applyAgentTheme({ ...THEME, rev: 3 }, { animate: false });
+    focusAgent("beta");
+    localStorage.setItem("pl-theme", JSON.stringify(userTweak));
+
+    applyAgentTheme({ mode: "light", overrides: {}, rev: 3 }, { animate: false, preservePersisted: true });
+
+    expect(stored().mode).toBe("light");
+  });
+});

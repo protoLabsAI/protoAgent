@@ -7,7 +7,7 @@ import json
 import pytest
 
 from tools import theme_tools
-from tools.theme_tools import THEME_FAMILIES, set_theme
+from tools.theme_tools import set_theme
 
 
 @pytest.fixture
@@ -26,7 +26,10 @@ def _run(**kw) -> str:
 
 
 def _saved(f) -> dict:
-    return json.loads(f.read_text())
+    """The saved blob without its rev stamp (asserted on its own below)."""
+    blob = json.loads(f.read_text())
+    assert isinstance(blob.pop("rev"), int)
+    return blob
 
 
 def test_preset_writes_family_id_and_mode_and_tells_the_console(theme_file):
@@ -34,7 +37,15 @@ def test_preset_writes_family_id_and_mode_and_tells_the_console(theme_file):
     out = _run(preset="dracula", mode="dark")
     assert "dracula" in out
     assert _saved(f) == {"mode": "dark", "overrides": {}, "preset": "dracula", "edits": []}
-    assert published == [("theme.changed", {"theme": _saved(f)})]
+    assert published == [("theme.changed", {"theme": json.loads(f.read_text())})]
+
+
+def test_every_write_gets_a_newer_rev(theme_file):
+    f, _ = theme_file
+    _run(preset="nord")
+    first = json.loads(f.read_text())["rev"]
+    _run(mode="light")
+    assert json.loads(f.read_text())["rev"] > first
 
 
 def test_preset_with_custom_colors_records_them_as_edits(theme_file):
@@ -82,13 +93,15 @@ def test_new_preset_drops_earlier_custom_colors(theme_file):
     assert _saved(f)["overrides"] == {}
 
 
-def test_reset_deletes_the_theme(theme_file):
+def test_reset_leaves_only_a_rev_stamp(theme_file):
+    # A deleted file would let the console's stale working copy win on the next boot.
     f, published = theme_file
     _run(preset="nord")
     out = _run(reset=True)
-    assert not f.exists()
     assert "default" in out
-    assert published[-1] == ("theme.changed", {"theme": None})
+    assert _saved(f) == {}
+    assert published[-1] == ("theme.changed", {"theme": json.loads(f.read_text())})
+    assert "default" in json.loads(_run())["current"]
 
 
 def test_no_arguments_reports_current_theme_and_presets(theme_file):
@@ -121,14 +134,11 @@ def test_bad_input_is_refused_and_writes_nothing(theme_file, kw, needle):
     assert published == []
 
 
-def test_preset_names_are_forgiving():
-    assert "rose-pine" in THEME_FAMILIES
-
-
-def test_rose_pine_by_display_name(theme_file):
+@pytest.mark.parametrize("name, family", [("Rosé Pine", "rose-pine"), ("Tokyo Night", "tokyo-night"), (" DRACULA ", "dracula")])
+def test_presets_by_display_name(theme_file, name, family):
     f, _ = theme_file
-    _run(preset="Rosé Pine")
-    assert _saved(f)["preset"] == "rose-pine"
+    _run(preset=name)
+    assert _saved(f)["preset"] == family
 
 
 def test_bound_for_the_lead_agent():
