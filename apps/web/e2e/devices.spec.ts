@@ -353,7 +353,7 @@ test("the device QR says a tailnet address needs Tailscale on the phone", async 
   await openDevices(page);
   await page.getByRole("button", { name: "Add a device" }).click();
   await expect(page.getByRole("region", { name: "Pair a new device" }).getByTestId("device-pair-requirement")).toContainText(
-    "the phone needs the Tailscale app, signed in to the same tailnet",
+    "the phone needs the Tailscale app, signed in to the same Tailscale account",
   );
 });
 
@@ -477,7 +477,7 @@ test("public URL set: a persistent warning, and 'Phone without Tailscale' points
   // Persistent: shown as soon as the panel opens, before any pairing starts.
   const warning = page.getByTestId("public-console-warning");
   await expect(warning).toContainText(
-    "Anyone on the internet can reach this console's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
+    "Anyone on the internet can reach this agent's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
   );
   await expect(warning).toContainText("https://agent.example.com");
   await expect(warning.getByRole("link", { name: "How to put Access in front of it" })).toHaveAttribute(
@@ -492,7 +492,7 @@ test("public URL set: a persistent warning, and 'Phone without Tailscale' points
   await expect(card.getByTestId("device-pair-url")).toHaveText("https://agent.example.com/app/");
   await expect(card.getByTestId("device-pair-requirement")).toContainText("no Tailscale needed");
   // Switch to the tailnet address and back: the option drives the typed-code URL.
-  await card.getByRole("button", { name: "Tailnet · 100.64.0.5" }).click();
+  await card.getByRole("button", { name: "Tailscale · 100.64.0.5" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("http://100.64.0.5:7871/app/");
   await card.getByRole("button", { name: "Phone without Tailscale · agent.example.com" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("https://agent.example.com/app/");
