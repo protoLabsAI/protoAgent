@@ -1,1 +1,0 @@
-- **Edit suggestions opens Behavior settings.** Empty chats now lead to the expanded starter-prompts editor, where suggestions share Save & apply with other Behavior settings.

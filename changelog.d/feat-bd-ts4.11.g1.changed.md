@@ -1,1 +1,0 @@
-- **Settings pane titles match their menu labels.** Helper agents, Connectors, Outside agents (including its load-error state), and Usage & cost now use the same names as the Settings menu.

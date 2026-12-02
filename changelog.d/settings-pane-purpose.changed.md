@@ -1,1 +1,0 @@
-- **Settings panes have clearer titles and purpose lines.** Owner & access, Model, Personality, Agents, and Paired devices match their menu labels. Form panes explain their purpose separately from save status.
