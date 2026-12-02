@@ -25,9 +25,11 @@ import { DevicesPanel } from "./DevicesPanel";
 
 let root: Root;
 let host: HTMLDivElement;
+let extraHosts: Record<string, unknown>[] = [];
 
 beforeEach(() => {
   localStorage.clear();
+  extraHosts = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/devices") {
       return Response.json({ devices: [], caller: { scope: "full", device_id: null }, public_console_url: "" });
@@ -46,7 +48,7 @@ beforeEach(() => {
         hosts: [{
           host: "100.64.0.5", kind: "tailnet", base_url: "http://100.64.0.5:7871/app/",
           url: "http://100.64.0.5:7871/app/#pair=3HV8T-QW6RN", qr: null,
-        }],
+        }, ...extraHosts],
       });
     }
     return Response.json({ ok: true });
@@ -106,4 +108,26 @@ it("the device-pair address stays hidden until Show address is pressed", async (
   await act(async () => show.click());
   expect(card.querySelector('[data-testid="device-pair-url"]')?.textContent).toBe("http://100.64.0.5:7871/app/");
   expect([...card.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Show address")).toBe(false);
+});
+
+it("with several addresses, the option buttons name only the kind until Show address is pressed", async () => {
+  extraHosts = [
+    { host: "100.64.0.6", kind: "tailnet", base_url: "http://100.64.0.6:7871/app/", url: "http://100.64.0.6:7871/app/#pair=3HV8T-QW6RN", qr: null },
+    { host: "192.168.5.20", kind: "lan", base_url: "http://192.168.5.20:7871/app/", url: "http://192.168.5.20:7871/app/#pair=3HV8T-QW6RN", qr: null },
+  ];
+  const card = await open("Add a device", "Pair a new device");
+  const options = () => [...card.querySelectorAll<HTMLButtonElement>("button.devices-host")];
+  expect(options().map((b) => b.textContent)).toEqual(["Tailscale 1", "Tailscale 2", "Wi-Fi"]);
+  for (const address of ["100.64.0.5", "100.64.0.6", "192.168.5.20"]) {
+    expect(card.textContent).not.toContain(address);
+    expect(card.innerHTML).not.toContain(address);
+  }
+  // Switching the option while hidden still reveals nothing.
+  await act(async () => options()[2].click());
+  expect(card.textContent).not.toContain("192.168.5.20");
+
+  const show = [...card.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Show address")!;
+  await act(async () => show.click());
+  expect(options().map((b) => b.textContent)).toEqual(["Tailscale · 100.64.0.5", "Tailscale · 100.64.0.6", "Wi-Fi · 192.168.5.20"]);
+  expect(card.querySelector('[data-testid="device-pair-url"]')?.textContent).toBe("http://192.168.5.20:7871/app/");
 });

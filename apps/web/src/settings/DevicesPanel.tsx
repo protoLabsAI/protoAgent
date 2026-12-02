@@ -17,6 +17,7 @@ import {
   PUBLIC_URL_GUIDE,
   publicConsoleUrl,
   reachKey,
+  reachKindLabel,
   reachLabel,
   reachRequirement,
   waitForRestart,
@@ -771,16 +772,26 @@ export function DevicesPanel() {
             )}
             {pairing.hosts.length > 1 && (
               <div className="devices-hosts">
-                {pairing.hosts.map((h, i) => (
-                  <button
-                    key={reachKey(h)}
-                    type="button"
-                    className={`devices-host${i === hostIdx ? " on" : ""}`}
-                    onClick={() => setHostIdx(i)}
-                  >
-                    {reachLabel(h)}
-                  </button>
-                ))}
+                {pairing.hosts.map((h, i) => {
+                  // Until "Show address" is pressed the options name the kind only — never the
+                  // address. Two options of the same kind get a number so they stay distinct.
+                  let label = reachLabel(h);
+                  if (!showAddress) {
+                    const kind = reachKindLabel(h);
+                    const same = pairing.hosts.filter((o) => reachKindLabel(o) === kind);
+                    label = same.length > 1 ? `${kind} ${same.indexOf(h) + 1}` : kind;
+                  }
+                  return (
+                    <button
+                      key={reachKey(h)}
+                      type="button"
+                      className={`devices-host${i === hostIdx ? " on" : ""}`}
+                      onClick={() => setHostIdx(i)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             )}
             <p className="setting-desc" data-testid="device-pair-requirement">
