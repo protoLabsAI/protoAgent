@@ -17,6 +17,7 @@ import {
   PUBLIC_URL_GUIDE,
   publicConsoleUrl,
   reachKey,
+  reachKindLabel,
   reachLabel,
   reachRequirement,
   waitForRestart,
@@ -107,6 +108,8 @@ export function DevicesPanel() {
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [hostIdx, setHostIdx] = useState(0);
+  // The device-pair address is revealed on request (slice 5c): a fresh code starts it hidden.
+  const [showAddress, setShowAddress] = useState(false);
   // Every mutating action gets a visible pending state — a button that looks identical
   // before and after a click is indistinguishable from a dead one.
   const [starting, setStarting] = useState<PairKind | null>(null);
@@ -249,6 +252,7 @@ export function DevicesPanel() {
           name: res.name,
         });
         setHostIdx(0);
+        setShowAddress(false);
       } else if (res.reason === "no_console") {
         // `--ui none` (a hub console can open a headless member's Devices): the server's
         // message is the whole story — no address list would help.
@@ -680,7 +684,7 @@ export function DevicesPanel() {
         <section className="devices-pair devices-pair--agent" aria-label="Pair another agent">
           <div className="devices-pair-body">
             <p className="devices-pair-hint">
-              Enter this code on the other agent&apos;s hub. Expires in{" "}
+              Enter this code on the other computer. Expires in{" "}
               <strong>{formatCountdown(remaining)}</strong>.
             </p>
             <div className="devices-code">
@@ -694,8 +698,8 @@ export function DevicesPanel() {
                   void copyText(pairing.code).then((ok) =>
                     toast(
                       ok
-                        ? { title: "Code copied", message: "Paste it into Pair… on the other hub." }
-                        : { tone: "error", title: "Couldn't copy the code", message: "Type it into Pair… on the other hub." },
+                        ? { title: "Code copied", message: "Paste it into Pair… on the other computer." }
+                        : { tone: "error", title: "Couldn't copy the code", message: "Type it into Pair… on the other computer." },
                     ),
                   );
                 }}
@@ -721,8 +725,10 @@ export function DevicesPanel() {
               </>
             )}
             <p className="setting-desc">
-              On the other agent&apos;s hub: <strong>Settings ▸ Agents ▸ Pair…</strong>, or{" "}
-              <code>protoagent fleet pair &lt;url&gt; &lt;code&gt;</code>.
+              On the other computer: <strong>Settings ▸ Agents ▸ Pair…</strong>.{" "}
+              <InfoButton label="pairing from the command line">
+                Or run: <code>protoagent fleet pair &lt;url&gt; &lt;code&gt;</code>
+              </InfoButton>
             </p>
           </div>
         </section>
@@ -752,21 +758,40 @@ export function DevicesPanel() {
                 {pairing.code}
               </code>
             </div>
-            <code className="devices-url devices-url--open" data-testid="device-pair-url">
-              {host.base_url ?? host.url.split("#")[0]}
-            </code>
+            {showAddress ? (
+              <code className="devices-url devices-url--open" data-testid="device-pair-url">
+                {host.base_url ?? host.url.split("#")[0]}
+              </code>
+            ) : (
+              // A native <button>, so Enter and Space reveal it from the keyboard.
+              <div className="devices-hosts">
+                <Button type="button" variant="ghost" onClick={() => setShowAddress(true)}>
+                  Show address
+                </Button>
+              </div>
+            )}
             {pairing.hosts.length > 1 && (
               <div className="devices-hosts">
-                {pairing.hosts.map((h, i) => (
-                  <button
-                    key={reachKey(h)}
-                    type="button"
-                    className={`devices-host${i === hostIdx ? " on" : ""}`}
-                    onClick={() => setHostIdx(i)}
-                  >
-                    {reachLabel(h)}
-                  </button>
-                ))}
+                {pairing.hosts.map((h, i) => {
+                  // Until "Show address" is pressed the options name the kind only — never the
+                  // address. Two options of the same kind get a number so they stay distinct.
+                  let label = reachLabel(h);
+                  if (!showAddress) {
+                    const kind = reachKindLabel(h);
+                    const same = pairing.hosts.filter((o) => reachKindLabel(o) === kind);
+                    label = same.length > 1 ? `${kind} ${same.indexOf(h) + 1}` : kind;
+                  }
+                  return (
+                    <button
+                      key={reachKey(h)}
+                      type="button"
+                      className={`devices-host${i === hostIdx ? " on" : ""}`}
+                      onClick={() => setHostIdx(i)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             )}
             <p className="setting-desc" data-testid="device-pair-requirement">

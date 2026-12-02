@@ -25,11 +25,16 @@ export function publicConsoleUrl(value: unknown): string {
 
 /** What the address picker shows. */
 export function reachLabel(h: Pick<PairHost, "kind" | "via" | "host">): string {
-  if (h.kind === "public") return `Phone without Tailscale · ${h.host}`;
-  if (h.kind === "lan") return `Wi-Fi · ${h.host}`;
-  if (h.via === "serve") return `Tailscale HTTPS · ${h.host}`;
-  if (h.via === "magicdns") return `Tailscale name · ${h.host}`;
-  return `Tailscale · ${h.host}`;
+  return `${reachKindLabel(h)} · ${h.host}`;
+}
+
+/** The option's kind alone, with no address — for when the address is still hidden. */
+export function reachKindLabel(h: Pick<PairHost, "kind" | "via">): string {
+  if (h.kind === "public") return "Phone without Tailscale";
+  if (h.kind === "lan") return "Wi-Fi";
+  if (h.via === "serve") return "Tailscale HTTPS";
+  if (h.via === "magicdns") return "Tailscale name";
+  return "Tailscale";
 }
 
 /** The honest one-liner under the QR: what the PHONE needs for this address to work. */
