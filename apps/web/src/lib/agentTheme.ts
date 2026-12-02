@@ -2,6 +2,7 @@ import { applyStoredTheme } from "@protolabsai/ui/theming";
 
 import { currentSlug } from "./api";
 import { resolveThemeToPersist } from "./themeMerge";
+import { expandThemePreset } from "./themePreset";
 import { readKey, removeKey, writeKey } from "./storage";
 
 // Bridge the per-agent server theme (/api/theme, ADR 0042) to the DS ThemePanel, which is
@@ -45,7 +46,8 @@ export function applyAgentTheme(theme: unknown, opts: { animate?: boolean; prese
   const apply = () => {
     clearOverrides();
     // Boot merges persisted user overrides OVER the agent default; switch/reset replaces.
-    const blob = resolveThemeToPersist(theme, currentThemeBlob(), { preservePersisted });
+    // A blob that names a family by `preset` alone (the agent's set_theme) gets the family's tokens.
+    const blob = resolveThemeToPersist(expandThemePreset(theme), currentThemeBlob(), { preservePersisted });
     if (blob) {
       try {
         // Stamp the owner ONLY over a blob that actually landed: a stale blob stamped with the

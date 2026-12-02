@@ -1390,6 +1390,11 @@ def get_all_tools(
     from tools.directive_tools import build_directive_tools
 
     tools.extend(build_directive_tools())
+    # The agent's own console theme (ADR 0042): a preset, custom colors, or both. Always
+    # bound — it writes only this agent's theme.json, which the operator can reset.
+    from tools.theme_tools import build_theme_tools
+
+    tools.extend(build_theme_tools())
     from graph.goals.verifiers import plugin_verifier_names
 
     _has_verifiers = bool(plugin_verifier_names())
