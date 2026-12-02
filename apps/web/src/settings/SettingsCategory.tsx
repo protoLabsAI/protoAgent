@@ -485,9 +485,7 @@ export function SettingsCategory({
   // full Settings view, or flat (no accordion) when folded into a plugin's row (ADR 0059).
   const subagentField = data.groups.flatMap((g) => g.fields).find((f) => f.key === "subagents");
   const renderRoleRow = (field: SettingsField, dot?: ReactNode, status?: ReactNode, inheritanceDetail?: string) => (
-    <SettingRow key={field.key} field={{ ...field, description: field.role === "main"
-      ? "Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried."
-      : field.role === "image_describe" ? "needs a model that can read images" : "" }}
+    <SettingRow key={field.key} field={{ ...field, description: roleDescription(field) }}
       dot={dot} status={status} inheritanceDetail={inheritanceDetail}
       parentChain={parentChain(field)} legacyFallbacks={field.key in dirty ? [] : field.legacy_fallbacks}
       value={field.key in dirty ? dirty[field.key] : field.value} dirty={field.key in dirty}
@@ -713,6 +711,18 @@ export function isEmptySetting(field: SettingsField, value: unknown = field.valu
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "object") return Object.keys(value as object).length === 0;
   return false;
+}
+
+// Role-specific guidance the console keeps beside the schema's plain role description:
+// the main chain's fallback rule and the image role's vision requirement.
+const ROLE_NOTES: Partial<Record<string, string>> = {
+  main: "Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried.",
+  image_describe: "Needs a model that can read images.",
+};
+
+function roleDescription(field: SettingsField): string {
+  const note = field.role ? ROLE_NOTES[field.role] : undefined;
+  return [field.description, note].filter(Boolean).join(" ");
 }
 
 function describeValue(value: unknown): string {

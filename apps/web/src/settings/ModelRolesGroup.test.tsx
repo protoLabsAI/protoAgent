@@ -39,6 +39,7 @@ async function click(el: Element) { await act(async () => { (el as HTMLElement).
 async function mount() {
   const fields: SettingsField[] = definitions.map(([role, key, label, subhead, inherits]) => ({
     role, key, label, subhead, inherits, type: "model_chain", section: "Model roles", scope: "agent", source: "agent",
+    description: `Description for ${label}`,
     options: ["one", "two"], restart: false, value: role === "main" || role === "aux" ? ["one", "two"] : [],
   }));
   client.setQueryData(settingsSchemaQuery().queryKey, { groups: [
@@ -172,4 +173,16 @@ it("saves subagent pins through the dictionary without losing sibling settings, 
   await click([...group.querySelectorAll("button")].find((b) => b.textContent === "Set its own chain")!);
   await click(button("Save & apply"));
   expect(save).toHaveBeenCalledWith({ subagents: { ...overrides, alpha: { ...(overrides.alpha as object), model: ["one", "two"] } } }, "agent");
+});
+
+
+it("renders the schema description for every model role, plus the main and image role notes", async () => {
+  await mount();
+  const notes: Record<string, string> = {
+    main: " Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried.",
+    image_describe: " Needs a model that can read images.",
+  };
+  for (const [role, key, label] of definitions) {
+    expect(row(key).querySelector(".setting-desc")?.textContent).toBe(`Description for ${label}${notes[role] ?? ""}`);
+  }
 });

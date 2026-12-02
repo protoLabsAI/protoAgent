@@ -123,8 +123,8 @@ def test_inflight_limiter_fields_surfaced_in_model_runtime():
     assert by_key["model.inflight_interactive_reserve"]["default"] == 1
 
     # The descriptions carry the two contract points the ADR requires operators to see.
-    assert "per-process" in by_key["model.max_inflight"]["description"].lower()
-    assert "request_timeout" in by_key["model.inflight_queue_timeout"]["description"]
+    assert "in this agent's process" in by_key["model.max_inflight"]["description"]
+    assert "request_timeout" in by_key["model.inflight_queue_timeout"]["info"]
 
     # 0 is a valid value on each (limiter off / no wait / no reserve); negatives are not.
     assert validate_flat({"model.max_inflight": 0})[0] is True
@@ -627,3 +627,143 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
     assert "info" not in fields["artifact.without_info"]
     assert "info" not in fields["artifact.empty_info"]
 
+
+
+@pytest.mark.parametrize("key, label, description, info", [
+    (
+        "subagents", "Helper agent overrides",
+        "Change selected settings for registered helper agents, including their working and final-response "
+        "generation profiles. Other settings stay unchanged.",
+        "The override keys include profile and final_profile. See ADR 0128.",
+    ),
+    (
+        "model.turn_stall_timeout_seconds", "Turn stall timeout (s)",
+        "Stop a turn after this many seconds without any output, rather than leave chat waiting forever. This "
+        "does not limit the total time: a turn that keeps sending output can run as long as needed. Increase "
+        "this if a working but silent step stops too soon. Set 0 to turn this off. Otherwise use at least 15 "
+        "seconds. Workflows and helper agents report progress every 5 seconds, so a shorter timeout could "
+        "stop working tasks. Lower saved values are raised to 15 seconds with a warning.",
+        "The saved setting is in config.yaml. Progress comes from /workflow and /<subagent> runs.",
+    ),
+    (
+        "model.round_hard_cap", "Round hard cap",
+        "End the turn and report progress after this many model rounds. Set 0, the default, to turn this "
+        "limit off. The maximum tool iterations still prevent runaway turns. Goal-driven turns also use Goal "
+        "mode → Max rounds per goal turn. If both round limits are set, the smaller applies.",
+        "The tool-iteration backstop is model.max_iterations.",
+    ),
+    (
+        "model.empty_retry_lead", "Retry empty lead turns",
+        "Give the main agent one extra try, with thinking off, when a turn ends with no tool call and almost "
+        "no text because it reached the output limit or used its output for thinking. Every helper agent "
+        "already retries this way. The main agent retries only when this is on. Off by default.",
+        "",
+    ),
+    (
+        "model.max_inflight", "Max in-flight model calls",
+        "Limit simultaneous calls to each model connection in this agent's process. Set 0, the default, for "
+        "no limit. This is not a combined limit for this computer. Set each agent's limit so the total stays "
+        "within the gateway's capacity.",
+        "A lane is a resolved endpoint and model pair. Each process has its own budget.",
+    ),
+    (
+        "model.inflight_queue_timeout", "In-flight queue timeout (s)",
+        "How long a model call may wait when all its connection's slots are busy. This is separate from the "
+        "request timeout, which starts after a slot becomes available. The wait is kept shorter than the turn "
+        "stall timeout, so a queued turn reports a queue error rather than a stall. Applies only when the "
+        "simultaneous-call limit is above 0.",
+        "The request timeout is request_timeout; the simultaneous-call limit is model.max_inflight.",
+    ),
+    (
+        "model.inflight_interactive_reserve", "Interactive reserved slots",
+        "Reserve model-call slots for work you are watching, so background work cannot take the last one. The "
+        "reserve cannot exceed the simultaneous-call limit minus one, leaving at least one slot for "
+        "background work. Each agent process has its own reserve. Applies only when the limit is on.",
+        "The limit is model.max_inflight.",
+    ),
+    (
+        "model_passthrough.allow_remote", "Allow remote callers",
+        "Let callers outside this computer use the direct model connection. They still need an access token.",
+        "",
+    ),
+    (
+        "prompt_cache.ttl", "Cache lifetime",
+        "",
+        "",
+    ),
+    (
+        "model.strip_prior_turn_thinking", "Drop earlier turns' thinking",
+        "For a Claude subscription: send each request without the thinking from completed earlier turns. "
+        "Otherwise, Claude 5.5 models resend, and charge for, every earlier turn's thinking as input. The "
+        "current turn keeps its thinking. Earlier turns keep their text and tool calls.",
+        "Provider: anthropic-oauth.",
+    ),
+    (
+        "model.favorites", "Favorites",
+        "Models offered, in this order, when you switch models in chat with /model, instead of the gateway's "
+        "full list. Add, remove and reorder them here. Leave empty to show every gateway model. To pin a "
+        "model from another connection, put the connection name first, such as "
+        "anthropic-oauth:claude-sonnet-5.",
+        "",
+    ),
+    (
+        "model.name", "Main",
+        "Models to try in order.",
+        "",
+    ),
+    (
+        "routing.aux_model", "Fast model",
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+    (
+        "compaction.model", "Compaction",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: compaction → aux → main.",
+    ),
+    (
+        "memory.harvest_model", "Harvest",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: harvest → aux → main.",
+    ),
+    (
+        "memory.facts_model", "Facts",
+        "One model, or a list to try in order. Leave blank to use the memory harvest model, then the fast "
+        "model, then the main model.",
+        "Inheritance: facts → harvest → aux → main.",
+    ),
+    (
+        "memory.select_model", "Memory selection",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_select → aux → main.",
+    ),
+    (
+        "memory.gist_model", "Chat gist",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_gist → aux → main.",
+    ),
+    (
+        "goal.eval_model", "Goal verification",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: goal_eval → aux → main.",
+    ),
+    (
+        "soul.drift.judge.model", "Drift judge",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: soul_drift_judge → aux → main.",
+    ),
+    (
+        "knowledge.image_describe_model", "Image describe",
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+])
+def test_model_pane_field_copy(key, label, description, info):
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    field = fields[key]
+    assert field["label"] == label
+    assert field["description"] == description
+    if info:
+        assert field["info"] == info
+    else:
+        assert "info" not in field

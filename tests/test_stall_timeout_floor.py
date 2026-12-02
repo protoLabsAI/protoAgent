@@ -77,4 +77,6 @@ def test_settings_api_accepts_zero_and_the_floor_and_up(value):
 
 
 def test_the_settings_help_text_names_the_floor():
-    assert "at least 15s" in _BY_KEY[KEY].description and "0 disables" in _BY_KEY[KEY].description
+    description = _BY_KEY[KEY].description
+    assert "at least 15 seconds" in description
+    assert "Set 0 to turn this off." in description

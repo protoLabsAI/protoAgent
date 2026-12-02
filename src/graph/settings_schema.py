@@ -291,10 +291,10 @@ FIELDS: list[Field] = [
         "Drop earlier turns' thinking",
         "bool",
         "Model & runtime",
-        "Claude subscription (anthropic-oauth): send each request without the thinking blocks "
-        "of completed earlier turns. Claude 5.5 models otherwise replay — and bill — every "
-        "earlier turn's reasoning as input. The current turn keeps its reasoning; earlier "
-        "turns keep their text and tool calls.",
+        "For a Claude subscription: send each request without the thinking from completed earlier turns. "
+        "Otherwise, Claude 5.5 models resend, and charge for, every earlier turn's thinking as input. The "
+        "current turn keeps its thinking. Earlier turns keep their text and tool calls.",
+        info="Provider: anthropic-oauth.",
     ),
     Field(
         "model.max_iterations",
@@ -311,13 +311,12 @@ FIELDS: list[Field] = [
         "Turn stall timeout (s)",
         "number",
         "Model & runtime",
-        "Fail a turn that goes this long without producing ANY output — a wedged step "
-        "that would otherwise leave the chat spinning forever. Not a limit on how long a "
-        "turn may take: a turn that keeps streaming is never cut off, however long it "
-        "runs. Raise it if a genuinely silent step is being killed; 0 disables. Otherwise "
-        f"at least {MIN_STALL_TIMEOUT_S:g}s: /workflow and /<subagent> runs report progress "
-        f"every {PROGRESS_MIN_INTERVAL_S:g}s, so a shorter window would stop them mid-work "
-        "(a lower value in config.yaml is raised to the floor, with a warning).",
+        "Stop a turn after this many seconds without any output, rather than leave chat waiting forever. This "
+        "does not limit the total time: a turn that keeps sending output can run as long as needed. Increase "
+        "this if a working but silent step stops too soon. Set 0 to turn this off. Otherwise use at least 15 "
+        "seconds. Workflows and helper agents report progress every 5 seconds, so a shorter timeout could "
+        "stop working tasks. Lower saved values are raised to 15 seconds with a warning.",
+        info="The saved setting is in config.yaml. Progress comes from /workflow and /<subagent> runs.",
         minimum=0,
     ),
     # Round governance (#2710, ADR 0101 D8) — sits with the other per-turn
@@ -338,9 +337,10 @@ FIELDS: list[Field] = [
         "Round hard cap",
         "number",
         "Model & runtime",
-        "End the turn with an honest hand-back at this many model rounds. 0 (default) = "
-        "off; max_iterations remains the runaway backstop. Goal-driven turns also have "
-        "their own cap (Goal mode ▸ Max rounds per goal turn) — the smaller wins.",
+        "End the turn and report progress after this many model rounds. Set 0, the default, to turn this "
+        "limit off. The maximum tool iterations still prevent runaway turns. Goal-driven turns also use Goal "
+        "mode → Max rounds per goal turn. If both round limits are set, the smaller applies.",
+        info="The tool-iteration backstop is model.max_iterations.",
         minimum=0,
     ),
     Field(
@@ -349,9 +349,9 @@ FIELDS: list[Field] = [
         "Retry empty lead turns",
         "bool",
         "Model & runtime",
-        "Give the chat lead one extra try (thinking off) when a turn ends with no tool call "
-        "and almost no text because it was cut at the output cap or spent itself thinking. "
-        "Every subagent already does this; the lead does it only when this is on. Off by default.",
+        "Give the main agent one extra try, with thinking off, when a turn ends with no tool call and almost "
+        "no text because it reached the output limit or used its output for thinking. Every helper agent "
+        "already retries this way. The main agent retries only when this is on. Off by default.",
     ),
     # ── In-flight limiter (ADR 0115 D2, #3760) ────────────────────────────────
     # Per-lane caps on concurrent model calls made IN THIS PROCESS. Off by default,
@@ -363,10 +363,10 @@ FIELDS: list[Field] = [
         "Max in-flight model calls",
         "number",
         "Model & runtime",
-        "Cap on concurrent model calls per lane (resolved endpoint + model) in THIS "
-        "process. 0 (default) disables the limiter entirely. The budget is per-process, "
-        "not box-wide: size the limits across your instances so they sum within the "
-        "gateway's parallel capacity.",
+        "Limit simultaneous calls to each model connection in this agent's process. Set 0, the default, for "
+        "no limit. This is not a combined limit for this computer. Set each agent's limit so the total stays "
+        "within the gateway's capacity.",
+        info="A lane is a resolved endpoint and model pair. Each process has its own budget.",
         minimum=0,
     ),
     Field(
@@ -375,10 +375,11 @@ FIELDS: list[Field] = [
         "In-flight queue timeout (s)",
         "number",
         "Model & runtime",
-        "Longest one caller may wait for a free slot when the lane is saturated. This "
-        "queue bound is SEPARATE from `request_timeout` (which times the HTTP call once a "
-        "slot is held), and is kept below the turn stall timeout so a queued turn fails "
-        "with a queue error rather than a stall. Only applies when max_inflight is non-zero.",
+        "How long a model call may wait when all its connection's slots are busy. This is separate from the "
+        "request timeout, which starts after a slot becomes available. The wait is kept shorter than the turn "
+        "stall timeout, so a queued turn reports a queue error rather than a stall. Applies only when the "
+        "simultaneous-call limit is above 0.",
+        info="The request timeout is request_timeout; the simultaneous-call limit is model.max_inflight.",
         minimum=0,
     ),
     Field(
@@ -387,10 +388,10 @@ FIELDS: list[Field] = [
         "Interactive reserved slots",
         "number",
         "Model & runtime",
-        "Slots reserved for interactive (operator-watched) callers, so a background fan-out "
-        "can't take the operator's last slot. Clamped to max_inflight − 1 at use, leaving "
-        "non-interactive work at least one slot. Per-process like max_inflight; only applies "
-        "when the limiter is on.",
+        "Reserve model-call slots for work you are watching, so background work cannot take the last one. The "
+        "reserve cannot exceed the simultaneous-call limit minus one, leaving at least one slot for "
+        "background work. Each agent process has its own reserve. Applies only when the limit is on.",
+        info="The limit is model.max_inflight.",
         minimum=0,
     ),
     # ── Favorite models (#1957) ──────────────────────────────────────────────
@@ -400,10 +401,10 @@ FIELDS: list[Field] = [
         "Favorites",
         "string_list",
         "Favorite models",
-        "Pinned go-to models for the chat `/model` quick-switch — the inline picker offers "
-        "these, in this order, instead of the gateway's full list. Add, remove, and reorder "
-        "here; empty = /model shows every gateway model. Prefix a provider to pin a model from "
-        "another lane — e.g. anthropic-oauth:claude-sonnet-5.",
+        "Models offered, in this order, when you switch models in chat with /model, instead of the gateway's "
+        "full list. Add, remove and reorder them here. Leave empty to show every gateway model. To pin a "
+        "model from another connection, put the connection name first, such as "
+        "anthropic-oauth:claude-sonnet-5.",
         options_source="slot_models",
     ),
     # ── Routing ──────────────────────────────────────────────────────────────
@@ -747,7 +748,7 @@ FIELDS: list[Field] = [
         "input price.",
         scope="host",
     ),
-    Field("prompt_cache.ttl", "prompt_cache_ttl", "Cache TTL", "select", "Caching", options=["5m", "1h"], scope="host"),
+    Field("prompt_cache.ttl", "prompt_cache_ttl", "Cache lifetime", "select", "Caching", options=["5m", "1h"], scope="host"),
     Field(
         "prompt_cache.warm.enabled",
         "cache_warming_enabled",
@@ -1551,7 +1552,7 @@ FIELDS: list[Field] = [
         "Allow remote callers",
         "bool",
         "Model passthrough",
-        "Let callers off this machine use the raw model passthrough. Bearer auth still applies.",
+        "Let callers outside this computer use the direct model connection. They still need an access token.",
     ),
     # ── Middleware toggles ───────────────────────────────────────────────────
     Field("middleware.knowledge", "knowledge_middleware", "Knowledge middleware", "bool", "Middleware"),
@@ -2483,21 +2484,65 @@ for _f in FIELDS:
 
 _MODEL_ROLES = (
     ("main", "model.name", "model_name", "Main", "Main and aux", ""),
-    ("aux", "routing.aux_model", "aux_model", "Auxiliary", "Main and aux", "main"),
+    ("aux", "routing.aux_model", "aux_model", "Fast model", "Main and aux", "main"),
     ("compaction", "compaction.model", "compaction_model", "Compaction", "Memory", "aux"),
     ("harvest", "memory.harvest_model", "memory_harvest_model", "Harvest", "Memory", "aux"),
     ("facts", "memory.facts_model", "memory_facts_model", "Facts", "Memory", "harvest"),
-    ("memory_select", "memory.select_model", "memory_select_model", "Memory select", "Memory", "aux"),
+    ("memory_select", "memory.select_model", "memory_select_model", "Memory selection", "Memory", "aux"),
     ("memory_gist", "memory.gist_model", "memory_gist_model", "Chat gist", "Memory", "aux"),
-    ("goal_eval", "goal.eval_model", "goal_eval_model", "Goal eval", "Checks", "aux"),
+    ("goal_eval", "goal.eval_model", "goal_eval_model", "Goal verification", "Checks", "aux"),
     ("soul_drift_judge", "soul.drift.judge.model", "soul_drift_judge_model", "Drift judge", "Checks", "aux"),
     ("image_describe", "knowledge.image_describe_model", "image_describe_model", "Image describe", "Media", "main"),
 )
+_MODEL_ROLE_COPY = {
+    "main": (
+        "Models to try in order.",
+        "",
+    ),
+    "aux": (
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+    "compaction": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: compaction → aux → main.",
+    ),
+    "harvest": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: harvest → aux → main.",
+    ),
+    "facts": (
+        "One model, or a list to try in order. Leave blank to use the memory harvest model, then the fast "
+        "model, then the main model.",
+        "Inheritance: facts → harvest → aux → main.",
+    ),
+    "memory_select": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_select → aux → main.",
+    ),
+    "memory_gist": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_gist → aux → main.",
+    ),
+    "goal_eval": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: goal_eval → aux → main.",
+    ),
+    "soul_drift_judge": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: soul_drift_judge → aux → main.",
+    ),
+    "image_describe": (
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+}
 _legacy_fields = {f.key: f for f in FIELDS}
 FIELDS.extend(
     Field(
         key, attr, label, "model_chain", "Model roles",
-        "Models to try in order." if not parent else f"Models to try in order; blank inherits {parent}.",
+        _MODEL_ROLE_COPY[role][0],
+        info=_MODEL_ROLE_COPY[role][1],
         options_source="slot_models",
         scope=_legacy_fields[key].scope if key in _legacy_fields else "agent",
         role=role, subhead=subhead, inherits=parent,
@@ -2508,8 +2553,10 @@ FIELDS.extend(
 # Registry overrides are consumed only by the specialized Model roles editor.
 FIELDS.append(
     Field(
-        "subagents", "subagent_overrides", "Subagent overrides", "dict", "Model roles",
-        "Partial overrides for registered subagents, including profile and final_profile (ADR 0128).",
+        "subagents", "subagent_overrides", "Helper agent overrides", "dict", "Model roles",
+        "Change selected settings for registered helper agents, including their working and final-response "
+        "generation profiles. Other settings stay unchanged.",
+        info="The override keys include profile and final_profile. See ADR 0128.",
     )
 )
 
