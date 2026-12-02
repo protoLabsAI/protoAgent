@@ -17,6 +17,7 @@ import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
 import { acpAgentsQuery, delegatesQuery, delegateTypesQuery, queryKeys } from "../lib/queries";
 import type { DelegateFieldSpec, DelegateProbe, DelegateTypeSpec, DelegateView } from "../lib/types";
+import { InfoButton } from "./InfoButton";
 import { SettingsSubPanel } from "./SettingsSubPanel";
 
 // Delegates panel (ADR 0025, PR3) — manage the agents & endpoints the agent can
@@ -123,8 +124,8 @@ export function DelegatesSection() {
       const wasShadow = delegates.find((d) => d.name === name)?.shadows_host;
       toast({
         tone: "success",
-        title: wasShadow ? "Override removed" : "Delegate removed",
-        message: wasShadow ? `Your own "${name}" is gone — the fleet-shared one is back.` : r.message || "Removed.",
+        title: wasShadow ? "Override removed" : "Outside agent removed",
+        message: wasShadow ? `Your own "${name}" is gone — the shared one is back.` : r.message || "Removed.",
       });
       void invalidate();
     },
@@ -138,14 +139,13 @@ export function DelegatesSection() {
   });
 
   // The delegate registry is built-in, so this normally resolves. A 404 here means the
-  // registry route is unreachable (e.g. an older remote fleet agent) — show a hint, not
-  // an error.
+  // registry route is unreachable (e.g. an older remote fleet agent). Allow a retry.
   if (list.isError) {
     return (
       <SettingsSubPanel label="delegates" title="Outside agents">
         <p className="setting-desc">
-          Couldn't reach the delegate registry for this agent — manage the agents and
-          endpoints it can talk to once it's available.{" "}
+          Couldn't load outside agents.{" "}
+          <Button type="button" onClick={() => { void list.refetch(); }} disabled={list.isFetching}>Retry</Button>{" "}
           <HelpLink href={DELEGATES_GUIDE_URL}>Guide</HelpLink>
         </p>
       </SettingsSubPanel>
@@ -157,7 +157,7 @@ export function DelegatesSection() {
     <SettingsSubPanel label="delegates" title="Outside agents">
       <div className="delegates-section">
         <p className="setting-desc">
-          Agents &amp; endpoints this agent can reach via <code>delegate_to</code> — changes apply on the next turn.
+          Manage the outside agents this agent can ask for help. · {delegates.length}
         </p>
 
         <div className="subagent-list">
@@ -176,10 +176,13 @@ export function DelegatesSection() {
                         <StatusDot status={d.health.ok ? "success" : d.health.ok === false ? "error" : "neutral"} />
                       </span>
                     ) : null}
-                    {d.name} <Badge status="neutral">{d.type}</Badge>
+                    {d.name} <Badge status="neutral">{
+                      d.type === "acp" ? "Coding agent" : d.type === "a2a" ? "Connected agent" : d.type === "openai" ? "Model endpoint" : "Outside agent"
+                    }</Badge>
+                    <InfoButton label={`${d.name} type`}>Type: <code>{d.type}</code></InfoButton>
                     {d.scope === "host" ? (
-                      <span title={canShare ? "Shared with every agent on this machine (host layer)" : "Shared by the hub — edit it there"}>
-                        <StatusPill label="fleet" tone="muted" />
+                      <span title={canShare ? "Shared with every agent on this computer" : "Shared by the main computer — edit it there"}>
+                        <StatusPill label="Shared" tone="muted" />
                       </span>
                     ) : null}
                     {!d.configured ? <StatusPill label="unconfigured" tone="warning" /> : null}
@@ -213,12 +216,12 @@ export function DelegatesSection() {
               </div>
             );
           })}
-          {!delegates.length ? <p className="setting-desc">No delegates yet — add one below.</p> : null}
+          {!delegates.length ? <p className="setting-desc">No outside agents yet.</p> : null}
         </div>
 
         <div className="settings-group-actions">
           <Button type="button" onClick={() => { setEditing(null); setAdding(true); }} disabled={!typeSpecs.length}>
-            <Plus size={15} /> Add delegate
+            <Plus size={15} /> Add outside agent
           </Button>
         </div>
 
@@ -229,7 +232,7 @@ export function DelegatesSection() {
           open={adding || editing != null}
           padding="roomy"
           onClose={closeForm}
-          title={editing ? `Edit ${editing.name}` : "Add a delegate"}
+          title={editing ? `Edit ${editing.name}` : "Add an outside agent"}
           width="min(560px, 94vw)"
           className="delegate-dialog"
         >
@@ -239,7 +242,7 @@ export function DelegatesSection() {
             initial={editing}
             canShare={canShare}
             onClose={closeForm}
-            onSaved={(msg) => { closeForm(); toast({ tone: "success", title: "Delegate saved", message: msg }); void invalidate(); }}
+            onSaved={(msg) => { closeForm(); toast({ tone: "success", title: "Outside agent saved", message: msg }); void invalidate(); }}
           />
         </Dialog>
       </div>

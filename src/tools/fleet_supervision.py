@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -93,6 +94,37 @@ def _health_view(record: dict[str, Any] | None) -> tuple[str, bool | None, int |
     if state == "healthy" and failures:
         state = "failing"
     return state, state == "healthy", failures
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _age_s(at: datetime | None, now: datetime) -> float | None:
+    return None if at is None else round(max(0.0, (now - at).total_seconds()), 1)
+
+
+def _freshness_view(record: dict[str, Any] | None, call_started: datetime) -> dict[str, Any]:
+    """``last_ok_at`` / ``last_ok_age_s`` / ``checked_age_s`` / ``health_cached`` for one
+    member's health record (#5868). ``health_cached`` is True when the reported result was
+    probed before this call began (a remote probe reused inside its TTL cache), False when it
+    was probed during the call, and None when there is no record or no check time."""
+    now = datetime.now(timezone.utc)
+    record = record or {}
+    last_ok = _parse_iso(record.get("last_ok_at"))
+    checked = _parse_iso(record.get("checked_at"))
+    return {
+        "last_ok_at": record.get("last_ok_at") if last_ok else None,
+        "last_ok_age_s": _age_s(last_ok, now),
+        "checked_age_s": _age_s(checked, now),
+        "health_cached": None if checked is None else checked < call_started,
+    }
 
 
 def _kind(entry: dict[str, Any]) -> str:
@@ -241,6 +273,8 @@ async def fleet_status() -> dict[str, Any]:
     """One row per roster member: running, health, version, model and pending counts."""
     from graph.middleware.redaction import redact
 
+    # Anything probed before this instant is a reused (cached) result, not this call's.
+    call_started = datetime.now(timezone.utc)
     roster, health = await asyncio.to_thread(_roster_and_health)
 
     async def one(entry: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +282,7 @@ async def fleet_status() -> dict[str, Any]:
         record = health.get(row["id"])
         row["health"], row["healthy"], row["failed_checks"] = _health_view(record)
         row["health_changed_at"] = record.get("changed_at") if record else None
+        row.update(_freshness_view(record, call_started))
         row["version"] = str(entry.get("version") or "")
         row["model"] = None
         row["pending_decisions"] = None
@@ -292,6 +327,15 @@ def build_fleet_supervision_tools() -> list:
         ``down`` or ``unknown``; ``failed_checks`` is how many checks in a row have failed.
         ``healthy`` is null when the supervisor has no health record yet, and the counts are
         null for a member that is stopped or could not be read.
+
+        How old the health answer is: ``last_ok_at`` is when the member last PASSED a health
+        check (UTC), and ``last_ok_age_s`` is how many seconds ago that was; both are null if
+        it has never passed one. ``checked_age_s`` is how many seconds ago the reported result
+        was actually checked. ``health_cached`` is true when that result was not checked during
+        this call (a remote probe reused from a short cache), false when it was checked just
+        now, and null when there is no check yet. A cached or old ``healthy`` (or "recovered")
+        is not proof the member is reachable now: ``fleet_diagnostics`` may still get "not
+        reachable", so check ``reachable`` and the ages before trusting it.
         """
         return await fleet_status()
 

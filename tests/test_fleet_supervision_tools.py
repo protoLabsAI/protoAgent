@@ -249,6 +249,82 @@ async def test_status_refreshes_real_supervisor_health_before_any_background_swe
     ]
 
 
+async def test_fleet_status_reports_age_of_last_successful_check(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    ok_at = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+    health = [
+        {"id": "alpha-1a2b", "kind": "local", "state": "healthy", "failures": 0,
+         "changed_at": ok_at, "last_ok_at": ok_at, "checked_at": ok_at},
+        {"id": "alpha-9f9f", "kind": "local", "state": "healthy", "failures": 2,
+         "changed_at": ok_at, "last_ok_at": None, "checked_at": ok_at},
+    ]
+    _install(monkeypatch, [_ALPHA, _TWIN], {}, health)
+
+    rows = _by_id(await fs.fleet_status())
+
+    seen = rows["alpha-1a2b"]
+    assert seen["last_ok_at"] == ok_at
+    assert 119 <= seen["last_ok_age_s"] <= 125
+    assert 119 <= seen["checked_age_s"] <= 125
+    # Checked before this call began: a reused result, labelled as such.
+    assert seen["health_cached"] is True
+    never = rows["alpha-9f9f"]
+    assert (never["last_ok_at"], never["last_ok_age_s"]) == (None, None)
+    # No health record at all: every freshness field is unknown, never guessed.
+    _install(monkeypatch, [_ALPHA], {}, ())
+    bare = _by_id(await fs.fleet_status())["alpha-1a2b"]
+    assert [bare[k] for k in ("last_ok_at", "last_ok_age_s", "checked_age_s", "health_cached")] == [None] * 4
+
+
+async def test_fleet_status_marks_a_ttl_cached_remote_probe_and_keeps_its_probe_time(tmp_path, monkeypatch):
+    import time
+
+    from graph.fleet import member_read, supervisor
+    from graph.workspaces import manager
+
+    monkeypatch.setenv("PROTOAGENT_WORKSPACES_DIR", str(tmp_path / "ws"))
+    monkeypatch.setattr(supervisor, "_health", {})
+    monkeypatch.setattr(supervisor, "_last_sweep", None)
+    monkeypatch.setattr(supervisor, "_sweep_threshold", None)
+    monkeypatch.setattr(supervisor, "_unclaimed_changes", [])
+    monkeypatch.setattr(supervisor, "_probe_cache", {})
+    monkeypatch.setattr(supervisor, "_alive", lambda pid: pid == 123)
+    monkeypatch.setattr(supervisor, "_host_entry", lambda: dict(_HOST))
+    monkeypatch.setattr(supervisor, "_PROBE_TTL", 1000.0)
+    ws = manager.create("coder", port=7879)
+    supervisor._save_state({ws["id"]: {"pid": 123, "port": 7879, "version": "1.2.0"}})
+    remote = supervisor.add_remote("remote", "http://remote:7870")
+    probes = []
+
+    def probe(rec, timeout, **kw):
+        probes.append(rec["id"])
+        supervisor._probe_cache[rec["id"]] = (True, time.monotonic())
+        return True, ""
+
+    async def fetch(slug, path):
+        return None
+
+    monkeypatch.setattr(supervisor, "_probe_one", probe)
+    monkeypatch.setattr(member_read, "_fetch_member_json", fetch)
+
+    first = _by_id(await fs.fleet_status())
+    for mid in (ws["id"], remote["id"]):
+        assert first[mid]["health_cached"] is False  # probed during this call
+        assert first[mid]["last_ok_at"] and first[mid]["last_ok_age_s"] < 5
+
+    # The remote's probe from 50s ago is still inside its TTL: the next call reuses it.
+    supervisor._probe_cache[remote["id"]] = (True, time.monotonic() - 50)
+    probes.clear()
+    again = _by_id(await fs.fleet_status())
+    assert probes == [ws["id"]]  # only the local member was probed this time
+    cached = again[remote["id"]]
+    assert cached["health_cached"] is True and cached["healthy"] is True
+    assert 49 <= cached["checked_age_s"] <= 55
+    assert 49 <= cached["last_ok_age_s"] <= 55
+    assert again[ws["id"]]["health_cached"] is False
+
+
 # ── fleet_pending ─────────────────────────────────────────────────────────────
 
 
