@@ -72,7 +72,7 @@ export function IdentityPanel() {
       // switcher's 3s poll.
       qc.invalidateQueries({ queryKey: queryKeys.fleet });
       qc.invalidateQueries({ queryKey: queryKeys.settings });
-      toast({ tone: "success", title: "Identity saved", message: r.messages.join(" · ") || "Agent reloaded." });
+      toast({ tone: "success", title: "Personality saved", message: r.messages.join(" · ") || "Agent reloaded." });
     },
     onError: () => toast({ tone: "error", title: "Save failed", message: "Check the server log." }),
   });
