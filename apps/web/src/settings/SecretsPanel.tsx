@@ -125,7 +125,7 @@ function SecretsStatusCard({ overrides }: { overrides: SecretsTestOverrides }) {
           {!status.ok && status.error ? <Alert status="error">{status.error}</Alert> : null}
           {status.shadowed.length > 0 ? (
             <Alert status="warning">
-              Shadowed by pre-existing env vars ({status.shadowed.join(", ")}) — turn on “Manager beats existing env”
+              Shadowed by pre-existing env vars ({status.shadowed.join(", ")}) — turn on “Prefer the manager's values”
               to prefer the manager.
             </Alert>
           ) : null}

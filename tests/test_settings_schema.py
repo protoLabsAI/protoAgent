@@ -1218,6 +1218,68 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "alone, are ignored.",
         "Shell metacharacters that always ask: ; & | $ ` ( ) < > * ? ~ and similar.",
     ),
+    # Settings readability 5a — Owner & access and Secrets manager.
+    (
+        "identity.operator", "Operator",
+        "Your name. Every agent on this computer is told it works for you.",
+        "",
+    ),
+    (
+        "auth.token", "Access token",
+        "Access token for agent connections. Saved in local secret storage. Changes apply immediately.",
+        "A2A bearer token; stored in secrets.yaml. This is also the operator credential.",
+    ),
+    (
+        "auth.federation_token", "Token for other agents",
+        "Optional separate token for other agents. It allows agent communication and model requests, but not "
+        "operator controls; your access token still allows those controls. Give outside agents this token "
+        "instead of your access token. Saved in local secret storage. Changes apply immediately.",
+        "A2A credential scoped to /a2a and /v1, denied /api. Stored in secrets.yaml.",
+    ),
+    (
+        "secrets_manager.enabled", "Pull secrets from a manager",
+        "Get secrets from Infisical at startup, when settings reload and at each refresh interval, and make "
+        "them available as environment variables. An environment variable you set yourself still takes "
+        "priority. Secrets saved in local secret storage take priority over everything.",
+        "Values fill the environment fallback tier. Local secret storage is secrets.yaml.",
+    ),
+    (
+        "secrets_manager.environment", "Environment",
+        "The Infisical environment to use, such as dev, staging or prod. The development test agent can use "
+        "a different environment from your main agent.",
+        "Value is the environment slug.",
+    ),
+    (
+        "secrets_manager.client_id", "Machine identity client ID",
+        "Infisical sign-in ID for this computer. Saved in local secret storage and never shown back. You can "
+        "set it as an environment variable instead.",
+        "Universal-auth machine identity. Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_ID.",
+    ),
+    (
+        "secrets_manager.client_secret", "Machine identity client secret",
+        "Saved in local secret storage and never shown back. You can set it as an environment variable "
+        "instead. This ID and secret are the only secrets that must stay on this computer. Everything else "
+        "can live in Infisical.",
+        "Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.",
+    ),
+    (
+        "secrets_manager.override_env", "Prefer the manager's values",
+        "By default, a key already set on this computer is used instead of the manager's value. Turn this on "
+        "to use the manager's value, so rotated keys take effect.",
+        "Pre-existing environment variables shadow manager values unless this is on.",
+    ),
+    (
+        "secrets_manager.refresh_seconds", "Refresh interval (seconds)",
+        "Check the manager again on this interval, so rotated keys take effect without a restart. Set 0 to "
+        "check only at startup and when settings reload.",
+        "",
+    ),
+    (
+        "secrets_manager.required", "Required at startup",
+        "Don't start if the manager can't be reached. By default the agent warns and starts with the keys it "
+        "already has.",
+        "",
+    ),
 ])
 def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
@@ -1255,3 +1317,32 @@ def test_technical_value_fields_keep_their_input_type():
     for key in ("tools.disabled", "tools.subagent_only", "filesystem.run_command_env_passthrough",
                 "filesystem.run_auto_approve"):
         assert fields[key]["type"] == "string_list", key
+
+
+_SLICE_5A_KEYS = [
+    "identity.operator", "auth.token", "auth.federation_token", "secrets_manager.enabled",
+    "secrets_manager.environment", "secrets_manager.client_id", "secrets_manager.client_secret",
+    "secrets_manager.override_env", "secrets_manager.refresh_seconds", "secrets_manager.required",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_5A_KEYS)
+def test_owner_access_and_secrets_visible_text_has_no_jargon(key):
+    """Settings readability 5a — file names, env vars and endpoints stay in Info, never in the
+    visible label or description."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    for banned in ("secrets.yaml", "INFISICAL_", "A2A", "/api", "boot", "this machine"):
+        assert banned not in fields[key]["description"], (key, banned)
+        assert banned not in fields[key]["label"], (key, banned)
+
+
+def test_owner_access_and_secrets_keep_their_shape():
+    """Settings readability 5a changed copy only — types, scopes, dependencies and the
+    credential plane stay as they were."""
+    fields = {f.key: f for f in FIELDS}
+    for key in ("auth.token", "auth.federation_token"):
+        assert fields[key].type == "secret" and fields[key].credential_plane, key
+    assert fields["identity.operator"].scope == "host"
+    for key in _SLICE_5A_KEYS[3:]:
+        expected = None if key == "secrets_manager.enabled" else {"key": "secrets_manager.enabled"}
+        assert fields[key].depends_on == expected, key
