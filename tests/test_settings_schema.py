@@ -1363,6 +1363,88 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "OpenShell sandbox network policy.",
         "Applies to fetch_url. The guard blocks SSRF targets. The model gateway is set in Connections.",
     ),
+    # Settings readability 6b: managing-agent, discovery and keep-warm rows.
+    (
+        "fleet.member_restart_enabled", "Let the managing agent restart Agents",
+        "Let the managing agent ask for approval to start or restart one local agent while it is idle. "
+        "Agents you stopped stay stopped.",
+        "The managing agent is the fleet hub.",
+    ),
+    (
+        "fleet.health.enabled", "Monitor Agents' health",
+        "Notify the managing agent's inbox when an agent exits, stops responding, gets stuck or recovers. "
+        "Automatic recovery requires the separate restart setting.",
+        None,
+    ),
+    (
+        "fleet.health.interval_seconds", "Health check interval (seconds)",
+        "Seconds between the managing agent's health checks of Agents.",
+        None,
+    ),
+    (
+        "fleet.health.failure_threshold", "Failed checks before notification",
+        "Failed checks in a row before you are notified that an agent is not responding.",
+        None,
+    ),
+    (
+        "fleet.health.restart_dead", "Restart crashed Agents",
+        "Restart local agents that are set to start automatically, within the limits below. Agents you "
+        "stopped stay stopped.",
+        None,
+    ),
+    (
+        "fleet.health.max_attempts", "Restart attempt limit",
+        "Maximum restart attempts within the restart window. After that, you are notified and restarts stop.",
+        None,
+    ),
+    (
+        "fleet.health.window_seconds", "Restart window (seconds)",
+        "Recent period used to count restart attempts. Starts that succeed but do not last are counted too.",
+        "Rolling window.",
+    ),
+    (
+        "fleet.health.backoff_seconds", "Wait between restarts (seconds)",
+        "Minimum wait between restart attempts. A retry runs at the first health check after the wait.",
+        None,
+    ),
+    (
+        "fleet.port_base", "First agent port",
+        "Starting network port for Agents on this computer. Each agent uses the next port up, unless it "
+        "has its own port.",
+        "TCP. Agents get port_base+1, +2, …",
+    ),
+    (
+        "fleet.discovery.port_min", "Discovery scan: min port",
+        "Lowest port, included, that agent discovery checks on your local network or tailnet.",
+        None,
+    ),
+    (
+        "fleet.discovery.mdns", "Local network discovery",
+        "Announce this agent on your local network and find other agents there automatically. Off by "
+        "default, for privacy and security: the agent stays quiet on the network unless you turn this on. "
+        "Tailnet discovery and manual registration work either way. The Agents list for this computer is "
+        "unaffected, because it reads agents from disk.",
+        "Uses the mDNS/Bonjour service _protoagent._tcp. Default set in #1802.",
+    ),
+    (
+        "fleet.warm.max", "Running agents limit",
+        "Maximum Agents kept running at once. Beyond this, the least recently active agents are stopped. "
+        "Set 0 for no limit.",
+        "Least-recently-used (LRU) eviction. Environment fallback: PROTOAGENT_FLEET_MAX_WARM.",
+    ),
+    (
+        "fleet.warm.grace_seconds", "Recent-use protection (seconds)",
+        "Do not stop an agent used within this many seconds, because it may be in the middle of a turn. "
+        "Set 0 to always stop the least recently used agent.",
+        "Environment fallback: PROTOAGENT_FLEET_WARM_GRACE.",
+    ),
+    (
+        "fleet.autostart", "Agents to start automatically",
+        "Agents, by ID or display name, that the managing agent starts or restarts when it starts. After a "
+        "container is recreated or this computer restarts, these Agents come back automatically instead of "
+        "waiting for you to start them. One per line.",
+        "Environment fallback: PROTOAGENT_FLEET_AUTOSTART, comma-separated.",
+    ),
 ])
 def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
@@ -1373,6 +1455,25 @@ def test_settings_pane_field_copy(key, label, description, info):
         assert field["info"] == info
     else:
         assert "info" not in field
+
+
+_SLICE_6B_KEYS = [
+    "fleet.member_restart_enabled", "fleet.health.enabled", "fleet.health.interval_seconds",
+    "fleet.health.failure_threshold", "fleet.health.restart_dead", "fleet.health.max_attempts",
+    "fleet.health.window_seconds", "fleet.health.backoff_seconds", "fleet.port_base",
+    "fleet.discovery.port_min", "fleet.discovery.mdns", "fleet.warm.max", "fleet.warm.grace_seconds",
+    "fleet.autostart",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_6B_KEYS)
+def test_slice_6b_visible_text_has_no_jargon(key):
+    """Settings readability 6b — the visible label and description carry no hub/fleet/member,
+    LRU, env-var or mDNS jargon; that detail lives in `info` only."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    visible = fields[key]["label"] + " " + fields[key]["description"]
+    for term in ("hub", "fleet", "member", "LRU", "PROTOAGENT_", "mDNS"):
+        assert term.lower() not in visible.lower(), (key, term)
 
 
 _SLICE_4A_KEYS = [

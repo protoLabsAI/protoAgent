@@ -2110,91 +2110,101 @@ FIELDS: list[Field] = [
     Field(
         "fleet.member_restart_enabled",
         "fleet_member_restart_enabled",
-        "Fleet member restart tool",
+        "Let the managing agent restart Agents",
         "bool",
         "Network",
-        "Let the hub request approval to start or restart one local member when idle. Operator stops are respected.",
+        "Let the managing agent ask for approval to start or restart one local agent while it is "
+        "idle. Agents you stopped stay stopped.",
         scope="host",
+        info="The managing agent is the fleet hub.",
     ),
     Field(
         "fleet.health.enabled",
         "fleet_health_enabled",
-        "Monitor fleet health",
+        "Monitor Agents' health",
         "bool",
         "Network",
-        "Page the hub inbox when a member exits, goes down, wedges or recovers. Automatic recovery requires the separate restart toggle.",
+        "Notify the managing agent's inbox when an agent exits, stops responding, gets stuck or "
+        "recovers. Automatic recovery requires the separate restart setting.",
         scope="host",
     ),
     Field(
         "fleet.health.interval_seconds",
         "fleet_health_interval_seconds",
-        "Fleet health interval (seconds)",
+        "Health check interval (seconds)",
         "number",
         "Network",
-        "Seconds between fleet health sweeps on the hub.",
+        "Seconds between the managing agent's health checks of Agents.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.failure_threshold",
         "fleet_health_failure_threshold",
-        "Fleet health failure threshold",
+        "Failed checks before notification",
         "number",
         "Network",
-        "Consecutive failed probes before paging for an unresponsive member.",
+        "Failed checks in a row before you are notified that an agent is not responding.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.restart_dead",
         "fleet_health_restart_dead",
-        "Restart crashed fleet members",
+        "Restart crashed Agents",
         "bool",
         "Network",
-        "Opt in to bounded recovery of local autostart members. Operator stops are respected.",
+        "Restart local agents that are set to start automatically, within the limits below. Agents "
+        "you stopped stay stopped.",
         scope="host",
     ),
     Field(
         "fleet.health.max_attempts",
         "fleet_health_max_attempts",
-        "Fleet restart attempt limit",
+        "Restart attempt limit",
         "number",
         "Network",
-        "Maximum restart attempts within the restart window before paging and giving up.",
+        "Maximum restart attempts within the restart window. After that, you are notified and "
+        "restarts stop.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.window_seconds",
         "fleet_health_window_seconds",
-        "Fleet restart window (seconds)",
+        "Restart window (seconds)",
         "number",
         "Network",
-        "Rolling window for counting restart attempts, including short-lived successful boots.",
+        "Recent period used to count restart attempts. Starts that succeed but do not last are "
+        "counted too.",
         minimum=1,
         scope="host",
+        info="Rolling window.",
     ),
     Field(
         "fleet.health.backoff_seconds",
         "fleet_health_backoff_seconds",
-        "Fleet restart backoff (seconds)",
+        "Wait between restarts (seconds)",
         "number",
         "Network",
-        "Minimum delay between attempts; retries run on the next eligible health sweep.",
+        "Minimum wait between restart attempts. A retry runs at the first health check after the "
+        "wait.",
         minimum=0,
         scope="host",
     ),
     Field(
         "fleet.port_base",
         "fleet_port_base",
-        "Workspace port base",
+        "First agent port",
         "number",
         "Network",
-        "Base TCP port for fleet workspace agents — each gets port_base+1, +2, … unless given an explicit port.",
+        "Starting network port for Agents on this computer. Each agent uses the next port up, "
+        "unless it has its own port.",
         minimum=1,
         maximum=65535,
         restart=True,
         scope="host",
+        info="TCP. Agents get port_base+1, +2, …",
     ),
     Field(
         "fleet.discovery.port_min",
@@ -2202,7 +2212,7 @@ FIELDS: list[Field] = [
         "Discovery scan: min port",
         "number",
         "Discovery",
-        "Low end (inclusive) of the port window fleet discovery probes on the LAN / tailnet.",
+        "Lowest port, included, that agent discovery checks on your local network or tailnet.",
         minimum=1,
         maximum=65535,
         scope="host",
@@ -2221,50 +2231,52 @@ FIELDS: list[Field] = [
     Field(
         "fleet.discovery.mdns",
         "discovery_mdns",
-        "mDNS discovery",
+        "Local network discovery",
         "bool",
         "Discovery",
-        "Advertise + browse the _protoagent._tcp mDNS/Bonjour channel so LAN siblings "
-        "find each other automatically. Off by default (#1802) — an agent stays quiet on "
-        "the network unless you opt in (privacy/security). On = this agent announces itself "
-        "and discovers siblings on the LAN; tailnet + manual register work either way, and "
-        "the local fleet console is unaffected (it enumerates from disk, not mDNS).",
+        "Announce this agent on your local network and find other agents there automatically. Off "
+        "by default, for privacy and security: the agent stays quiet on the network unless you "
+        "turn this on. Tailnet discovery and manual registration work either way. The Agents list "
+        "for this computer is unaffected, because it reads agents from disk.",
         scope="host",
+        info="Uses the mDNS/Bonjour service _protoagent._tcp. Default set in #1802.",
     ),
     Field(
         "fleet.warm.max",
         "fleet_max_warm",
-        "Warm-agent cap",
+        "Running agents limit",
         "number",
         "Keep-warm",
-        "Max fleet agents kept running at once; the least-recently-active beyond this "
-        "are spun down (LRU). 0 = unlimited. Env fallback: PROTOAGENT_FLEET_MAX_WARM.",
+        "Maximum Agents kept running at once. Beyond this, the least recently active agents are "
+        "stopped. Set 0 for no limit.",
         minimum=0,
         scope="host",
+        info="Least-recently-used (LRU) eviction. Environment fallback: PROTOAGENT_FLEET_MAX_WARM.",
     ),
     Field(
         "fleet.warm.grace_seconds",
         "fleet_warm_grace_seconds",
-        "Warm eviction grace (s)",
+        "Recent-use protection (seconds)",
         "number",
         "Keep-warm",
-        "Spare an agent touched within this many seconds from LRU eviction (it may be "
-        "mid-turn). 0 = pure LRU. Env fallback: PROTOAGENT_FLEET_WARM_GRACE.",
+        "Do not stop an agent used within this many seconds, because it may be in the middle of a "
+        "turn. Set 0 to always stop the least recently used agent.",
         minimum=0,
         scope="host",
+        info="Environment fallback: PROTOAGENT_FLEET_WARM_GRACE.",
     ),
     Field(
         "fleet.autostart",
         "fleet_autostart",
-        "Autostart members",
+        "Agents to start automatically",
         "string_list",
         "Keep-warm",
-        "Fleet members (by id or display name) the hub (re)starts on boot — so a container "
-        "recreate or host restart brings your declared crew back up automatically instead of "
-        "leaving them down until re-activated by hand. One per line. Env fallback: "
-        "PROTOAGENT_FLEET_AUTOSTART (comma-separated).",
+        "Agents, by ID or display name, that the managing agent starts or restarts when it starts. "
+        "After a container is recreated or this computer restarts, these Agents come back "
+        "automatically instead of waiting for you to start them. One per line.",
         restart=True,
         scope="host",
+        info="Environment fallback: PROTOAGENT_FLEET_AUTOSTART, comma-separated.",
     ),
     Field(
         "developer.channel",
