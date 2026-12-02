@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 
 import pytest
 from ddgs.exceptions import DDGSException, RatelimitException
 
 import tools.lg_tools as lg
 from tools.lg_tools import web_search
+from runtime.state import STATE
 
 
 def _record(calls, behaviors, query, max_results, backend):
@@ -79,6 +81,7 @@ def _make_ddgs(behaviors, calls, *, accept_backend=True):
 @pytest.fixture
 def no_sleep(monkeypatch):
     """Replace asyncio.sleep with an instant recorder; returns the slept-durations list."""
+    monkeypatch.setattr(STATE, "graph_config", SimpleNamespace(web_search_provider="duckduckgo"))
     slept: list[float] = []
 
     async def fake_sleep(secs, *a, **kw):
@@ -127,6 +130,7 @@ async def test_both_attempts_ratelimited(monkeypatch, no_sleep):
 
     assert len(calls) == 2
     assert out.startswith("Error:")
+    assert out.endswith(" A keyed search provider (tavily, firecrawl or searxng) can be set under web.search_provider.")
     assert "rate-limited" in out
     assert "tried twice" in out
     assert "NOT an empty result" in out
@@ -150,6 +154,7 @@ async def test_both_attempts_ambiguous_no_results(monkeypatch, no_sleep):
     # an empty result. The "Error:" prefix is what AuditMiddleware keys on — a both-fail reply
     # without it would be logged as a successful empty search (the #4578 regression).
     assert out.startswith("Error:")
+    assert out.endswith(" A keyed search provider (tavily, firecrawl or searxng) can be set under web.search_provider.")
     # Worded as unverified — ddgs reports throttling the same way it reports an empty result.
     assert "could not be verified" in out
     assert "NOT a confirmed empty result" in out
@@ -172,6 +177,7 @@ async def test_both_attempts_generic_failure(monkeypatch, no_sleep):
 
     assert len(calls) == 2
     assert out.startswith("Error:")
+    assert out.endswith(" A keyed search provider (tavily, firecrawl or searxng) can be set under web.search_provider.")
     assert "rate-limited or failed" in out
     assert "tried twice" in out
     assert "NOT an empty result" in out
@@ -214,3 +220,21 @@ async def test_retry_without_backend_support(monkeypatch, no_sleep):
     # No backend was passed on either attempt (signature doesn't support it).
     assert calls[0]["backend"] is None
     assert calls[1]["backend"] is None
+
+
+@pytest.mark.parametrize("provider", ["tavily", "firecrawl", "searxng"])
+async def test_keyed_provider_fallback_does_not_suggest_configuration(monkeypatch, no_sleep, provider):
+    monkeypatch.setattr(STATE, "graph_config", SimpleNamespace(web_search_provider=provider))
+
+    async def failed_provider(*args, **kwargs):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr("tools.web_providers.provider_search", failed_provider)
+    calls = []
+    monkeypatch.setattr("ddgs.DDGS", _make_ddgs([TimeoutError("timeout")] * 2, calls))
+    out = await web_search.ainvoke({"query": "python"})
+    assert len(calls) == 2
+    assert out.startswith("Error:")
+    assert f"web.search_provider={provider}" in out
+    assert "DuckDuckGo fallback also failed" in out
+    assert "A keyed search provider" not in out

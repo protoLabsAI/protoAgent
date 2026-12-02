@@ -588,7 +588,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
     max_results = max(1, min(max_results, 10))
     provider, searxng_url = _configured_search_provider()
     if provider == "duckduckgo":
-        return await _duckduckgo_search(query, max_results)
+        return await _duckduckgo_search(query, max_results, suggest_provider=True)
 
     from tools.web_providers import PROVIDER_LABELS, WebProviderError, provider_search
 
@@ -615,7 +615,7 @@ async def web_search(query: str, max_results: int = 5) -> str:
     return f"{ddg}\n(answered by DuckDuckGo — the configured provider {label} failed: {provider_reason})"
 
 
-async def _duckduckgo_search(query: str, max_results: int) -> str:
+async def _duckduckgo_search(query: str, max_results: int, *, suggest_provider: bool = False) -> str:
     """The keyless ``ddgs`` path: two attempts, never collapsing a failure into "No results"."""
     try:
         from ddgs import DDGS
@@ -670,11 +670,15 @@ async def _duckduckgo_search(query: str, max_results: int) -> str:
         # status="error" ToolMessage from a raised ToolException), so EVERY both-attempts failure — including
         # ddgs's ambiguous 'No results found.' — keeps the prefix or a failed search is logged
         # as a success and callers read it as an empty result all over again.
+        hint = (
+            " A keyed search provider (tavily, firecrawl or searxng) can be set under web.search_provider."
+            if suggest_provider else ""
+        )
         reason = str(last_error).strip() or type(last_error).__name__
         if rate_limited:
             return (
                 f"Error: web search was rate-limited (tried twice: {reason}); "
-                "this is NOT an empty result — retry later."
+                f"this is NOT an empty result — retry later.{hint}"
             )
         if "no results" in reason.lower():
             # ddgs reports throttling with the SAME 'No results found.' it uses for a genuine
@@ -683,11 +687,11 @@ async def _duckduckgo_search(query: str, max_results: int) -> str:
             return (
                 f"Error: web search could not be verified (tried twice: {reason}); "
                 "DuckDuckGo reports throttling the same way it reports an empty result, so "
-                "this is NOT a confirmed empty result — retry later."
+                f"this is NOT a confirmed empty result — retry later.{hint}"
             )
         return (
             f"Error: web search was rate-limited or failed (tried twice: {reason}); "
-            "this is NOT an empty result — retry later."
+            f"this is NOT an empty result — retry later.{hint}"
         )
 
     return _format_search_results(query, results)
@@ -767,8 +771,12 @@ async def fetch_url(url: str, max_chars: int = _MAX_OUTPUT_CHARS) -> str:
         return f"Error: too many redirects (more than {hops}) fetching {url}"
 
     if resp.status_code >= 400:
-        return f"Error: HTTP {resp.status_code} for {url}"
+        error = f"Error: HTTP {resp.status_code} for {url}"
+        if resp.status_code in {403, 405} and "browser_open" in (_invocation_bound_tool_names() or ()):
+            error += " — the site may block plain HTTP clients; browser_open can load it in a real browser."
+        return error
 
+    hint = ""
     content = resp.content[:_MAX_FETCH_BYTES]
     ctype = (resp.headers.get("content-type") or "").lower()
 
@@ -788,13 +796,22 @@ async def fetch_url(url: str, max_chars: int = _MAX_OUTPUT_CHARS) -> str:
         # inline it would block the event loop per fetch. Offload to a thread so concurrent
         # fetches (and the rest of the server) keep making progress.
         text = await asyncio.to_thread(_extract_text_from_html, content)
+        if (
+            200 <= resp.status_code < 300
+            and len(text.strip()) < 200
+            and "browser_open" in (_invocation_bound_tool_names() or ())
+        ):
+            hint = (
+                "\n(little or no text extracted — the page may render with JavaScript; "
+                "browser_open can load it in a real browser)"
+            )
     else:
         try:
             text = content.decode(resp.encoding or "utf-8", errors="replace")
         except LookupError:
             text = content.decode("utf-8", errors="replace")
 
-    return _format_fetch_output(text, url, resp.status_code, max_chars)
+    return _format_fetch_output(text, url, resp.status_code, max_chars) + hint
 
 
 def _format_fetch_output(text: str, url: str, status_code: int, max_chars: int) -> str:
