@@ -1,0 +1,1 @@
+- **Save starter prompts with Behavior.** Settings ▸ Behavior ▸ Starter prompts now shares Save & apply, Discard, validation, and save feedback with the agent’s other Behavior settings.

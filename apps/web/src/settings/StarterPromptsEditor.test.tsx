@@ -1,4 +1,4 @@
-// Settings ▸ Chat ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
+// Settings ▸ Behavior ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
 // per-agent empty-chat chips. Covered here: the default read-only view, Customize, the
 // add/remove/reorder row controls, the 8-row cap, validation blocking Save, the EXACT
 // /api/settings payloads (a custom list, a toggle-off, a reset=null), and the ok:false

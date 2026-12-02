@@ -10,12 +10,8 @@ import { STARTER_PROMPTS } from "../chat/starterPrompts";
 import { api } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 
-// Settings ▸ Chat ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
-// empty-chat starter chips — the schema keeps `chat.show_starter_prompts` /
-// `chat.starter_prompts` ui_hidden so they render NOWHERE in the generic Behavior panel
-// (#1076 one-editor-per-key), and this owns both. Unlike the rest of ChatSettingsPanel
-// (per-device UI prefs), these save to THIS AGENT's config via the settings cascade, the
-// same path IdentityPanel uses.
+// Settings ▸ Behavior ▸ Starter prompts. The keys stay hidden from the generic
+// schema renderer; Behavior owns the controlled draft and shared save action.
 //
 // `chat.starter_prompts` absent/null ⇒ the built-in defaults; `[]` ⇒ none shown; a list ⇒
 // that exact list (max 8). The default state shows the built-ins read-only.
@@ -45,12 +41,12 @@ export type ControlledStarterPromptsProps = {
   value: StarterPromptsValue;
   // Preserve raw input while editing; cleanStarterPrompts prepares the save payload.
   onChange: (value: StarterPromptsValue) => void;
-  onValidityChange: (valid: boolean) => void;
+  onValidityChange?: (valid: boolean) => void;
 };
 
 type StarterPromptsEditorProps = ControlledStarterPromptsProps | { mode?: "standalone" };
 
-function promptsValid(prompts: StarterPrompt[] | null): boolean {
+export function starterPromptsValid(prompts: StarterPrompt[] | null): boolean {
   return prompts === null || (prompts.length <= MAX_PROMPTS &&
     prompts.every((row) => Boolean(row.label.trim() && row.prompt.trim())));
 }
@@ -62,8 +58,8 @@ export function StarterPromptsEditor(props: StarterPromptsEditorProps = {}) {
 }
 
 function ControlledStarterPromptsEditor({ value, onChange, onValidityChange }: ControlledStarterPromptsProps) {
-  const valid = promptsValid(value.prompts);
-  useEffect(() => { onValidityChange(valid); }, [valid, onValidityChange]);
+  const valid = starterPromptsValid(value.prompts);
+  useEffect(() => { onValidityChange?.(valid); }, [valid, onValidityChange]);
   return <StarterPromptsForm value={value} onChange={onChange} />;
 }
 

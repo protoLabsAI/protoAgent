@@ -70,9 +70,15 @@ test("the settings dialog lists the domain groups (host, no scope toggle)", asyn
   const transfer = sidenav.locator(".pl-sidenav__group").last();
   await expect(transfer.locator(".pl-sidenav__group-label")).toHaveCount(0);
   await expect(transfer.getByRole("tab")).toHaveText(["Copy & move"]);
+  await section(page, "Chat");
+  await expect(page.getByTestId("starter-prompts-editor")).toHaveCount(0);
   await section(page, "Behavior");
+  await expandAllGroups(page);
+  await expect(page.getByTestId("starter-prompts-editor")).toHaveCount(1);
+  await expect(page.getByTestId("starter-save")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save & apply", exact: true })).toBeVisible();
   await expect(page.locator(".pl-accordion__title").first()).toBeVisible();
-  expect(await page.locator(".pl-accordion__title").allTextContents()).toEqual(["Compaction", "Runtime"]);
+  expect(await page.locator(".pl-accordion__title").allTextContents()).toEqual(["Starter prompts", "Compaction", "Runtime"]);
 });
 
 test("the host scope badge marks box defaults", async ({ page }) => {

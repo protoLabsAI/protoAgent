@@ -3,7 +3,7 @@ import "./settings.css";
 import { Alert } from "@protolabsai/ui/data";
 import { Combobox, DropdownSelect, Input, SecretInput, Switch, Textarea } from "@protolabsai/ui/forms";
 import { Badge, Button } from "@protolabsai/ui/primitives";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, RotateCcw, Save } from "lucide-react";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -16,12 +16,13 @@ import { HelpLink, TestConnectionButton } from "../app/ui-kit";
 import { api, isHostConsole } from "../lib/api";
 import { errMsg } from "../lib/format";
 import { queryKeys, settingsSchemaQuery } from "../lib/queries";
-import type { PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
+import type { ConfigPayload, PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
 import { InfoButton } from "./InfoButton";
 import { ModelChainInput, foldLegacyFallbacks } from "./ModelChainInput";
 import { ModelRolesGroup } from "./ModelRolesGroup";
 import { PathListPicker } from "./PathListPicker";
 import { PathPicker } from "./PathPicker";
+import { StarterPromptsEditor, cleanStarterPrompts, starterPromptsValid, type StarterPromptsValue } from "./StarterPromptsEditor";
 import { RestartNow } from "./RestartNow";
 import { fieldVisible } from "./visibility";
 
@@ -158,6 +159,33 @@ export function SettingsCategory({
   }, [data.groups, category, categories, pluginId]);
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const dirtyKeys = Object.keys(dirty);
+  const hasStarterPrompts = !pluginId && (categories ? categories.includes("Behavior") : category === "Behavior");
+  const config = useQuery({ queryKey: ["config"], queryFn: () => api.config(), enabled: hasStarterPrompts });
+  const savedStarter: StarterPromptsValue = {
+    show: config.data?.config?.chat?.show_starter_prompts ?? true,
+    prompts: config.data?.config?.chat?.starter_prompts ?? null,
+  };
+  const starterValue: StarterPromptsValue = {
+    show: "chat.show_starter_prompts" in dirty ? dirty["chat.show_starter_prompts"] as boolean : savedStarter.show,
+    prompts: "chat.starter_prompts" in dirty ? dirty["chat.starter_prompts"] as StarterPromptsValue["prompts"] : savedStarter.prompts,
+  };
+  // Validate even while the accordion has unmounted its editor.
+  const starterValid = starterPromptsValid(starterValue.prompts);
+  // Only a draft that touches the starter keys depends on /api/config: other Behavior fields
+  // save normally while it is loading or has failed.
+  const starterDirty = "chat.show_starter_prompts" in dirty || "chat.starter_prompts" in dirty;
+  const starterBlocked = starterDirty && (!starterValid || !config.data || config.isError);
+  const changeStarter = (value: StarterPromptsValue) => setDirty((previous) => {
+    const next = { ...previous };
+    for (const [key, valueNow, saved] of [
+      ["chat.show_starter_prompts", value.show, savedStarter.show],
+      ["chat.starter_prompts", value.prompts, savedStarter.prompts],
+    ] as const) {
+      if (JSON.stringify(valueNow) === JSON.stringify(saved)) delete next[key];
+      else next[key] = valueNow;
+    }
+    return next;
+  });
   // Live-tab edits never enter `dirty` — there's no Save button to clear them — so each
   // field keeps its own optimistic value plus an inline "Saved"/error here (#4489).
   const [liveValues, setLiveValues] = useState<Record<string, unknown>>({});
@@ -288,12 +316,18 @@ export function SettingsCategory({
   const onHost = isHostConsole();
   const save = useMutation({
     mutationFn: async () => {
+      if (starterBlocked) {
+        throw new Error("Load starter prompts and complete every row before saving.");
+      }
       const updates = { ...dirty };
+      if ("chat.starter_prompts" in updates) {
+        updates["chat.starter_prompts"] = cleanStarterPrompts(starterValue.prompts);
+      }
       const main = roleFields.find((field) => field.key === "model.name");
       if (main?.legacy_fallbacks?.length && groups.some((group) => group.fields.includes(main)) && !(main.key in updates)) {
         updates[main.key] = currentChain(main);
       }
-      if (!onHost) return api.saveSettings(updates, "agent");
+      if (!onHost) return { ...(await api.saveSettings(updates, "agent")), sent: updates };
       const scopeOf = (k: string) =>
         groups.flatMap((g) => g.fields).find((f) => f.key === k)?.scope ?? "agent";
       const hostU: Record<string, unknown> = {};
@@ -307,20 +341,39 @@ export function SettingsCategory({
         ok: rs.every((r) => r.ok),
         messages: rs.flatMap((r) => r.messages),
         restart_required: rs.flatMap((r) => r.restart_required),
+        sent: updates,
       };
     },
-    onSuccess: (r) => {
+    onSuccess: async (r) => {
       if (!r.ok) { toast({ tone: "error", title: "Save failed", message: r.messages.join(" · ") }); return; }
-      // Restart-only changes are COLLECTED in the one banner (settings-ux C2, #4489),
-      // not announced as a one-off toast line that scrolls away.
+      // Restart-only changes are collected in the pane's one banner.
       if (r.restart_required.length) addRestartLabels(r.restart_required.map(labelForKey));
+      const refreshes = [
+        queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.runtime }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus }),
+      ];
+      if (hasStarterPrompts) {
+        // Patch the cached config with what was just saved, so the editor shows the saved
+        // prompts even if the refetch below fails. invalidateQueries never rejects by default
+        // — a failed refetch must not turn a successful save into "Save failed".
+        const sentStarter = Object.entries(r.sent).filter(
+          ([k]) => k === "chat.show_starter_prompts" || k === "chat.starter_prompts",
+        );
+        if (sentStarter.length) {
+          queryClient.setQueryData<ConfigPayload>(["config"], (old) => old && {
+            ...old,
+            config: {
+              ...old.config,
+              chat: { ...old.config.chat, ...Object.fromEntries(sentStarter.map(([k, v]) => [k.slice("chat.".length), v])) },
+            },
+          });
+        }
+        // Keep the pending state until the refreshed config has been read.
+        await Promise.all([...refreshes, queryClient.invalidateQueries({ queryKey: ["config"] })]);
+      }
       toast({ tone: "success", title: "Settings saved", message: r.messages.join(" · ") || "Applied." });
       setDirty({});
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      // The runtime status reports config-derived capabilities the shell gates on (e.g.
-      // `code_pane.enabled`), so a save refreshes it too — the toggle applies without a reload.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.runtime });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus });
     },
     onError: (e) => toast({ tone: "error", title: "Save failed", message: errMsg(e) }),
   });
@@ -511,7 +564,7 @@ export function SettingsCategory({
                 <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
                   <RotateCcw size={15} /> Discard
                 </Button>
-                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length}>
+                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length || starterBlocked}>
                   <Save size={16} /> Save &amp; apply
                 </Button>
               </>
@@ -559,7 +612,7 @@ export function SettingsCategory({
             />
           </div>
         ) : null}
-        {!groups.length && !configureTabs.length && !footer && !lead ? (
+        {!groups.length && !configureTabs.length && !footer && !lead && !hasStarterPrompts ? (
           <p className="muted">{isFetching ? "Loading settings…" : emptyHint || "Nothing to configure here."}</p>
         ) : null}
 
@@ -596,6 +649,18 @@ export function SettingsCategory({
             {lead ? (
               <AccordionItem defaultOpen title={<span className="settings-group-head">{leadTitle}</span>}>
                 {lead}
+              </AccordionItem>
+            ) : null}
+            {hasStarterPrompts ? (
+              <AccordionItem title={<span className="settings-group-head">Starter prompts
+                {dirtyKeys.filter((key) => key === "chat.show_starter_prompts" || key === "chat.starter_prompts").length
+                  ? <Badge status="warning">Unsaved</Badge> : null}
+              </span>}>
+                {config.isError ? <Alert status="error">Could not load starter prompts. <Button onClick={() => void config.refetch()}>Retry</Button></Alert> : null}
+                {!config.data ? (config.isError ? null : <p className="muted">Loading…</p>)
+                    : <fieldset disabled={save.isPending} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+                      <StarterPromptsEditor mode="controlled" value={starterValue} onChange={changeStarter} />
+                    </fieldset>}
               </AccordionItem>
             ) : null}
             {groups.map((group, i) => {
