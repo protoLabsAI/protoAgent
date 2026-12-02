@@ -75,6 +75,8 @@ export const KEY_REGISTRY: readonly KeySpec[] = [
   // ── theme (the DS's own key + our owner stamp) ──
   { id: "pl-theme", area: "local", pattern: /^pl-theme$/, category: "theme", slug: noSlug, evictable: false },
   { id: "pl-theme.owner", area: "local", pattern: /^pl-theme:agent$/, category: "theme", slug: noSlug, evictable: false },
+  // The last agent-stamped theme rev this browser applied, as `<slug>:<rev>` (lib/agentTheme.ts).
+  { id: "pl-theme.rev", area: "local", pattern: /^pl-theme:rev$/, category: "theme", slug: noSlug, evictable: false },
   // ── layout (ADR 0035 D5, per agent ADR 0042) ──
   { id: "ui", area: "local", pattern: new RegExp(`^protoagent\\.ui(?::${SLUG})?$`), category: "layout", slug: (m) => hostOr(m[1]), evictable: true },
   { id: "uislice", area: "local", pattern: /^proto:uislice:([^:]+)(?::([^:/]+))?$/, category: "layout", slug: (m) => hostOr(m[2]), evictable: true },

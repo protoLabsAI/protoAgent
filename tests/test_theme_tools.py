@@ -40,12 +40,19 @@ def test_preset_writes_family_id_and_mode_and_tells_the_console(theme_file):
     assert published == [("theme.changed", {"theme": json.loads(f.read_text())})]
 
 
-def test_every_write_gets_a_newer_rev(theme_file):
+def test_every_write_gets_a_newer_rev_even_if_the_clock_steps_back(theme_file, monkeypatch):
     f, _ = theme_file
     _run(preset="nord")
     first = json.loads(f.read_text())["rev"]
+    monkeypatch.setattr(theme_tools.time, "time_ns", lambda: (first - 60_000) * 1_000_000)
     _run(mode="light")
-    assert json.loads(f.read_text())["rev"] > first
+    assert json.loads(f.read_text())["rev"] == first + 1
+
+
+def test_mode_only_change_reports_the_mode(theme_file):
+    out = _run(mode="light")
+    assert "default colors, light mode" in out
+    assert "light mode" in json.loads(_run())["current"]
 
 
 def test_preset_with_custom_colors_records_them_as_edits(theme_file):

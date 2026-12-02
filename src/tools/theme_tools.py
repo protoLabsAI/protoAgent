@@ -43,9 +43,19 @@ log = logging.getLogger("protoagent.tools.theme")
 # @protolabsai/ui/theming). The list is data the console test imports too
 # (apps/web/src/lib/themePreset.test.ts), which fails when the design system drifts.
 _FAMILIES_FILE = Path(__file__).with_name("theme_families.json")
-THEME_FAMILIES: dict[str, str] = {
-    f["id"]: f["blurb"] for f in json.loads(_FAMILIES_FILE.read_text(encoding="utf-8"))
-}
+
+
+def _load_families() -> dict[str, str]:
+    # Shipped with the package (the wheel and the desktop sidecar's `--collect-all tools`).
+    # If it is ever missing, presets are refused rather than every core tool failing to import.
+    try:
+        return {f["id"]: f["blurb"] for f in json.loads(_FAMILIES_FILE.read_text(encoding="utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        log.warning("[theme] cannot read %s; presets are unavailable", _FAMILIES_FILE)
+        return {}
+
+
+THEME_FAMILIES: dict[str, str] = _load_families()
 
 # The token groups the theme panel edits (color, radius, border width) plus the brand gradient.
 _TOKEN_RE = re.compile(r"^--pl-(?:color|radius|border-width|gradient)(?:-[a-z0-9]+)+$")
@@ -73,8 +83,12 @@ def _read_theme() -> dict | None:
     return blob if isinstance(blob, dict) else None
 
 
-def _rev() -> int:
-    return time.time_ns() // 1_000_000
+def _rev(current: dict | None) -> int:
+    """Milliseconds since the epoch, but always past the current rev: the console compares
+    revs for equality, so a same-millisecond write or a clock step back must not repeat one."""
+    prev = current.get("rev") if isinstance(current, dict) else None
+    now = time.time_ns() // 1_000_000
+    return max(now, prev + 1) if isinstance(prev, int) else now
 
 
 def _write(theme: dict) -> None:
@@ -123,7 +137,7 @@ def _parse_overrides(raw: Any) -> tuple[dict[str, str] | None, str | None]:
 
 
 def _summary(theme: dict | None) -> str:
-    if not theme or not (theme.get("preset") or theme.get("overrides")):
+    if not theme or not (theme.get("preset") or theme.get("overrides") or theme.get("mode")):
         return "the design-system default"
     parts = []
     if theme.get("preset"):
@@ -132,7 +146,7 @@ def _summary(theme: dict | None) -> str:
     if custom:
         parts.append(f"{len(custom)} custom token(s)")
     if not parts:
-        parts.append("custom")
+        parts.append("default colors")
     return f"{', '.join(parts)}, {theme.get('mode', 'dark')} mode"
 
 
@@ -168,7 +182,7 @@ def set_theme(
     current = _read_theme()
 
     if reset:
-        blob = {"rev": _rev()}
+        blob = {"rev": _rev(current)}
         _write(blob)
         _publish(blob)
         return "Theme reset to the design-system default."
@@ -217,7 +231,7 @@ def set_theme(
         theme["preset"] = family
         theme["edits"] = list(new_overrides)
 
-    theme["rev"] = _rev()
+    theme["rev"] = _rev(current)
     _write(theme)
     _publish(theme)
     return f"Theme set: {_summary(theme)}. The console has repainted."
