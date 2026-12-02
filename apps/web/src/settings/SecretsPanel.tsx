@@ -45,21 +45,31 @@ export function SecretsPanel() {
     <SettingsCategoryPanel
       category="Secrets"
       title="Secrets"
-      footer={({ values }) => (
+      footer={({ dirty, values, setValue }) => (
         <SecretsStatusCard
           overrides={secretsTestOverrides(values)}
           formEnabled={values["secrets_manager.enabled"]}
+          preferManagerPending={dirty[OVERRIDE_ENV] === true}
+          preferManager={() => setValue(OVERRIDE_ENV, true)}
         />
       )}
     />
   );
 }
 
+// "Prefer the manager's values" — the alert's one-click fix flips this in the draft only.
+const OVERRIDE_ENV = "secrets_manager.override_env";
+
 // Plain-words count: "1 key" / "2 keys".
 const keys = (n: number) => `${n} ${n === 1 ? "key" : "keys"}`;
 const UNREACHABLE = "Couldn't reach the secrets manager.";
 
-function SecretsStatusCard({ overrides, formEnabled }: { overrides: SecretsTestOverrides; formEnabled: unknown }) {
+function SecretsStatusCard({ overrides, formEnabled, preferManagerPending = false, preferManager }: {
+  overrides: SecretsTestOverrides;
+  formEnabled: unknown;
+  preferManagerPending?: boolean;
+  preferManager?: () => void;
+}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data: status, isError } = useQuery(secretsStatusQuery());
@@ -139,6 +149,14 @@ function SecretsStatusCard({ overrides, formEnabled }: { overrides: SecretsTestO
             </div>
             Turn on “Prefer the manager's values” to use the manager's values instead.
           </InfoButton>
+          {/* Draft-only, like Usage & cost's "Turn on…": nothing saves until Save & apply. */}
+          {preferManagerPending ? (
+            <> Press Save &amp; apply to use the manager's values.</>
+          ) : preferManager ? (
+            <Button type="button" variant="ghost" size="sm" onClick={preferManager}>
+              Use the manager's values
+            </Button>
+          ) : null}
         </Alert>
       ) : null}
       <div className="secrets-status-meta">
