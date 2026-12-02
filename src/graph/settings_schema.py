@@ -1840,7 +1840,7 @@ FIELDS: list[Field] = [
         "Operator",
         "string",
         "Identity",
-        "Your name. Every agent on this machine is told it works for you.",
+        "Your name. Every agent on this computer is told it works for you.",
         scope="host",
         placeholder="Your name",
     ),
@@ -1885,11 +1885,12 @@ FIELDS: list[Field] = [
     Field(
         "auth.token",
         "auth_token",
-        "A2A auth token",
+        "Access token",
         "secret",
         "Identity",
-        "Bearer token for the A2A endpoint. Stored in secrets.yaml; applies live.",
+        "Access token for agent connections. Saved in local secret storage. Changes apply immediately.",
         credential_plane=True,
+        info="A2A bearer token; stored in secrets.yaml. This is also the operator credential.",
     ),
     # ADR 0066 — a second, narrower credential for cross-instance peers: valid on
     # /a2a + /v1 only, explicitly denied the /api operator surface auth.token can
@@ -1899,14 +1900,15 @@ FIELDS: list[Field] = [
     Field(
         "auth.federation_token",
         "federation_token",
-        "Federation token (peers)",
+        "Token for other agents",
         "secret",
         "Identity",
-        "A second A2A credential for cross-instance peers, scoped to /a2a + /v1 only — "
-        "it cannot reach the /api operator surface even though the console's operator "
-        "token still can. Optional; give it to remote peers instead of the operator "
-        "token. Stored in secrets.yaml; applies live.",
+        "Optional separate token for other agents. It allows agent communication and model "
+        "requests, but not operator controls; your access token still allows those controls. "
+        "Give outside agents this token instead of your access token. Saved in local secret "
+        "storage. Changes apply immediately.",
         credential_plane=True,
+        info="A2A credential scoped to /a2a and /v1, denied /api. Stored in secrets.yaml.",
     ),
     # A plugin's Settings group is declared by its manifest (ADR 0019) and rendered
     # via the plugin-fields path in build_schema — same for bundled or external
@@ -2268,10 +2270,11 @@ FIELDS: list[Field] = [
         "Pull secrets from a manager",
         "bool",
         "Secrets manager",
-        "Fetch secrets from an external manager (Infisical) at boot, on config reload, and "
-        "on the refresh interval, and export them as environment variables. Values fill the "
-        "documented env fallback tier — an env var you set yourself still wins, and "
-        "secrets.yaml still beats everything.",
+        "Get secrets from Infisical at startup, when settings reload and at each refresh "
+        "interval, and make them available as environment variables. An environment variable "
+        "you set yourself still takes priority. Secrets saved in local secret storage take "
+        "priority over everything.",
+        info="Values fill the environment fallback tier. Local secret storage is secrets.yaml.",
     ),
     Field(
         "secrets_manager.provider",
@@ -2305,8 +2308,9 @@ FIELDS: list[Field] = [
         "Environment",
         "string",
         "Secrets manager",
-        "Environment slug to pull from (e.g. dev / staging / prod). The dev sandbox "
-        "instance can point at a different environment than your default instance.",
+        "The Infisical environment to use, such as dev, staging or prod. The development "
+        "test agent can use a different environment from your main agent.",
+        info="Value is the environment slug.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2332,8 +2336,10 @@ FIELDS: list[Field] = [
         "Machine identity client ID",
         "secret",
         "Secrets manager",
-        "Universal-auth machine identity. Stored in secrets.yaml, never echoed back — or "
-        "set INFISICAL_CLIENT_ID in the environment instead.",
+        "Infisical sign-in ID for this computer. Saved in local secret storage and never "
+        "shown back. You can set it as an environment variable instead.",
+        info="Universal-auth machine identity. Stored in secrets.yaml. Environment variable: "
+        "INFISICAL_CLIENT_ID.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2342,9 +2348,10 @@ FIELDS: list[Field] = [
         "Machine identity client secret",
         "secret",
         "Secrets manager",
-        "Stored in secrets.yaml, never echoed back — or set INFISICAL_CLIENT_SECRET in the "
-        "environment instead. This bootstrap pair is the only secret that stays local; "
-        "everything else can live in the manager.",
+        "Saved in local secret storage and never shown back. You can set it as an environment "
+        "variable instead. This ID and secret are the only secrets that must stay on this "
+        "computer. Everything else can live in Infisical.",
+        info="Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2353,7 +2360,8 @@ FIELDS: list[Field] = [
         "Refresh interval (seconds)",
         "number",
         "Secrets manager",
-        "Re-pull on this interval so rotation lands without a restart. 0 = fetch only at boot and on config reload.",
+        "Check the manager again on this interval, so rotated keys take effect without a "
+        "restart. Set 0 to check only at startup and when settings reload.",
         minimum=0,
         depends_on={"key": "secrets_manager.enabled"},
     ),
@@ -2363,18 +2371,19 @@ FIELDS: list[Field] = [
         "Required at boot",
         "bool",
         "Secrets manager",
-        "Refuse to boot when the manager is unreachable, instead of the default "
-        "warn-and-continue with whatever the environment already has.",
+        "Don't start if the manager can't be reached. By default the agent warns and starts "
+        "with the keys it already has.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
         "secrets_manager.override_env",
         "secrets_manager_override_env",
-        "Manager beats existing env",
+        "Prefer the manager's values",
         "bool",
         "Secrets manager",
-        "By default a pre-existing environment variable shadows the manager's value. "
-        "Turn this on to prefer the manager (rotation-wins).",
+        "By default, a key already set on this computer is used instead of the manager's "
+        "value. Turn this on to use the manager's value, so rotated keys take effect.",
+        info="Pre-existing environment variables shadow manager values unless this is on.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
