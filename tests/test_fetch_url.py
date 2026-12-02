@@ -9,14 +9,23 @@ holding a title/byline, even on pages WITHOUT ``<main>``/``<article>``
 wrappers (a common real-world pattern), and elements whose classes merely
 *contain* a chrome word. The live-network half of ``fetch_url`` is
 covered by offline error-path tests in ``test_starter_tools.py``;
-everything here is pure HTML-in / text-out.
+browser recovery hints are covered here with an in-process HTTP transport.
 """
 
 from __future__ import annotations
 
 import builtins
+import io
+from types import SimpleNamespace
 
-from tools.lg_tools import _extract_text_from_html
+import httpx
+import pytest
+from pypdf import PdfWriter
+
+from runtime.state import STATE
+from security import egress
+
+from tools.lg_tools import _extract_text_from_html, fetch_url
 
 
 def extract(html: str) -> str:
@@ -289,3 +298,90 @@ def test_regex_fallback_without_bs4(monkeypatch):
     # content and still must not (the smart stripping is bs4-only).
     assert "Nav text" in out
     assert "Header text" in out
+
+
+@pytest.fixture
+def fetch_response(monkeypatch):
+    monkeypatch.setattr(STATE, "graph_config", None)
+    monkeypatch.setattr(egress, "_allowed", ["example.com"])
+    real_client = httpx.AsyncClient
+
+    def configure(status, body=b"", content_type="text/html", browser=True):
+        monkeypatch.setattr(
+            STATE, "graph",
+            SimpleNamespace(bound_tools=[SimpleNamespace(name="browser_open")] if browser else []),
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(status, content=body, headers={"content-type": content_type})
+        )
+        monkeypatch.setattr(
+            httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs)
+        )
+
+    return configure
+
+
+@pytest.mark.parametrize("status", [403, 405, 404, 500])
+@pytest.mark.parametrize("browser", [True, False])
+async def test_http_error_browser_hint(fetch_response, status, browser):
+    fetch_response(status, browser=browser)
+    result = await fetch_url.ainvoke({"url": "https://example.com/page"})
+    expected = f"Error: HTTP {status} for https://example.com/page"
+    if browser and status in {403, 405}:
+        expected += " — the site may block plain HTTP clients; browser_open can load it in a real browser."
+    assert result == expected
+
+
+@pytest.mark.parametrize("browser", [True, False])
+@pytest.mark.parametrize("kind", ["empty", "short", "rich", "plain", "pdf", "non_2xx"])
+async def test_sparse_html_browser_hint(fetch_response, browser, kind):
+    body = b"<html><script>render()</script></html>"
+    content_type = "text/html"
+    if kind in {"short", "rich"}:
+        body = b"<main>" + b"x" * (199 if kind == "short" else 200) + b"</main>"
+    elif kind == "plain":
+        body, content_type = b"short text", "text/plain"
+    elif kind == "pdf":
+        writer = PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        body, content_type = buffer.getvalue(), "application/pdf"
+    status = 304 if kind == "non_2xx" else 200
+    fetch_response(status, body, content_type, browser)
+    # Truncating rich content must not misidentify it as a JavaScript shell.
+    result = await fetch_url.ainvoke({"url": "https://example.com/page", "max_chars": 20})
+    if kind == "non_2xx":
+        assert result == "Error: too many redirects (more than 5) fetching https://example.com/page"
+    else:
+        assert result.startswith(f"[{status}] https://example.com/page\n\n")
+    hinted = browser and kind in {"empty", "short"}
+    assert ("browser_open" in result) == hinted
+    if hinted:
+        assert result.endswith(
+            "(little or no text extracted — the page may render with JavaScript; "
+            "browser_open can load it in a real browser)"
+        )
+
+
+async def test_browser_hint_tracks_live_registry(fetch_response, monkeypatch):
+    fetch_response(403)
+    assert "browser_open" in await fetch_url.ainvoke({"url": "https://example.com/page"})
+    for graph in [SimpleNamespace(bound_tools=[]), None]:
+        monkeypatch.setattr(STATE, "graph", graph)
+        assert await fetch_url.ainvoke({"url": "https://example.com/page"}) == (
+            "Error: HTTP 403 for https://example.com/page"
+        )
+
+
+async def test_extract_provider_answer_has_no_browser_hint(fetch_response, monkeypatch):
+    fetch_response(403)
+    monkeypatch.setattr(STATE, "graph_config", SimpleNamespace(web_extract_provider="tavily"))
+
+    async def extract(provider, url):
+        return "Short provider text"
+
+    monkeypatch.setattr("tools.web_providers.provider_extract", extract)
+    assert await fetch_url.ainvoke({"url": "https://example.com/page"}) == (
+        "[200] https://example.com/page\n\nShort provider text"
+    )

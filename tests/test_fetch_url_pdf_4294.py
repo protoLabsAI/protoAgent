@@ -60,7 +60,10 @@ def _make_pdf(text: str, *, draw: bool = True) -> bytes:
 def _mock_httpx(monkeypatch, handler):
     """Route fetch_url's AsyncClient through an in-process transport."""
     import httpx
+    from security import egress
 
+    # The HTTP transport is mocked; do not resolve the fixture host via live DNS.
+    monkeypatch.setattr(egress, "_allowed", ["example.com"])
     real = httpx.AsyncClient
 
     class _Client(real):
