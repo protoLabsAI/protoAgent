@@ -76,6 +76,7 @@ _WEB_EXTERNAL_PATHS = (
     "plugins/orgchart/view/orgchart.js",
     "src/runtime/flags.py",
     "src/graph/snapshot_op.py",
+    "src/tools/theme_families.json",
 )
 _WEB_ROOT_FILES = {".npmrc", ".nvmrc", "package.json", "package-lock.json"}
 
