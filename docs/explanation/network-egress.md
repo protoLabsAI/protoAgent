@@ -68,8 +68,10 @@ and the corresponding tool runs:
 | `api.firecrawl.dev` | `firecrawl` | `firecrawl` |
 | The configured SearXNG host (`web.searxng_url`) | `searxng` | Not supported |
 
-Provider keys come only from `TAVILY_API_KEY` / `FIRECRAWL_API_KEY` environment
-variables. Never put keys in the config file. Extraction defaults to `none`:
+Provider keys come only from `TAVILY_API_KEY` / `FIRECRAWL_API_KEY`, and SearXNG
+basic-auth credentials come only from `SEARXNG_BASIC_AUTH_USER` /
+`SEARXNG_BASIC_AUTH_PASS` (set both), as environment variables. Never put keys or
+credentials in the YAML config file. Extraction defaults to `none`:
 `fetch_url` fetches the target directly. Configured extraction sends the target URL
 to the provider after the target passes the egress check; provider hosts also pass
 the configured egress allowlist. Failed extraction falls back to direct fetching,

@@ -1609,7 +1609,9 @@ FIELDS: list[Field] = [
                       "the chosen provider fails, DuckDuckGo answers instead.",
           info="Tool: web_search. Environment variables: TAVILY_API_KEY and FIRECRAWL_API_KEY."),
     Field("web.searxng_url", "web_searxng_url", "SearXNG URL", "string", "Web",
-          description="Base URL of the SearXNG service you run."),
+          description="Base URL of the SearXNG service you run.",
+          info="For basic auth, set both SEARXNG_BASIC_AUTH_USER and SEARXNG_BASIC_AUTH_PASS as environment "
+               "variables. Never put the login in the config file."),
     Field("web.extract_provider", "web_extract_provider", "Extract provider", "select", "Web",
           options=["none", "firecrawl", "tavily"],
           description="Where fetch_url sends pages to read their rendered text. If the chosen provider fails, the plain "
