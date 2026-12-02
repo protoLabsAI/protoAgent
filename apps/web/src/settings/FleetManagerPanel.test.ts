@@ -1055,9 +1055,9 @@ describe("FleetManagerPanel — the roster's visible text", () => {
   const badges = (name: string) => [...row(name).querySelectorAll(".pl-badge")].map((b) => b.textContent);
   const button = (name: string, title: string) => row(name).querySelector(`button[title="${title}"]`);
 
-  it('titles the pane "Fleet", with the count in the kicker', async () => {
+  it('titles the pane "Agents", with the count in the kicker', async () => {
     await mountManager();
-    expect(container.querySelector("h1, h2, h3")?.textContent).toBe("Fleet");
+    expect(container.querySelector("h1, h2, h3")?.textContent).toBe("Agents");
     expect(container.textContent).toContain("Agents on this computer and the ones you've paired · 4");
   });
 

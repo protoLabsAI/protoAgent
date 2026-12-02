@@ -36,7 +36,7 @@ test("settings dialog: Identity, then Tools and MCP sections", async ({ page }) 
   // (no longer a rail surface). Navigate the Agent group's Identity / Tools / MCP sections.
   await page.getByTestId("settings-widget").click();
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Personality", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Identity" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Personality" })).toBeVisible();
   await expect(page.getByTestId("identity-name")).toBeVisible();
 
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Tools", exact: true }).click();

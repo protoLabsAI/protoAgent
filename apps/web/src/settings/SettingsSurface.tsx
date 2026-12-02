@@ -105,22 +105,23 @@ function PluginSettingsHome() {
 // adding a row to the table without a panel here fails the build rather than blanking a pane.
 const RENDERERS: Record<SettingsSectionId, () => ReactNode> = {
   identity: () => <IdentityPanel />,
-  access: () => <SettingsCategoryPanel category="Identity" title="Operator & access" />,
+  access: () => <SettingsCategoryPanel category="Identity" title="Owner & access" subtitle="Choose who can use and manage this agent." />,
   devices: () => <DevicesPanel />,
   // Connections is the first, default-open accordion group (the OAuth account lifecycle, #2460).
   model: () => (
     <SettingsCategoryPanel
       category="Model"
-      title="Model & routing"
+      title="Model"
+      subtitle="Choose the models this agent uses."
       leadTitle="Connections"
       lead={<ProvidersPanel />}
     />
   ),
-  behavior: () => <SettingsCategoryPanel category="Behavior" title="Behavior" />,
-  knowledge: () => <SettingsCategoryPanel category="Knowledge" title="Knowledge" />,
+  behavior: () => <SettingsCategoryPanel category="Behavior" title="Behavior" subtitle="Choose how this agent works and responds." />,
+  knowledge: () => <SettingsCategoryPanel category="Knowledge" title="Knowledge" subtitle="Choose what this agent remembers and recalls." />,
   // graph/settings_schema.py maps section "Tracing" → category "Observability"; naming any
   // other category here renders an empty panel (#3017).
-  tracing: () => <SettingsCategoryPanel category="Observability" title="Tracing" />,
+  tracing: () => <SettingsCategoryPanel category="Observability" title="Tracing" subtitle="Record detailed activity for this agent in Langfuse." />,
   secrets: () => <SecretsPanel />,
   plugins: () => <PluginSettingsHome />,
   snapshot: () => <SnapshotPanel />,

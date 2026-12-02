@@ -664,7 +664,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
   return (
     <section className="panel stage-panel">
       <PanelHeader
-        title="Fleet"
+        title="Agents"
         kicker={`Agents on this computer and the ones you've paired · ${agents.length}`}
         actions={
           <>
