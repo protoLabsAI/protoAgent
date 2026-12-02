@@ -28,8 +28,8 @@ describe("makeReachable bind target", () => {
   });
 
   it("says what it listens on, for both server generations", () => {
-    expect(src).toContain("listen on the address you pick, and on localhost so this app keeps");
+    expect(src).toContain("listen on the address you pick, and on this computer so this app keeps");
     // The older-server copy still says ALL interfaces — it must match reality there too.
-    expect(src).toMatch(/all<\/strong>\s*your network interfaces/);
+    expect(src).toMatch(/all<\/strong>\s*your network connections/);
   });
 });

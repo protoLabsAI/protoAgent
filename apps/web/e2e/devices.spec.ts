@@ -137,7 +137,7 @@ test("loopback-bound: Pair an agent shows the SAME reachability step as the phon
   await page.getByRole("button", { name: "Pair an agent" }).click();
   const step = page.getByRole("region", { name: "Make this agent reachable" });
   await expect(step).toContainText("another agent can't reach it");
-  await expect(step.getByRole("button", { name: "Tailnet · 100.64.0.5" })).toBeVisible();
+  await expect(step.getByRole("button", { name: "Tailscale · 100.64.0.5" })).toBeVisible();
   await expect(step.getByRole("button", { name: "Wi-Fi · 192.168.5.20" })).toBeVisible();
 });
 
@@ -292,7 +292,7 @@ test("loopback-bound on a tailnet: HTTPS via Tailscale is offered first and pair
   const step = page.getByRole("region", { name: "Make this agent reachable" });
   const option = step.getByTestId("reach-tailscale");
   await expect(option).toContainText("https://box.tail1234.ts.net");
-  await expect(option).toContainText("needs the Tailscale app, signed in to the same tailnet");
+  await expect(option).toContainText("needs the Tailscale app, signed in to the same Tailscale account");
   await option.getByRole("button", { name: "Use HTTPS via Tailscale" }).click();
 
   const card = page.getByRole("region", { name: "Pair a new device" });
@@ -325,9 +325,9 @@ test("picking an address binds THAT address, then Restart now reconnects and reo
   await openDevices(page);
   await page.getByRole("button", { name: "Add a device" }).click();
   const step = page.getByRole("region", { name: "Make this agent reachable" });
-  await expect(step).toContainText("on localhost so this app keeps");
-  await expect(step).toContainText("Tailscale app signed in to the same tailnet");
-  await step.getByRole("button", { name: "Tailnet · 100.64.0.5" }).click();
+  await expect(step).toContainText("on this computer so this app keeps");
+  await expect(step).toContainText("Tailscale app signed in to the same Tailscale account");
+  await step.getByRole("button", { name: "Tailscale · 100.64.0.5" }).click();
   await expect.poll(() => binds).toEqual([{ updates: { "network.bind": "100.64.0.5" }, layer: "host" }]);
 
   const notice = page.getByRole("region", { name: "Restart required" });
