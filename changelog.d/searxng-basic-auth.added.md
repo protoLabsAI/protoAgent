@@ -1,0 +1,1 @@
+- **SearXNG search supports optional basic authentication.** Read credentials from `SEARXNG_BASIC_AUTH_USER` and `SEARXNG_BASIC_AUTH_PASS`, explain authentication failures, and redact credentials from provider errors.
