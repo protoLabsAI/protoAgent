@@ -147,6 +147,31 @@ async def test_bridged_tool_call_works_in_kernel():
     assert "HI" in out
 
 
+@tool
+async def fetch_url(url: str, max_chars: int = 8000) -> str:
+    """Fake fetch: echo how the bridge bound the arguments."""
+    return f"url={url} max_chars={max_chars}"
+
+
+@pytest.mark.asyncio
+async def test_positional_args_bind_in_declared_order_in_kernel():
+    code = (
+        "print(tools.fetch_url('https://x', 100))\n"
+        "print(tools('fetch_url', 'https://y', max_chars=5))\n"
+        "for c in (lambda: tools.fetch_url('a', 1, 2), lambda: tools.fetch_url('a', url='b')):\n"
+        "    try:\n"
+        "        c()\n"
+        "    except RuntimeError as e:\n"
+        "        print('err:', e)\n"
+    )
+    out = await _run(code, "sbpos", tool_map={"fetch_url": fetch_url})
+    assert "url=https://x max_chars=100" in out
+    assert "url=https://y max_chars=5" in out
+    assert "err: tool 'fetch_url' takes at most 2 positional arguments but 3 were given" in out
+    assert "err: tool 'fetch_url' got multiple values for parameter 'url'" in out
+    assert out.count("(parameters: url, max_chars)") == 2
+
+
 @pytest.mark.asyncio
 async def test_concurrent_bridged_calls_in_kernel_never_cross():
     # 16 concurrent bridged calls over the kernel's single bridge; each must get
