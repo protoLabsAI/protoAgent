@@ -5,7 +5,7 @@ import { ToastProvider } from "@protolabsai/ui/overlays";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "../lib/api";
-import type { FleetAgent, FleetStatus } from "../lib/types";
+import type { FleetAgent, FleetStatus, SettingsField } from "../lib/types";
 import fleetCss from "../fleet/fleet.css?raw";
 import fleetPanelSrc from "./FleetManagerPanel.tsx?raw";
 import {
@@ -248,7 +248,7 @@ describe("slugOf — the row link's destination (#2240)", () => {
 });
 
 describe("BOX_RUNTIME_KEYS — the Box runtime chip's field set (#2880)", () => {
-  it("keeps the keep-warm fields but leaves per-member autostart on each row", () => {
+  it("keeps the keep-warm fields separate from per-member autostart", () => {
     expect(BOX_RUNTIME_KEYS).not.toContain("fleet.autostart");
     expect(BOX_RUNTIME_KEYS).toContain("fleet.warm.max");
     expect(BOX_RUNTIME_KEYS).toContain("fleet.warm.grace_seconds");
@@ -312,6 +312,67 @@ describe("fleet member autostart rows", () => {
   it("writes stable ids and preserves unrelated or currently missing members", () => {
     expect(updateAutostartRoster(["reviewer"], member, true)).toEqual(["reviewer", "agent-17"]);
     expect(updateAutostartRoster(["reviewer", "protoEngineer"], member, false)).toEqual(["reviewer"]);
+  });
+});
+
+describe("Computer settings autostart children", () => {
+  async function openComputer(available = true, locals = true) {
+    let savedRoster = ["n1", "missing-agent"];
+    const fields = COMPUTER_SETTINGS_KEYS.map((key): SettingsField => ({
+      key, label: key, type: "number", section: "Runtime", restart: false,
+      options: [], value: 1, scope: "host", source: "host",
+    }));
+    vi.spyOn(api, "settingsSchema").mockImplementation(async () => ({ groups: [{
+      section: "Runtime", category: "Computer", fields: [
+        ...fields,
+        ...(available ? [{ ...fields[0], key: "fleet.autostart", value: savedRoster }] : []),
+      ],
+    }] }));
+    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (updates) => {
+      savedRoster = updates["fleet.autostart"] as string[];
+      return { ok: true, messages: [], restart_required: [] };
+    });
+    if (!locals) vi.mocked(api.fleet).mockResolvedValue(roster({ agents: roster().agents.filter((a) => a.host || a.remote) }));
+    vi.spyOn(api, "delegates").mockResolvedValue({ delegates: [] } as unknown as Awaited<ReturnType<typeof api.delegates>>);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    act(() => root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(FleetManagerPanel, {})))));
+    await settle();
+    expect(container.querySelector(".fleet-autostart-toggle")).toBeNull();
+    clickEl(byText("Computer settings")!);
+    await settle();
+    return save;
+  }
+
+  it("renders labelled local switches after the fields and saves immediately, preserving missing members", async () => {
+    const save = await openComputer();
+    const dialog = document.querySelector(".quick-setting-dialog")!;
+    const body = dialog.querySelector(".quick-setting-body")!;
+    const group = body.querySelector('[role="group"][aria-labelledby="computer-autostart-heading"]')!;
+    expect(group.querySelector("h3")?.textContent).toBe("Start when this computer starts");
+    expect(group.textContent).toContain("The managing agent starts these agents each time it starts. Changes save right away.");
+    expect([...body.querySelectorAll(".setting-row")].map((el) => el.getAttribute("data-key"))).toEqual(COMPUTER_SETTINGS_KEYS);
+    expect(body.lastElementChild).toBe(group);
+    const switches = [...group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(switches.map((el) => el.labels?.[0].textContent)).toEqual(["nova", "orion", "vega"]);
+    expect(switches[0].checked).toBe(true);
+    clickEl(switches[0]);
+    await settle();
+    expect(save).toHaveBeenCalledWith({ "fleet.autostart": ["missing-agent"] }, "host", true);
+    expect(switches[0].checked).toBe(false);
+    expect(byText("Save")?.disabled).toBe(true);
+    save.mockRejectedValueOnce(new Error("offline"));
+    clickEl(switches[1]);
+    await settle();
+    expect(switches[1].checked).toBe(false);
+    expect(document.body.textContent).toContain("Couldn't update autostart");
+  });
+
+  it.each([true, false])("handles no local agents with availability %s", async (available) => {
+    await openComputer(available, false);
+    const dialog = document.querySelector(".quick-setting-dialog")!;
+    expect(Boolean(dialog.querySelector("#computer-autostart-heading"))).toBe(available);
+    expect(dialog.textContent?.includes("No other agents on this computer yet.")).toBe(available);
+    expect(dialog.querySelector(".fleet-autostart-toggle")).toBeNull();
   });
 });
 

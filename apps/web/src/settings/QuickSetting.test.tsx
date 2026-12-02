@@ -4,7 +4,7 @@
 
 import { ToastProvider } from "@protolabsai/ui/overlays";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createElement as h } from "react";
+import { act, createElement as h, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -62,12 +62,12 @@ async function flush() {
   });
 }
 
-async function openDialog(keys: string[]) {
+async function openDialog(keys: string[], children?: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(queryKeys.settings, { groups });
   vi.spyOn(api, "settingsSchema").mockResolvedValue({ groups });
   await act(async () => {
-    root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(QuickSetting, { keys, title: "Computer settings" }))));
+    root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(QuickSetting, { keys, title: "Computer settings", children }))));
   });
   await act(async () => {
     container.querySelector<HTMLButtonElement>('button[aria-label="Computer settings"]')!.click();
@@ -169,4 +169,12 @@ describe("QuickSetting ▸ save layer per field scope", () => {
     expect(toastText()).not.toContain("Settings applied.");
     expect(dialogOpen()).toBe(true);
   });
+});
+
+// Child-only dialogs remain useful even when no schema fields match.
+it.each([true, false])("renders an empty field set with children=%s", async (withChildren) => {
+  await openDialog([], withChildren ? h("button", null, "Child action") : undefined);
+  const dialog = document.querySelector(".quick-setting-dialog")!;
+  expect(dialog.textContent?.includes("Nothing to configure here.")).toBe(!withChildren);
+  expect(dialog.querySelector(".quick-setting-body")?.textContent ?? "").toBe(withChildren ? "Child action" : "");
 });
