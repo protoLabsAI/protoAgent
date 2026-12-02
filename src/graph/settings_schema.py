@@ -1945,19 +1945,20 @@ FIELDS: list[Field] = [
     Field(
         "runtime.autostart_on_boot",
         "autostart_on_boot",
-        "Autostart on boot",
+        "Start this agent when you sign in",
         "bool",
         "Runtime",
         # Platform-aware (#2470): the mechanism is macOS-only today (infra/autostart);
         # naming a LaunchAgent on Windows/Linux gave the wrong mental model for a
         # toggle that reports unsupported there.
         (
-            "Launch the server on login (installs/removes the login LaunchAgent)."
+            "Start this agent when you sign in to this computer."
             if sys.platform == "darwin"
-            else "Launch the server on login. Not yet supported on this platform — "
-            "the toggle reports unsupported instead of silently failing."
+            else "Start this agent when you sign in to this computer. Not available on this system yet; the switch "
+            "says so instead of failing silently."
         ),
         restart=True,
+        info=("Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else ""),
     ),
     Field(
         "runtime.stay_awake",
@@ -1975,26 +1976,28 @@ FIELDS: list[Field] = [
     Field(
         "runtime.memory_ceiling_mb",
         "memory_ceiling_mb",
-        "Memory ceiling (MB)",
+        "Memory limit (MB)",
         "number",
         "Runtime",
-        "Warn when this process's resident memory crosses this (0 = off). There is no "
-        "OS-level RSS ceiling to fall back on — macOS refuses to set one at all — so a "
-        "leak otherwise has no backstop below the whole machine running out of memory.",
+        "Warn when this agent's memory use passes this amount. Set 0 to turn this off. The operating "
+        "system provides no memory limit for this process, and macOS does not allow one. Without this "
+        "warning, a memory leak may continue until this computer runs out of memory.",
         minimum=0,
         scope="host",
+        info="Measures resident memory (RSS).",
     ),
     Field(
         "runtime.memory_ceiling_exit",
         "memory_ceiling_exit",
-        "Exit when the memory ceiling is crossed",
+        "Stop when memory passes the limit",
         "bool",
         "Runtime",
-        "Off by default: crossing the ceiling only warns. Turn this on when something "
-        "supervises the process and will restart it — it exits 75 (EX_TEMPFAIL) on breach. "
-        "A server that exits mid-turn drops that turn, so this is deliberately your call.",
+        "Off by default: passing the memory limit only shows a warning. Turn this on only if another "
+        "program monitors and restarts the server. The server then stops when it passes the limit. "
+        "Stopping during a turn loses that turn, so this is your decision.",
         depends_on={"key": "runtime.memory_ceiling_mb"},
         scope="host",
+        info="Exits with code 75 (EX_TEMPFAIL).",
     ),
     # ── Host box-runtime knobs (Host layer, ADR 0047 D8) ─────────────────────
     # Box-wide runtime knobs promoted out of env/CLI into the Host cascade layer.
@@ -2006,15 +2009,17 @@ FIELDS: list[Field] = [
     Field(
         "network.bind",
         "bind_host",
-        "Bind interface",
+        "Listening address",
         "string",
         "Network",
-        "Network interface the server listens on. 127.0.0.1 = loopback only (safe "
-        "default); 0.0.0.0 = all interfaces (token-gate the A2A endpoint first). An "
-        "explicit --host flag still wins. Env fallback: PROTOAGENT_HOST.",
+        "Network address the server listens on. 127.0.0.1 accepts connections from this computer only, "
+        "the safe default. 0.0.0.0 accepts connections from every network; set an access token first. An "
+        "address given when the server starts takes priority.",
         restart=True,
         scope="host",
         credential_plane=True,
+        info="Startup flag: --host. Environment fallback: PROTOAGENT_HOST. The access token protects the A2A "
+        "endpoint.",
     ),
     # Which reverse proxies' X-Forwarded-* headers to believe (ADR 0121 D3). Passed to uvicorn
     # at boot, and it keys the pairing-claim throttle on the real client, not the proxy.
@@ -2024,13 +2029,15 @@ FIELDS: list[Field] = [
         "Trusted reverse proxies",
         "string_list",
         "Network",
-        "IPs or CIDRs of reverse proxies in front of this server, one per line. Only these "
-        "(plus loopback, always) may set X-Forwarded-For / X-Forwarded-Proto. Leave empty "
-        "unless a proxy on ANOTHER address (a Docker network, a separate box) forwards to "
-        "you: without it every client behind that proxy looks like the proxy, and they "
-        "share one pairing-attempt budget. Env fallback: FORWARDED_ALLOW_IPS.",
+        "IP addresses or address ranges of reverse proxies in front of this server, one per line. Only "
+        "these proxies, and this computer, may report a visitor's original address. Leave empty unless a "
+        "proxy at another address, such as a Docker network or another computer, forwards traffic here. "
+        "Without it, every visitor behind that proxy looks like the proxy and they share one limit on "
+        "pairing attempts.",
         restart=True,
         scope="host",
+        info="Accepts IPs or CIDRs. Controls X-Forwarded-For and X-Forwarded-Proto; loopback is always "
+        "trusted. Environment fallback: FORWARDED_ALLOW_IPS.",
     ),
     # The operator's own HTTPS origin for the console (ADR 0121 D2): how a phone WITHOUT
     # Tailscale pairs. Agent-scoped (each agent on a box has its own), hot-reloaded, and on the
@@ -2041,13 +2048,13 @@ FIELDS: list[Field] = [
         "Public console URL",
         "string",
         "Network",
-        "Your own HTTPS address for this agent's console, such as https://agent.example.com, "
-        "served by a proxy you run (Cloudflare Tunnel, nginx, Caddy). Set it and Devices can "
-        "pair a phone that has no Tailscale. It must be https and a bare origin (no path), and "
-        "it needs an auth token: anyone on the internet can reach the sign-in, so put "
-        "Cloudflare Access or another identity-aware proxy in front. Leave empty to keep the "
-        "console private. Env fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
+        "Your own HTTPS address for this agent's console, such as https://agent.example.com, served by a "
+        "proxy you run (Cloudflare Tunnel, nginx or Caddy). When set, Paired devices can pair a phone "
+        "without Tailscale. Use https and the site address only, with no path. This requires an access "
+        "token: anyone on the internet can reach the sign-in page, so put Cloudflare Access or another "
+        "sign-in proxy in front of it. Leave empty to keep the console private.",
         credential_plane=True,
+        info="Environment fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
     ),
     # A2A_PUBLIC_URL as a setting (#4336): the desktop app has no way to set an env var for
     # its sidecar. Seeded at boot, so it needs a restart. On the credential plane: it is the
@@ -2058,13 +2065,16 @@ FIELDS: list[Field] = [
         "Public URL",
         "string",
         "Network",
-        "The address other agents and your other devices reach this agent at, such as "
-        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent card "
-        "advertises it, and links in answers (images, files, console links) use it instead of "
-        "127.0.0.1, so they open on a phone. Fleet members advertise <this>/agents/<id>. Leave "
-        "empty on a machine only reached locally. Env A2A_PUBLIC_URL wins when set.",
+        "The address other agents and your other devices use to reach this agent, such as "
+        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent's public "
+        "profile shows it. Links in answers, such as images, files and console links, use it instead of "
+        "127.0.0.1, so they open on a phone. Other Agents on this computer advertise addresses based on "
+        "it. Leave empty if this computer is reached only locally. An environment variable takes priority "
+        "when set.",
         restart=True,
         credential_plane=True,
+        info="Advertised on the agent card. Agents advertise <this>/agents/<id>. A2A_PUBLIC_URL takes "
+        "priority.",
     ),
     # Idle expiry for paired phones (ADR 0121 D2/D5). On the credential plane by section
     # (``devices.*``), so a device-scope caller can't lengthen its own lifetime.
@@ -2085,17 +2095,17 @@ FIELDS: list[Field] = [
     Field(
         "egress.allowed_hosts",
         "egress_allowed_hosts",
-        "Outbound host allowlist",
+        "Websites the agent may reach",
         "string_list",
         "Network",
-        "Hosts the agent's fetch_url tool may reach — one per line; a leading `*.` matches "
-        "subdomains (e.g. `*.github.com`). Empty = off: any public host is reachable, with a "
-        "built-in SSRF guard still blocking private / loopback / cloud-metadata addresses. When "
-        "set it's deny-by-default (only these hosts) — your configured model gateway (Model ▸ API "
-        "base URL) is always permitted automatically, so you needn't list it. Also the source of "
-        "truth for the OpenShell sandbox network policy.",
+        "Websites the agent may open, one per line. Start an entry with *. to include subdomains, such as "
+        "*.github.com. Leave empty to allow any public website; a built-in guard still blocks private, "
+        "local and cloud-metadata addresses. When set, only listed websites are allowed. Your configured "
+        "model gateway is always allowed, so you do not need to list it. This list also sets the "
+        "OpenShell sandbox network policy.",
         scope="host",
         credential_plane=True,
+        info="Applies to fetch_url. The guard blocks SSRF targets. The model gateway is set in Connections.",
     ),
     Field(
         "fleet.member_restart_enabled",

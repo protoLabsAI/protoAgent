@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from graph.config import LangGraphConfig
@@ -632,6 +634,7 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
 
 
 
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize("key, label, description, info", [
     (
         "subagents", "Helper agent overrides",
@@ -1288,6 +1291,78 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "already has.",
         "",
     ),
+    # Settings readability 6a — Runtime and Network.
+    (
+        "runtime.memory_ceiling_mb", "Memory limit (MB)",
+        "Warn when this agent's memory use passes this amount. Set 0 to turn this off. The operating "
+        "system provides no memory limit for this process, and macOS does not allow one. Without this "
+        "warning, a memory leak may continue until this computer runs out of memory.",
+        "Measures resident memory (RSS).",
+    ),
+    (
+        "runtime.memory_ceiling_exit", "Stop when memory passes the limit",
+        "Off by default: passing the memory limit only shows a warning. Turn this on only if another "
+        "program monitors and restarts the server. The server then stops when it passes the limit. "
+        "Stopping during a turn loses that turn, so this is your decision.",
+        "Exits with code 75 (EX_TEMPFAIL).",
+    ),
+    (
+        "runtime.autostart_on_boot", "Start this agent when you sign in",
+        (
+            "Start this agent when you sign in to this computer."
+            if sys.platform == "darwin"
+            else "Start this agent when you sign in to this computer. Not available on this system yet; "
+            "the switch says so instead of failing silently."
+        ),
+        "Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else "",
+    ),
+    (
+        "network.bind", "Listening address",
+        "Network address the server listens on. 127.0.0.1 accepts connections from this computer only, "
+        "the safe default. 0.0.0.0 accepts connections from every network; set an access token first. An "
+        "address given when the server starts takes priority.",
+        "Startup flag: --host. Environment fallback: PROTOAGENT_HOST. The access token protects the A2A "
+        "endpoint.",
+    ),
+    (
+        "network.trusted_proxies", "Trusted reverse proxies",
+        "IP addresses or address ranges of reverse proxies in front of this server, one per line. Only "
+        "these proxies, and this computer, may report a visitor's original address. Leave empty unless a "
+        "proxy at another address, such as a Docker network or another computer, forwards traffic here. "
+        "Without it, every visitor behind that proxy looks like the proxy and they share one limit on "
+        "pairing attempts.",
+        "Accepts IPs or CIDRs. Controls X-Forwarded-For and X-Forwarded-Proto; loopback is always "
+        "trusted. Environment fallback: FORWARDED_ALLOW_IPS.",
+    ),
+    (
+        "network.public_console_url", "Public console URL",
+        "Your own HTTPS address for this agent's console, such as https://agent.example.com, served by a "
+        "proxy you run (Cloudflare Tunnel, nginx or Caddy). When set, Paired devices can pair a phone "
+        "without Tailscale. Use https and the site address only, with no path. This requires an access "
+        "token: anyone on the internet can reach the sign-in page, so put Cloudflare Access or another "
+        "sign-in proxy in front of it. Leave empty to keep the console private.",
+        "Environment fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
+    ),
+    (
+        "network.public_url", "Public URL",
+        "The address other agents and your other devices use to reach this agent, such as "
+        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent's public "
+        "profile shows it. Links in answers, such as images, files and console links, use it instead of "
+        "127.0.0.1, so they open on a phone. Other Agents on this computer advertise addresses based on "
+        "it. Leave empty if this computer is reached only locally. An environment variable takes priority "
+        "when set.",
+        "Advertised on the agent card. Agents advertise <this>/agents/<id>. A2A_PUBLIC_URL takes "
+        "priority.",
+    ),
+    (
+        "egress.allowed_hosts", "Websites the agent may reach",
+        "Websites the agent may open, one per line. Start an entry with *. to include subdomains, such as "
+        "*.github.com. Leave empty to allow any public website; a built-in guard still blocks private, "
+        "local and cloud-metadata addresses. When set, only listed websites are allowed. Your configured "
+        "model gateway is always allowed, so you do not need to list it. This list also sets the "
+        "OpenShell sandbox network policy.",
+        "Applies to fetch_url. The guard blocks SSRF targets. The model gateway is set in Connections.",
+    ),
 ])
 def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
@@ -1354,3 +1429,30 @@ def test_owner_access_and_secrets_keep_their_shape():
     for key in _SLICE_5A_KEYS[3:]:
         expected = None if key == "secrets_manager.enabled" else {"key": "secrets_manager.enabled"}
         assert fields[key].depends_on == expected, key
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_autostart_copy_matches_platform(monkeypatch, platform):
+    import runpy
+
+    import graph.settings_schema as settings_schema
+
+    # Evaluate the import-time platform check without reloading the shared module.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        schema = runpy.run_path(settings_schema.__file__)
+    fields = {
+        f["key"]: f for group in schema["build_schema"](LangGraphConfig()) for f in group["fields"]
+    }
+    field = fields["runtime.autostart_on_boot"]
+    assert field["label"] == "Start this agent when you sign in"
+    if platform == "darwin":
+        assert field["description"] == "Start this agent when you sign in to this computer."
+        assert field["info"] == "Installs or removes a macOS LaunchAgent."
+    else:
+        assert field["description"] == (
+            "Start this agent when you sign in to this computer. Not available on this system yet; "
+            "the switch says so instead of failing silently."
+        )
+        assert "info" not in field
