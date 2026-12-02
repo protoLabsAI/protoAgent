@@ -634,6 +634,7 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
 
 
 
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize("key, label, description, info", [
     (
         "subagents", "Helper agent overrides",
@@ -1430,6 +1431,7 @@ def test_owner_access_and_secrets_keep_their_shape():
         assert fields[key].depends_on == expected, key
 
 
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
 def test_autostart_copy_matches_platform(monkeypatch, platform):
     import runpy
