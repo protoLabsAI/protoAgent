@@ -176,9 +176,13 @@ it("saves subagent pins through the dictionary without losing sibling settings, 
 });
 
 
-it("renders the schema description for every model role", async () => {
+it("renders the schema description for every model role, plus the main and image role notes", async () => {
   await mount();
-  for (const [, key, label] of definitions) {
-    expect(row(key).querySelector(".setting-desc")?.textContent).toBe(`Description for ${label}`);
+  const notes: Record<string, string> = {
+    main: " Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried.",
+    image_describe: " Needs a model that can read images.",
+  };
+  for (const [role, key, label] of definitions) {
+    expect(row(key).querySelector(".setting-desc")?.textContent).toBe(`Description for ${label}${notes[role] ?? ""}`);
   }
 });

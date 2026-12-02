@@ -89,9 +89,9 @@ export type ReferenceSelections = Record<string, string>;
 // Friendly labels for the fixed slots; anything else (a subagent) is humanised below.
 const SLOT_LABELS: Record<string, string> = {
   "model.name": "Lead model",
-  "routing.aux_model": "Auxiliary model",
+  "routing.aux_model": "Fast model",
   "compaction.model": "Compaction model",
-  "goal.eval_model": "Goal-eval model",
+  "goal.eval_model": "Goal verification model",
   "soul.drift_judge_model": "Drift-judge model",
   "model.favorites": "Favorite models",
 };
