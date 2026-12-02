@@ -79,13 +79,18 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 .cam { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 2px; padding: 3px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-raised); cursor: default; }
 .cam-k { min-width: 42px; text-align: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 6px;
-  color: var(--muted); padding: 24px; pointer-events: none; }
+/* The empty state is a compact strip at the top of the canvas, not a full-canvas overlay:
+   the self node always sits at the center, so a centered message printed over its card. */
+.empty { position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px;
+  width: max-content; max-width: calc(100% - 20px); box-sizing: border-box; padding: 5px 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg-raised);
+  text-align: center; font-size: 12px; color: var(--muted); pointer-events: none; }
 .empty[hidden] { display: none; }
 .empty strong { color: var(--fg); font-size: 14px; font-weight: 600; }
 .empty code { font-family: var(--mono); color: var(--fg); background: var(--bg-raised); padding: 1px 5px; border-radius: 5px; }
 /* The overlay ignores pointer events so a pan passes through; its Show all button must not. */
-.empty button { pointer-events: auto; margin-top: 4px; }
+.empty button { pointer-events: auto; }
 
 /* edges */
 .edge { fill: none; stroke: var(--border-strong); stroke-width: 1.4; transition: stroke .3s, opacity .3s; }
