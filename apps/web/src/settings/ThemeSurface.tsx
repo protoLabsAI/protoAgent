@@ -53,7 +53,7 @@ export function ThemeSurface() {
     <section className="panel stage-panel">
       <PanelHeader
         title="Theme"
-        kicker="How this agent's console looks."
+        kicker="Choose how this agent looks."
         actions={
           <>
             <Button variant="ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>

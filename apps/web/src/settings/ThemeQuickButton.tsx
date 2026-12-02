@@ -13,11 +13,11 @@ export function ThemeQuickButton() {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button icon variant="ghost" type="button" title="Appearance" aria-label="Appearance" onClick={() => setOpen(true)}>
+      <Button icon variant="ghost" type="button" title="Theme" aria-label="Theme" onClick={() => setOpen(true)}>
         <Palette size={16} />
       </Button>
       {open ? (
-        <Dialog open onClose={() => setOpen(false)} title="Appearance" width="min(720px, 94vw)" padding="none" className="theme-quick-dialog">
+        <Dialog open onClose={() => setOpen(false)} title="Theme" width="min(720px, 94vw)" padding="none" className="theme-quick-dialog">
           <ThemeSurface />
         </Dialog>
       ) : null}

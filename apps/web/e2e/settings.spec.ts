@@ -357,11 +357,11 @@ test("Identity: a name change saves via /api/settings, not /api/config (no opera
   await page.getByTestId("identity-save").click();
   const req = await settingsReq;
   expect(req.postDataJSON()?.updates?.["identity.name"]).toBe("renamed-agent");
-  await expect(page.locator(".pl-toast", { hasText: /Identity saved/i })).toBeVisible();
+  await expect(page.locator(".pl-toast", { hasText: /Personality saved/i })).toBeVisible();
   expect(configPosted).toBe(false);
 });
 
-test("Identity: a REFUSED save reports the failure instead of 'Identity saved'", async ({ page }) => {
+test("Identity: a REFUSED save reports the failure instead of 'Personality saved'", async ({ page }) => {
   // /api/settings answers a refused write with 200 + {ok:false, messages} — the server rolls the
   // YAML back so disk and the running agent stay on the old identity. This panel used to ignore
   // `ok` and toast success either way, so a rolled-back rename looked like a console bug: the
@@ -383,7 +383,7 @@ test("Identity: a REFUSED save reports the failure instead of 'Identity saved'",
 
   await expect(page.locator(".pl-toast", { hasText: /Save failed/i })).toBeVisible();
   await expect(page.locator(".pl-toast", { hasText: /graph rebuild failed: boom/i })).toBeVisible();
-  await expect(page.locator(".pl-toast", { hasText: /Identity saved/i })).toHaveCount(0);
+  await expect(page.locator(".pl-toast", { hasText: /Personality saved/i })).toHaveCount(0);
 });
 
 test("the mobile section picker keeps the full navigation order", async ({ page }) => {
