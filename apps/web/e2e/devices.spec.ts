@@ -23,7 +23,7 @@ async function openDevices(page) {
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Paired devices", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
 }
 
 /** Open the closed-by-default Advanced section at the end of the Devices page. */
@@ -171,7 +171,7 @@ test("Escape cancels a rename without closing Settings", async ({ page }) => {
   await input.fill("something else");
   await input.press("Escape");
   await expect(input).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
   await expect(page.locator(".subagent-row", { hasText: "studio-hub" })).toBeVisible();
 });
 
@@ -655,7 +655,7 @@ test("a refused move stays put and says why", async ({ page }) => {
   await picker.getByRole("button", { name: "Public URL · agent.example.com" }).click();
   await picker.getByRole("button", { name: "Move", exact: true }).click();
   await expect(picker.getByRole("alert")).toHaveText("That address isn't one this agent offers.");
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
 });
 
 test("a browser holding only the shared bearer is offered no move", async ({ page }) => {
@@ -763,7 +763,7 @@ test("a full-access console sees the notification key and rotates it behind a co
   // Escape cancels the rotation only: Settings stays open and focus returns to the opener.
   await page.keyboard.press("Escape");
   await expect(confirm).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
   await expect(open).toBeFocused();
   expect(posts).toBe(0);
 

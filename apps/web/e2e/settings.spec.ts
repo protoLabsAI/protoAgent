@@ -88,7 +88,7 @@ test("opening from the header drawer's Settings item shows the same dialog + the
   await expect(sidenav.getByRole("tab", { name: "Configuration", exact: true })).toHaveCount(0);
   // Fleet section shows the agents panel; Telemetry renders the dashboard.
   await sidenav.getByRole("tab", { name: "Agents", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
   await sidenav.getByRole("tab", { name: "Usage & cost", exact: true }).click();
   await expect(page.getByTestId("telemetry-surface")).toBeVisible();
 });
@@ -212,7 +212,7 @@ test("a sister agent's console keeps This computer ▸ Agents, without the agent
   await expect(sidenav.getByRole("tab", { name: "Tracing", exact: true })).toBeVisible();
   // And it's the real panel — the hub's roster, reachable from here.
   await sidenav.getByRole("tab", { name: "Agents", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
   await expect(page.locator(".fleet-row", { hasText: "roxy" })).toBeVisible();
 });
 

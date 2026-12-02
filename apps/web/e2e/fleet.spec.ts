@@ -46,7 +46,7 @@ async function closeOverlay(page) {
 test("Fleet tab lists the host (Main) + peers, host active by default", async ({ page }) => {
   await openAgents(page);
   // The pane title matches its nav entry.
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
   await expect(page.getByText(/^Agents on this computer and the ones you've paired · \d+$/)).toBeVisible();
   // The host self-registers — it's always present + badged "Main", and focused
   // (active) when no peer is — so the panel is never "0 agents".
@@ -979,7 +979,7 @@ test("a sister agent's window: Fleet settings opens the fleet panel from the swi
   await page.goto("/app/agent/ava/", { waitUntil: "load" });
   await page.getByTestId("fleet-switcher").click();
   await page.getByRole("button", { name: "Fleet settings", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
 });
 
 test("a sister agent's window: New agent opens the archetype picker from the switcher", async ({ page }) => {

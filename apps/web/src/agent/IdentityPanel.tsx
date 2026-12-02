@@ -93,7 +93,7 @@ export function IdentityPanel() {
   return (
     <section className="panel stage-panel">
       <PanelHeader
-        title="Identity"
+        title="Personality"
         kicker="Name and persona"
         actions={
           <Button

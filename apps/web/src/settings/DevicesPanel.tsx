@@ -429,7 +429,7 @@ export function DevicesPanel() {
   return (
     <SettingsSubPanel
       label="devices"
-      title="Devices"
+      title="Paired devices"
       kicker="Phones, tablets and other agents that can reach this agent."
       actions={
         pairing ? (
