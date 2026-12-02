@@ -172,20 +172,12 @@ async def test_amending_a_running_request_queues_behind_it_instead_of_running_be
     assert "reconcile what you did" in sent["parts"][0]["text"]
 
 
-async def test_amending_a_completed_request_lands_in_its_conversation(wire):
-    mgr, install = wire
-    peer = SerialPeer({"AMENDMENT": (1, "TASK_STATE_COMPLETED"), "ORIGINAL": (1, "TASK_STATE_COMPLETED")})
-    delegate_to = install(peer)
-
-    original = await _send(delegate_to, "ORIGINAL brief.")
-    await _settled(mgr.store, original)
-    amendment = await _send(delegate_to, "AMENDMENT change.", amends=original)
-    assert (await _settled(mgr.store, amendment)).status == "completed"
-    assert peer.received[-1]["message"].get("contextId") == "c-ORIGINAL"
-
-
-@pytest.mark.parametrize("final", ["TASK_STATE_FAILED", "TASK_STATE_INPUT_REQUIRED"])
-async def test_amending_a_failed_or_parked_request_opens_a_fresh_conversation(wire, final):
+@pytest.mark.parametrize(("final", "joined"), [
+    ("TASK_STATE_COMPLETED", "c-ORIGINAL"),  # lands where its history is
+    ("TASK_STATE_FAILED", None),  # its thread may be in any state
+    ("TASK_STATE_INPUT_REQUIRED", None),  # a message there re-yields the same question
+])
+async def test_amending_a_settled_request(wire, final, joined):
     mgr, install = wire
     peer = SerialPeer({"AMENDMENT": (1, "TASK_STATE_COMPLETED"), "ORIGINAL": (1, final)})
     delegate_to = install(peer)
@@ -194,7 +186,7 @@ async def test_amending_a_failed_or_parked_request_opens_a_fresh_conversation(wi
     await _settled(mgr.store, original)
     amendment = await _send(delegate_to, "AMENDMENT change.", amends=original)
     assert (await _settled(mgr.store, amendment)).status == "completed"
-    assert "contextId" not in peer.received[-1]["message"]
+    assert peer.received[-1]["message"].get("contextId") == joined
 
 
 async def test_an_original_the_peer_cannot_find_still_gets_its_amendment_delivered(wire):
@@ -226,3 +218,30 @@ async def test_a_foreground_amendment_waits_out_the_running_request_it_queued_be
     assert "t-AMENDMENT done" in str(reply), reply
     assert peer.max_concurrent == 1
     assert peer.received[-1]["message"].get("contextId") == "c-ORIGINAL"
+
+
+async def test_a_foreground_amendment_with_nothing_to_join_keeps_the_room_path(wire, monkeypatch):
+    """Only a resolved join leaves the room path. Amending a failed request opens a fresh
+    conversation, so the amendment is an ordinary address: recorded in the room, with the
+    room's continuity and late collection."""
+    mgr, install = wire
+    peer = SerialPeer({"AMENDMENT": (1, "TASK_STATE_COMPLETED"), "ORIGINAL": (1, "TASK_STATE_FAILED")})
+    delegate_to = install(peer)
+    original = await _send(delegate_to, "ORIGINAL brief.")
+    await _settled(mgr.store, original)
+
+    calls: list[str] = []
+    import graph.mention_op as mention_op
+
+    real_dispatch = mention_op.dispatch_into_room
+
+    async def room(*a, **kw):
+        calls.append("room")
+        return await real_dispatch(*a, **kw)
+
+    monkeypatch.setattr(mention_op, "dispatch_into_room", room)
+    await delegate_to.coroutine(
+        target="projectManager", query="AMENDMENT change.", amends=original, state={"session_id": "s-hub"}
+    )
+    assert calls == ["room"], "an amendment with nothing to join skipped the room path"
+    assert "contextId" not in peer.received[-1]["message"]

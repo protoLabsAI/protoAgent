@@ -757,7 +757,12 @@ async def _dispatch_into_room(
 
     # These identities have dispatch semantics the room helper deliberately does not
     # own. Preserve the managed-git claim and parked-task continuation exactly.
-    # An amendment joins the conversation of the task it amends (#5913), not the room's.
+    # An amendment joins the conversation of the task it amends (#5913), not the room's —
+    # but only when there IS one to join. A failed, parked or lost original leaves the
+    # amendment an ordinary address, with the room's recording, continuity and late
+    # collection.
+    if join_task_id and not await registry.joinable(target, join_task_id):
+        join_task_id = ""
     if item_id or resume_task_id or fresh_session or join_task_id:
         return await plain()
     try:
