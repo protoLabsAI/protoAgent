@@ -1,0 +1,1 @@
+- **Helper agents are easier to scan.** Show On or Off for each helper, keep tools and turn limits in an Info button, and offer a direct path to Model settings from each row and the empty list.

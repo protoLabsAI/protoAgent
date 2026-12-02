@@ -244,7 +244,7 @@ function ToolsBody() {
                         <div className="tools-row-main">
                           {t.description ? <span className="tools-desc">{t.description}</span> : null}
                           <code className="tools-name">{t.name}</code>
-                          {t.subagent_only ? <span className="tools-note">Only subagents can use this</span> : null}
+                          {t.subagent_only ? <span className="tools-note">Only helper agents can use this</span> : null}
                         </div>
                         <Switch
                           checked={t.enabled}

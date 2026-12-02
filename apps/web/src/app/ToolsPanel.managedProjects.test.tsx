@@ -366,10 +366,10 @@ describe("Tools panel ▸ header and rows", () => {
     expect(Array.from(main.children).map((c) => c.textContent)).toEqual([
       "Add a document.",
       "kb_ingest",
-      "Only subagents can use this",
+      "Only helper agents can use this",
     ]);
     expect(host!.textContent).not.toContain("Subagents only");
-    expect(row("web_search").textContent).not.toContain("Only subagents can use this");
+    expect(row("web_search").textContent).not.toContain("Only helper agents can use this");
   });
 
   it("says where a plugin or MCP group came from, and drops the unlabelled settings icon", async () => {
