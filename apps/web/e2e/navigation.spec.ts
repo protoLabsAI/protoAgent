@@ -186,27 +186,10 @@ const settingsGroup = (page, heading: string) =>
     has: page.locator(".pl-sidenav__group-label", { hasText: new RegExp(`^${heading}$`) }),
   });
 
-test("another agent's window: This agent keeps Tracing, This computer narrows to Agents", async ({ page }) => {
-  await page.goto("/app/agent/ava/", { waitUntil: "load" });
-  await page.getByTestId("settings-widget").click();
-  await expect(page.locator(".settings-overlay")).toBeVisible();
-  await expect(settingsGroup(page, "This agent").getByRole("tab")).toHaveText([
-    "Model",
-    "Personality",
-    "Behavior",
-    "Knowledge",
-    "Tracing",
-    "Plugins",
-    "Theme",
-  ]);
-  await expect(settingsGroup(page, "This computer").getByRole("tab")).toHaveText(["Agents"]);
-  await settingsGroup(page, "This agent").getByRole("tab", { name: "Tracing", exact: true }).click();
-  await expect(page.locator(".settings-overlay .pl-panel-header__title").first()).toHaveText("Tracing");
-});
-
 // Secrets rides the `secrets-panel` flag; Developer rides the release CHANNEL (prod hides it,
 // a ?dev reveal shows it). The regroup moved both into new groups without loosening either gate.
-test("Secrets and Developer keep their visibility gates", async ({ page }) => {
+// Another agent's window keeps Tracing under This agent and narrows This computer to Agents.
+test("the regrouped menu keeps its visibility rules: Secrets/Developer gates and another agent's window", async ({ page }) => {
   await page.route("**/api/flags", (route) =>
     route.fulfill({
       json: {
@@ -231,4 +214,22 @@ test("Secrets and Developer keep their visibility gates", async ({ page }) => {
     "Storage",
     "Developer",
   ]);
+
+  // Another agent's window (default flags).
+  await page.unroute("**/api/flags");
+  await page.goto("/app/agent/ava/", { waitUntil: "load" });
+  await page.getByTestId("settings-widget").click();
+  await expect(page.locator(".settings-overlay")).toBeVisible();
+  await expect(settingsGroup(page, "This agent").getByRole("tab")).toHaveText([
+    "Model",
+    "Personality",
+    "Behavior",
+    "Knowledge",
+    "Tracing",
+    "Plugins",
+    "Theme",
+  ]);
+  await expect(settingsGroup(page, "This computer").getByRole("tab")).toHaveText(["Agents"]);
+  await settingsGroup(page, "This agent").getByRole("tab", { name: "Tracing", exact: true }).click();
+  await expect(page.locator(".settings-overlay .pl-panel-header__title").first()).toHaveText("Tracing");
 });

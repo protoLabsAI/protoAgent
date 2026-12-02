@@ -165,7 +165,21 @@ const persistedSection = (page: Page) =>
 // the section IDS are a persisted contract (uiStore, deep links, the desktop Launcher). One
 // representative row per group, plus the unnamed group, must still land on its own pane by
 // the id it always had.
-test("representative rows open the right panes through their unchanged section ids", async ({ page }) => {
+test("representative rows open the right panes through their unchanged section ids; Copy & move has no group hint", async ({ page }) => {
+  // Copy & move's row carries no group hint; a named group's row carries its heading.
+  await openPalette(page);
+  await searchBox(page).fill("settings: copy & move");
+  const copyRow = rows(page).filter({ hasText: "Settings: Copy & move" });
+  await expect(copyRow).toHaveCount(1);
+  await expect(copyRow.locator(".pl-cmdk-commands__hint")).toHaveCount(0);
+  await expect(copyRow).not.toContainText("undefined");
+
+  await searchBox(page).fill("settings: owner & access");
+  const accessRow = rows(page).filter({ hasText: "Settings: Owner & access" });
+  await expect(accessRow.locator(".pl-cmdk-commands__hint")).toHaveText("Access");
+  await page.keyboard.press("Escape");
+  await expect(palette(page)).toHaveCount(0);
+
   const cases: [query: string, label: string, id: string][] = [
     ["settings: personality", "Personality", "identity"],
     ["settings: connectors", "Connectors", "mcp"],
@@ -185,17 +199,4 @@ test("representative rows open the right panes through their unchanged section i
     await page.keyboard.press("Escape");
     await expect(page.locator(".settings-overlay")).toHaveCount(0);
   }
-});
-
-test("Copy & move's row carries no group hint; a named group's row carries its heading", async ({ page }) => {
-  await openPalette(page);
-  await searchBox(page).fill("settings: copy & move");
-  const copyRow = rows(page).filter({ hasText: "Settings: Copy & move" });
-  await expect(copyRow).toHaveCount(1);
-  await expect(copyRow.locator(".pl-cmdk-commands__hint")).toHaveCount(0);
-  await expect(copyRow).not.toContainText("undefined");
-
-  await searchBox(page).fill("settings: owner & access");
-  const accessRow = rows(page).filter({ hasText: "Settings: Owner & access" });
-  await expect(accessRow.locator(".pl-cmdk-commands__hint")).toHaveText("Access");
 });

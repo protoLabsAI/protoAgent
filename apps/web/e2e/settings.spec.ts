@@ -83,7 +83,7 @@ test("the settings dialog lists the domain groups (host, no scope toggle)", asyn
 
 // Settings readability, slice 2d — the regrouped menu, read GROUP BY GROUP: each named heading
 // owns exactly its sections, in order, and Copy & move closes the rail in a group with no heading.
-test("each named group holds its own sections, in order, and Copy & move sits last with no heading", async ({ page }) => {
+test("each named group holds its own sections, in order, Copy & move sits last with no heading, and every pane title matches its nav label", async ({ page }) => {
   await openSettings(page);
   const groups = page.locator(".settings-overlay .pl-sidenav .pl-sidenav__group");
   await expect(groups).toHaveCount(6);
@@ -101,13 +101,10 @@ test("each named group holds its own sections, in order, and Copy & move sits la
     else await expect(group.locator(".pl-sidenav__group-label")).toHaveCount(0);
     await expect(group.getByRole("tab")).toHaveText(tabs);
   }
-});
 
-// Every pane's title is its menu label, so the operator can tell they opened the right pane.
-// Plugins is the one exception today: its pane is tabbed (Installed · Discover) and the header
-// names the active tab, not the section — pinned as-is so a change there is a deliberate one.
-test("every pane's title matches its nav label", async ({ page }) => {
-  await openSettings(page);
+  // Every pane's title is its menu label, so the operator can tell they opened the right pane.
+  // Plugins is the one exception today: its pane is tabbed (Installed · Discover) and the header
+  // names the active tab, not the section — pinned as-is so a change there is a deliberate one.
   const tabs = page.locator(".settings-overlay .pl-sidenav").getByRole("tab");
   const labels = await tabs.allInnerTexts();
   expect(labels.length).toBeGreaterThan(20);
@@ -129,7 +126,7 @@ const PURPOSE_LINES: [string, string][] = [
   ["Tracing", "Record detailed activity for this agent in Langfuse."],
 ];
 
-test("the five form-built panes show their exact purpose lines", async ({ page }) => {
+test("the five form-built panes show their exact purpose lines; editing a field changes the save-state status, not the purpose line", async ({ page }) => {
   await openSettings(page);
   const header = page.locator(".settings-overlay .pl-panel-header").first();
   for (const [label, purpose] of PURPOSE_LINES) {
@@ -137,12 +134,8 @@ test("the five form-built panes show their exact purpose lines", async ({ page }
     await expect(header.locator(".pl-panel-header__title")).toHaveText(label);
     await expect(header.locator(".pl-panel-header__kicker")).toHaveText(purpose);
   }
-});
 
-test("editing a field updates the save-state status beside the buttons, not the purpose line", async ({ page }) => {
-  await openSettings(page);
   await section(page, "Model");
-  const header = page.locator(".settings-overlay .pl-panel-header").first();
   const purpose = header.locator(".pl-panel-header__kicker");
   const actions = header.locator(".pl-panel-header__actions");
   const status = actions.getByRole("status");
