@@ -1,0 +1,1 @@
+- **The Docker image builds again.** The console typecheck in the image build could not find the theme preset list that `set_theme` added, which stopped the v0.265.0 image and GitHub release. The build now copies that file in.
