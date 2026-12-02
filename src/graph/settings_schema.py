@@ -446,7 +446,9 @@ FIELDS: list[Field] = [
         "Trigger",
         "string",
         "Compaction",
-        "fraction:0.8 | tokens:120000 | messages:80 (fraction needs a known context window).",
+        "Choose a share of the model's context window, a token count, or a message count. A share requires a "
+        "known context-window size.",
+        info="Value formats: fraction:0.8, tokens:120000, or messages:80.",
     ),
     Field(
         "compaction.max_tokens",
@@ -454,8 +456,9 @@ FIELDS: list[Field] = [
         "Token ceiling",
         "number",
         "Compaction",
-        "Absolute ceiling OR-ed with the trigger: compaction fires at min(trigger, this) tokens, "
-        "so a 1M-window model doesn't wait for 800k. 0 = no ceiling.",
+        "Summarize history when it reaches this token count or the chosen trigger, whichever comes first. "
+        "This prevents a model with a one-million-token window from waiting until 800,000 tokens. Set 0 for "
+        "no separate ceiling.",
         minimum=0,
     ),
     Field(
@@ -464,9 +467,10 @@ FIELDS: list[Field] = [
         "System-thread token ceiling",
         "number",
         "Compaction",
-        "A much lower ceiling applied ONLY on background system:* threads (e.g. scheduled wakes "
-        "on system:activity), OR-ed with the trigger so they compact early and run at a small, "
-        "bounded context. Chat threads are unaffected. 0 = no separate system-thread ceiling.",
+        "Use a lower token ceiling for background system conversations, such as scheduled activity checks. "
+        "Summarize when this ceiling or the chosen trigger is reached, whichever comes first, to keep their "
+        "context small. Chat conversations are unaffected. Set 0 for no separate background ceiling.",
+        info="Applies only to system:* threads, including system:activity.",
         minimum=0,
     ),
     Field(
@@ -561,9 +565,10 @@ FIELDS: list[Field] = [
         "Enable watches",
         "bool",
         "Watches",
-        "Binds the `create_watch` / `list_watches` / `update_watch` / `clear_watch` tools so the agent can "
-        "supervise many external conditions at once. Turning this off never deletes a stored "
-        "watch, and watches created by an operator or a plugin keep being polled either way.",
+        "Let the agent create, list, update and clear watches to monitor several outside conditions at once. "
+        "Turning this off does not delete saved watches. Watches created by you or a plugin are still "
+        "checked.",
+        info="Enables create_watch, list_watches, update_watch and clear_watch.",
     ),
     Field(
         "watches.interval",
@@ -571,8 +576,9 @@ FIELDS: list[Field] = [
         "Poll cadence (seconds)",
         "number",
         "Watches",
-        "How often the out-of-band tick re-runs every active watch's verifier. A watch's own "
-        "`interval_s` overrides this as a floor. Values below 5s are clamped.",
+        "How often the background check verifies active watches. Each watch's own interval sets its minimum "
+        "time between checks. Values below 5 seconds are raised to 5 seconds.",
+        info="Per-watch interval key: interval_s.",
         minimum=5,
     ),
     Field(
@@ -581,9 +587,9 @@ FIELDS: list[Field] = [
         "Keep finished watches (hours)",
         "number",
         "Watches",
-        "How long a met or expired watch stays listed before the tick deletes it. 0 keeps them "
-        "forever — which is what every build before this one did, so watch lists grew without "
-        "bound on an instance that supervises anything on a cadence.",
+        "How long a completed or expired watch stays listed before a background check deletes it. Set 0 to "
+        "keep it forever. Earlier versions kept every watch forever, so lists could grow without limit during "
+        "repeated monitoring.",
         minimum=0,
     ),
     # ── Room (`@name` group chat) ────────────────────────────────────────────
@@ -703,17 +709,20 @@ FIELDS: list[Field] = [
         "Enable self-improvement reviews",
         "bool",
         "Self-improvement",
-        "After a goal or tracked task completes, review the session for durable persona and skill improvements. "
-        "Requires middleware.scheduler; runtime status warns if it is unavailable. Off by default. Auto modes "
-        "permit durable self-modification; proposal mode is tool-restricted.",
+        "After a goal or tracked task finishes, review the conversation for lasting improvements to "
+        "Personality and skills. Requires the scheduler; runtime status warns if it is unavailable. Off by "
+        "default. Automatic modes let the agent make lasting changes to itself. Proposal mode restricts the "
+        "tools it can use.",
+        info="Requires middleware.scheduler.",
     ),
     Field(
         "self_improvement.soul_md",
         "self_improvement_soul_md",
-        "Persona changes",
+        "Personality changes",
         "select",
         "Self-improvement",
-        "How a self-improvement review handles worthwhile SOUL.md persona changes.",
+        "How a self-improvement review handles worthwhile changes to Personality.",
+        info="Personality is stored in SOUL.md.",
         options=["off", "propose", "auto"],
     ),
     Field(
@@ -722,8 +731,9 @@ FIELDS: list[Field] = [
         "Skill changes",
         "select",
         "Self-improvement",
-        "How a self-improvement review handles skill creation, updates, and deletion. Auto writes are "
-        "blocked for flat shared stores because their rollback history would be instance-private.",
+        "How a self-improvement review handles creating, updating and deleting skills. Automatic writes are "
+        "blocked for shared stores without separate layers, because their change history would stay private "
+        "to one agent and could not support shared rollback.",
         options=["off", "propose", "auto"],
     ),
     Field(
@@ -732,7 +742,8 @@ FIELDS: list[Field] = [
         "Post-goal review",
         "select",
         "Self-improvement",
-        "Whether post-goal distillation is disabled, proposal-only, or allowed to apply enabled facets.",
+        "After a goal finishes, choose whether reviews are off, only propose changes, or apply changes "
+        "allowed by the settings above.",
         options=["off", "propose", "auto"],
     ),
     # ── Prompt caching ───────────────────────────────────────────────────────
@@ -1555,27 +1566,29 @@ FIELDS: list[Field] = [
         "Let callers outside this computer use the direct model connection. They still need an access token.",
     ),
     # ── Middleware toggles ───────────────────────────────────────────────────
-    Field("middleware.knowledge", "knowledge_middleware", "Knowledge middleware", "bool", "Middleware"),
-    Field("middleware.memory", "memory_middleware", "Memory middleware", "bool", "Middleware"),
-    Field("middleware.audit", "audit_middleware", "Audit middleware", "bool", "Middleware"),
+    Field("middleware.knowledge", "knowledge_middleware", "Use knowledge in replies", "bool", "Middleware"),
+    Field("middleware.memory", "memory_middleware", "Use memory in replies", "bool", "Middleware"),
+    Field("middleware.audit", "audit_middleware", "Record an activity log", "bool", "Middleware"),
     Field("quiet_hours.enabled", "quiet_hours_enabled", "Enable quiet hours", "bool", "Quiet hours",
-          description="Hold routine notices for one digest. Urgent notices and questions still arrive immediately."),
+          description="Hold routine notifications for one digest. Urgent notifications and questions still arrive "
+                      "immediately."),
     Field("quiet_hours.start", "quiet_hours_start", "Start (HH:MM)", "string", "Quiet hours"),
     Field("quiet_hours.end", "quiet_hours_end", "End (HH:MM)", "string", "Quiet hours"),
     Field("quiet_hours.timezone", "quiet_hours_timezone", "Timezone", "string", "Quiet hours",
           description="IANA timezone, for example America/Los_Angeles. Leave empty to use this computer's local time.",
           placeholder="This computer's timezone"),
-    Field("push.all_notices", "push_all_notices", "Push every notice", "bool", "Notifications",
-          description="Off: only questions and urgent notices reach your devices. On: every notice does."),
+    Field("push.all_notices", "push_all_notices", "Push every notification", "bool", "Notifications",
+          description="Off: only questions and urgent notifications reach your devices. On: every notification does."),
     Field("decisions.never_block", "decisions_never_block", "Ask decisions without pausing", "bool", "Decisions",
           description="No longer has an effect: a decision the agent asks is always saved and the turn ends, "
                       "so the chat stays free for any message."),
     Field("web.search_provider", "web_search_provider", "Search provider", "select", "Web",
           options=["duckduckgo", "tavily", "firecrawl", "searxng"],
-          description="Where web_search sends queries. Tavily and Firecrawl read TAVILY_API_KEY / FIRECRAWL_API_KEY "
-                      "from the environment; if the provider fails, DuckDuckGo answers instead."),
+          description="Where the agent sends web searches. Tavily and Firecrawl use API keys from environment variables. If "
+                      "the chosen provider fails, DuckDuckGo answers instead.",
+          info="Tool: web_search. Environment variables: TAVILY_API_KEY and FIRECRAWL_API_KEY."),
     Field("web.searxng_url", "web_searxng_url", "SearXNG URL", "string", "Web",
-          description="Base URL of your self-hosted SearXNG instance."),
+          description="Base URL of the SearXNG service you run."),
     Field("web.extract_provider", "web_extract_provider", "Extract provider", "select", "Web",
           options=["none", "firecrawl", "tavily"],
           description="Page extraction provider selection. Tool integration is pending. Keep API keys in environment variables."),
@@ -1589,12 +1602,12 @@ FIELDS: list[Field] = [
           description="Autonomous tokens per UTC day, including subscription turns. Zero pauses immediately."),
     Field("spend_cap.daily_cost_soft_limit", "spend_cap_daily_cost_soft_limit", "Daily cost soft limit (USD)",
           "number", "Spend cap", minimum=0,
-          description="Sends one notice a day when unattended cost passes this, before the hard limit pauses "
-                      "work. Zero sends no notice."),
+          description="Send one notification a day when unattended cost passes this amount, before the hard limit pauses "
+                      "work. Set 0 for no notification."),
     Field("spend_cap.daily_token_soft_limit", "spend_cap_daily_token_soft_limit", "Daily token soft limit",
           "number", "Spend cap", minimum=0,
-          description="Sends one notice a day when unattended tokens pass this, before the hard limit pauses "
-                      "work. Zero sends no notice."),
+          description="Send one notification a day when unattended token use passes this count, before the hard limit "
+                      "pauses work. Set 0 for no notification."),
     Field("middleware.scheduler", "scheduler_enabled", "Scheduler", "bool", "Middleware"),
     # Enforcement is a code/YAML fork seam (deny-list + rate-limits + a pluggable
     # predicate), not a console feature: the bare on/off toggle is a no-op until a
@@ -1879,9 +1892,10 @@ FIELDS: list[Field] = [
         "Push-resume on completion",
         "bool",
         "Background",
-        "When a background job finishes, immediately run a turn in the session that "
-        "spawned it so the agent reviews the report and briefs the operator (ADR 0070). "
-        "Off = the report waits for that session's next manual turn.",
+        "When a background job finishes, immediately start a turn in its original conversation so the agent "
+        "reviews the report and briefs you. Off: the report waits until you start the next turn in that "
+        "conversation.",
+        info="Design reference: ADR 0070.",
     ),
     Field(
         "background.retention_days",
@@ -2025,12 +2039,12 @@ FIELDS: list[Field] = [
     Field(
         "devices.idle_ttl_days",
         "device_idle_ttl_days",
-        "Paired phone idle expiry (days)",
+        "Paired device idle expiry (days)",
         "number",
         "Security",
-        "A paired phone or tablet (Limited access) that hasn't been used for this many days "
-        "stops working and shows Expired in Devices; re-pair it to use it again. 0 = never "
-        "expire. Full-access devices never expire.",
+        "A paired phone or tablet with Limited access expires after this many days without use. It shows "
+        "Expired in Paired devices. Pair it again to use it. Set 0 to never expire. Full-access devices never "
+        "expire.",
         minimum=0,
     ),
     # Outbound counterpart to the inbound bind interface (ADR 0008). Host-scoped +
