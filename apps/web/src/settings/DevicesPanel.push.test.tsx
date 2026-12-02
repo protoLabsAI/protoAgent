@@ -3,11 +3,15 @@
 // loads, and hands it the existing pairing flow. The panel is mounted for real; only the
 // toast, fetch and lib/push are stubbed.
 
-import { act, createElement as h } from "react";
+import { act, createElement as h, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@protolabsai/ui/overlays", () => ({ useToast: () => () => "t1" }));
+vi.mock("@protolabsai/ui/overlays", () => ({
+  useToast: () => () => "t1",
+  // The agent-pair card's Info button (slice 5c): render just the trigger.
+  Popover: ({ trigger }: { trigger: ReactNode }) => trigger,
+}));
 
 import * as push from "../lib/push";
 import { DevicesPanel } from "./DevicesPanel";
