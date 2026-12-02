@@ -43,7 +43,7 @@ vi.mock("../../chat/chat-store", () => ({
 vi.mock("../../chat/LazyMarkdown", () => ({
   Markdown: ({ children }: { children: ReactNode }) => <div className="md">{children}</div>,
 }));
-// The existing panel the "Manage subagents" link opens — kept separate (Q14).
+// The existing panel the "Manage helper agents" link opens — kept separate (Q14).
 vi.mock("../../app/SubagentsPanel", () => ({
   SubagentsPanel: () => <div data-testid="subagents-panel">Subagents roster</div>,
 }));
@@ -183,10 +183,22 @@ it("a background deep link lands on Doing now and the row opens the preserved §
   await render("background");
   expect(host.querySelector(".work-view__picker button")?.textContent).toContain("Doing now");
   expect(button("Manage subagents")).toBeUndefined();
+  expect(button("Manage helper agents")).toBeUndefined();
   const row = host.querySelector<HTMLButtonElement>(".work-row")!;
   expect(row.querySelector(".pl-badge")?.textContent).toBe("Job");
   await act(async () => row.click());
   expect(fieldValue("Role")).toBe("Research Assistant");
+});
+
+it("the section's own list names the manage drawer Helper agents, matching the panel it embeds", async () => {
+  // The registered list renderer still carries the manage link + drawer; its chrome must use
+  // the SubagentsPanel's renamed title (Settings readability slice 2b3), not "Subagents".
+  const ctx = { sources: mocks.sources, state: { section: "background" }, onOpen: vi.fn(), onBack: vi.fn() };
+  await act(async () => root.render(<ToastProvider>{sections.get("background")!.render(ctx as never)}</ToastProvider>));
+  expect(button("Manage subagents")).toBeUndefined();
+  await click("Manage helper agents");
+  expect(document.querySelector('[data-testid="subagents-panel"]')).not.toBeNull();
+  expect(document.querySelector(".pl-drawer__title")?.textContent).toBe("Helper agents");
 });
 
 // ── Activity is no longer a Work section (S4c; history is not Work, v2 §1) ──────
