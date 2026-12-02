@@ -81,6 +81,87 @@ test("the settings dialog lists the domain groups (host, no scope toggle)", asyn
   expect(await page.locator(".pl-accordion__title").allTextContents()).toEqual(["Starter prompts", "Compaction", "Runtime"]);
 });
 
+// Settings readability, slice 2d — the regrouped menu, read GROUP BY GROUP: each named heading
+// owns exactly its sections, in order, and Copy & move closes the rail in a group with no heading.
+test("each named group holds its own sections, in order, and Copy & move sits last with no heading", async ({ page }) => {
+  await openSettings(page);
+  const groups = page.locator(".settings-overlay .pl-sidenav .pl-sidenav__group");
+  await expect(groups).toHaveCount(6);
+  const expected: [string | null, string[]][] = [
+    ["This agent", ["Model", "Personality", "Behavior", "Knowledge", "Tracing", "Plugins", "Theme"]],
+    ["What it can use", ["Tools", "Skills", "Connectors", "Helper agents", "Outside agents"]],
+    ["Access", ["Owner & access", "Paired devices", "Secrets"]],
+    ["This computer", ["Agents", "Status", "Usage & cost"]],
+    ["This device", ["Chat", "Keyboard shortcuts", "Storage", "Developer"]],
+    [null, ["Copy & move"]],
+  ];
+  for (const [i, [heading, tabs]] of expected.entries()) {
+    const group = groups.nth(i);
+    if (heading) await expect(group.locator(".pl-sidenav__group-label")).toHaveText(heading);
+    else await expect(group.locator(".pl-sidenav__group-label")).toHaveCount(0);
+    await expect(group.getByRole("tab")).toHaveText(tabs);
+  }
+});
+
+// Every pane's title is its menu label, so the operator can tell they opened the right pane.
+// Plugins is the one exception today: its pane is tabbed (Installed · Discover) and the header
+// names the active tab, not the section — pinned as-is so a change there is a deliberate one.
+test("every pane's title matches its nav label", async ({ page }) => {
+  await openSettings(page);
+  const tabs = page.locator(".settings-overlay .pl-sidenav").getByRole("tab");
+  const labels = await tabs.allInnerTexts();
+  expect(labels.length).toBeGreaterThan(20);
+  const title = page.locator(".settings-overlay .pl-panel-header__title").first();
+  for (const raw of labels) {
+    const label = raw.trim();
+    await section(page, label);
+    await expect(page.locator(".settings-overlay .pl-sidenav__item--active .pl-sidenav__label")).toHaveText(label);
+    await expect(title).toHaveText(label === "Plugins" ? "Installed" : label);
+  }
+});
+
+// The five form-built panes say what they are for in one exact line above the title.
+const PURPOSE_LINES: [string, string][] = [
+  ["Owner & access", "Choose who can use and manage this agent."],
+  ["Model", "Choose the models this agent uses."],
+  ["Behavior", "Choose how this agent works and responds."],
+  ["Knowledge", "Choose what this agent remembers and recalls."],
+  ["Tracing", "Record detailed activity for this agent in Langfuse."],
+];
+
+test("the five form-built panes show their exact purpose lines", async ({ page }) => {
+  await openSettings(page);
+  const header = page.locator(".settings-overlay .pl-panel-header").first();
+  for (const [label, purpose] of PURPOSE_LINES) {
+    await section(page, label);
+    await expect(header.locator(".pl-panel-header__title")).toHaveText(label);
+    await expect(header.locator(".pl-panel-header__kicker")).toHaveText(purpose);
+  }
+});
+
+test("editing a field updates the save-state status beside the buttons, not the purpose line", async ({ page }) => {
+  await openSettings(page);
+  await section(page, "Model");
+  const header = page.locator(".settings-overlay .pl-panel-header").first();
+  const purpose = header.locator(".pl-panel-header__kicker");
+  const actions = header.locator(".pl-panel-header__actions");
+  const status = actions.getByRole("status");
+  await expect(purpose).toHaveText("Choose the models this agent uses.");
+  await expect(status).toHaveText("All changes saved");
+  await expect(actions.getByRole("button", { name: /Save & apply/ })).toBeDisabled();
+  await expect(actions.getByRole("button", { name: /Discard/ })).toBeDisabled();
+
+  await expandAllGroups(page);
+  await page.locator('.setting-row[data-key="routing.aux_model"] input').fill("protolabs/turbo");
+  await expect(status).toHaveText("1 unsaved change");
+  await expect(actions.getByRole("button", { name: /Save & apply/ })).toBeEnabled();
+  await expect(purpose).toHaveText("Choose the models this agent uses.");
+
+  await actions.getByRole("button", { name: /Discard/ }).click();
+  await expect(status).toHaveText("All changes saved");
+  await expect(purpose).toHaveText("Choose the models this agent uses.");
+});
+
 test("the host scope badge marks box defaults", async ({ page }) => {
   await openSettings(page);
   await expect(page.locator(".settings-overlay .settings-scope-badge")).toContainText("Host · box defaults");
