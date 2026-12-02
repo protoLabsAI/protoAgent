@@ -1,1 +1,0 @@
-- **Outside agents are easier to identify and reload.** Settings now uses plain type badges with technical details in Info buttons, clearer shared-agent labels, and a Retry action when the list fails to load.

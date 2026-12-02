@@ -1,1 +1,0 @@
-- **Model settings explain roles and limits in plain language.** Clarify model inheritance, rename Fast model, Memory selection and Goal verification, and move technical details behind Info buttons.

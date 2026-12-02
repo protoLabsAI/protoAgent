@@ -1,1 +1,0 @@
-- **Clearer Behavior settings.** Explain the affected settings in plain language, use Personality and Paired devices consistently, and move technical details into Info text.

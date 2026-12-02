@@ -1,1 +1,0 @@
-- **Settings use consistent Personality and Theme names.** Personality saves now confirm “Personality saved”; the Theme subtitle reads “Choose how this agent looks.” and the quick button and dialog use “Theme”.

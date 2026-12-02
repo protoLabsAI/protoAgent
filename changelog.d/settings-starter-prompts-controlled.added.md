@@ -1,1 +1,0 @@
-- **Starter prompts support a parent-controlled settings form.** The editor can share a parent Save & apply flow, report draft validity, and accept discarded or saved values without fetching or saving config itself. The existing standalone Chat editor remains available.

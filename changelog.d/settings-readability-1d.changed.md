@@ -1,1 +1,0 @@
-- **Settings field-origin badges say "this computer", not "machine".** The badges, notes and reset button that tell you where a setting's value comes from now read "From this computer", "Every agent on this computer", "This computer uses …" and "Use this computer's value", matching the wording used everywhere else in Settings. Refs the Settings readability spec (slice 1d).

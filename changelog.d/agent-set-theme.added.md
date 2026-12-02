@@ -1,1 +1,0 @@
-- **An agent can change its own console theme.** The new `set_theme` tool picks a built-in preset (Dracula, Nord, Synthwave and the rest), sets custom colors, or both, in dark or light mode, and the console repaints right away. Settings → Theme still saves and resets the look as before.
