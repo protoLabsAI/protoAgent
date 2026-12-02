@@ -1,6 +1,6 @@
 // ADR 0133 M7b — the one chain control every model role uses (ModelChainInput). Covered here:
 // the ordered rows (criterion 1), "+ Add fallback" + drop-empty (2), reorder + focus + live region
-// (3), the "Inherits <parent>" toggletip / Set-its-own-chain / Use-parent (4), the main chain's
+// (3), the "Uses the <parent>" toggletip / Set-its-own-chain / Use-parent (4), the main chain's
 // legacy fold + undeletable last row (5), the unknown-model warning (6), the phone card layout (8),
 // Layout and wrapping are covered in Playwright. These fail on main, where model_chain still
 // renders the generic combobox list.
@@ -156,7 +156,7 @@ describe("a blank inheriting role (criterion 4)", () => {
   const compaction = () =>
     field({ key: "compaction.model", label: "Compaction", role: "compaction", inherits: "aux" });
 
-  it("renders only Inherits <parent> with no model id, and a toggletip listing the parent chain", async () => {
+  it("renders only Uses the <parent> with no model id, and a toggletip listing the parent chain", async () => {
     await render(
       <ModelChainInput
         field={compaction()}
@@ -167,7 +167,7 @@ describe("a blank inheriting role (criterion 4)", () => {
     );
 
     const trigger = q<HTMLButtonElement>(".model-chain__inherits")!;
-    expect(text(trigger)).toBe("Inherits aux");
+    expect(text(trigger)).toBe("Uses the fast model");
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(trigger.getAttribute("aria-controls")).toBeTruthy();
     // No model id is in the row, and no combobox renders.
@@ -209,14 +209,14 @@ describe("a blank inheriting role (criterion 4)", () => {
     expect(document.activeElement).toBe(q(".model-chain__combobox"));
   });
 
-  it("Use <parent>'s chain clears an own chain back to inheriting", async () => {
+  it("Use the <parent> instead clears an own chain back to inheriting", async () => {
     const onChange = vi.fn();
     await render(
       <ModelChainInput field={compaction()} value={["one"]} onChange={onChange} parentChain={["two"]} />,
     );
     await click(q(".model-chain__edit"));
 
-    const useParent = [...document.querySelectorAll("button")].find((b) => text(b).includes("Use aux"));
+    const useParent = [...document.querySelectorAll("button")].find((b) => text(b) === "Use the fast model instead");
     await click(useParent);
     expect(onChange).toHaveBeenCalledWith([]);
   });
