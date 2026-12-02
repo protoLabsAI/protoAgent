@@ -1,0 +1,1 @@
+- **Clearer runtime and network settings.** Explain memory limits, sign-in startup, listening addresses and network access in plain language, with technical details available through Info.

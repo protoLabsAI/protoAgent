@@ -98,7 +98,7 @@ it("explains the reach step in plain words", async () => {
   const step = await openReachStep();
   const text = step.textContent!;
   expect(text).toContain("and on this computer so this app keeps working");
-  expect(text).toContain("To undo it, open Agents ▸ Network & ports, set Bind interface to this computer's own address, then restart.");
+  expect(text).toContain("To undo it, open Agents ▸ Network & ports, set Listening address to this computer's own address, then restart.");
   expect(text).toContain("A Tailscale address is the safer one to share");
   for (const word of [/localhost/i, /127\.0\.0\.1/, /tailnet/i, /console/i, /Fleet panel/i]) {
     expect(text).not.toMatch(word);
@@ -106,7 +106,7 @@ it("explains the reach step in plain words", async () => {
   const info = step.querySelector<HTMLButtonElement>('button[aria-label="More about undoing network access"]')!;
   expect(info.tabIndex).toBe(0);
   await act(async () => info.click());
-  expect(step.textContent).toContain("This computer's own address is 127.0.0.1. Type it into Bind interface to stop other devices from reaching this agent.");
+  expect(step.textContent).toContain("This computer's own address is 127.0.0.1. Type it into Listening address to stop other devices from reaching this agent.");
 });
 
 it("an older server: listens on all connections instead of only this computer, and keeps the token clause", async () => {
