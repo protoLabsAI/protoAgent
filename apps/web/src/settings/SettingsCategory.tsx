@@ -31,8 +31,14 @@ export type PluginSettingsTab = PluginSettingsTabDescriptor & { groups: Settings
 // The `footer` slot is usually a plain node, but a caller that needs the panel's live unsaved
 // values (Settings ▸ Secrets' Test connection, #4702) can pass a render function instead — it
 // receives dirty edits and current form values (keys are dotted config paths). A ReactNode footer keeps
-// working unchanged for every other caller.
-export type SettingsFooter = ReactNode | ((ctx: { dirty: Record<string, unknown>; values: Record<string, unknown> }) => ReactNode);
+// working unchanged for every other caller. `setValue(key, value)` edits the draft only — the
+// same path a typed field edit takes — so the pane's unsaved state, Discard and Save & apply
+// behave as for any edit; nothing is saved until the operator presses Save & apply.
+export type SettingsFooter = ReactNode | ((ctx: {
+  dirty: Record<string, unknown>;
+  values: Record<string, unknown>;
+  setValue: (key: string, value: unknown) => void;
+}) => ReactNode);
 
 /** Build the ordered Configure tabs while retaining unassigned fields in the
  * backward-compatible Configuration fallback. Exported to pin the wire-to-UI
@@ -684,7 +690,11 @@ export function SettingsCategory({
         )}
         {/* A render-function footer (ADR 0080 Test connection, #4702) gets the current form
             values so it can probe what's typed but unsaved; a plain node renders as-is. */}
-        {typeof footer === "function" ? footer({ dirty, values: Object.fromEntries(currentValues) }) : footer}
+        {typeof footer === "function" ? footer({
+          dirty,
+          values: Object.fromEntries(currentValues),
+          setValue: (key, value) => setDirty((d) => ({ ...d, [key]: value })),
+        }) : footer}
       </div>
     </>
   );

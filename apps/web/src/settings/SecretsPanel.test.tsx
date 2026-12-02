@@ -350,6 +350,45 @@ describe("SecretsPanel ▸ Test connection", () => {
     expect(document.body.textContent).toContain("Prefer the manager's values");
   });
 
+  it("offers 'Use the manager's values', which edits the draft only until Save & apply", async () => {
+    const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ok: true, messages: [], restart_required: [] });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await mount(groups, { ...status, ok: true, applied: 1, vars: ["X_KEY"], shadowed: ["OPENAI_API_KEY"] });
+    const saveState = container.querySelector(".settings-save-state")!;
+    expect(saveState.textContent).toBe("All changes saved");
+    const alert = () => container.querySelector('[data-testid="secrets-status"] [role="alert"]');
+    expect(alert()?.textContent).toContain("already set on this computer");
+    expect(alert()?.textContent).not.toContain("Press Save & apply");
+
+    // Keyboard: a real, focusable <button> — Enter/Space activate it via the native click.
+    const use = buttonNamed("Use the manager's values");
+    expect(use.tagName).toBe("BUTTON");
+    expect(use.type).toBe("button");
+    expect(use.disabled).toBe(false);
+    expect(use.tabIndex).toBeGreaterThanOrEqual(0);
+    act(() => use.focus());
+    expect(document.activeElement).toBe(use);
+    await act(async () => use.click());
+    await flush();
+
+    expect(saveState.textContent).toBe("1 unsaved change");
+    expect(alert()?.textContent).toContain("Press Save & apply to use the manager's values.");
+    expect(container.textContent).not.toContain("Use the manager's values");
+    expect(save).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(async () => buttonNamed("Save & apply").click());
+    await flush();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0]).toEqual({ "secrets_manager.override_env": true });
+  });
+
+  it("keeps the shadowed-key button out of the card when nothing is shadowed", async () => {
+    await mount(groups, { ...status, ok: true });
+    expect(container.textContent).not.toContain("Use the manager's values");
+  });
+
   it.each([
     [1, "1 key found."],
     [3, "3 keys found."],

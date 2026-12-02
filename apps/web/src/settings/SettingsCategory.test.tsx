@@ -240,3 +240,58 @@ it("saves other Behavior fields while starter prompts cannot load", async () => 
   expect(save).toHaveBeenCalledExactlyOnceWith({ "behavior.mode": "careful" }, "agent");
   expect(document.body.textContent).toContain("Settings saved");
 });
+
+it("lets a render-function footer edit the draft only via setValue", async () => {
+  client.setQueryData(queryKeys.settings, {
+    groups: [{ category: "Model", section: "General", fields: [field("agent_runtime", "Runtime")] }],
+  });
+  const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ok: true, messages: [], restart_required: [] });
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <SettingsCategoryPanel category="Model" footer={({ dirty, values, setValue }) => (
+          <div data-testid="probe">
+            <span data-testid="draft">{JSON.stringify(dirty)}</span>
+            <span data-testid="value">{String(values.agent_runtime)}</span>
+            <button type="button" onClick={() => setValue("agent_runtime", "acp:example")}>set</button>
+          </div>
+        )} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  ));
+  const status = container.querySelector(".settings-save-state")!;
+  expect(status.textContent).toBe("All changes saved");
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="probe"] button')!.click());
+  // Same path as a typed edit: the field, the draft and the save state all follow…
+  expect(status.textContent).toBe("1 unsaved change");
+  expect(container.querySelector('[data-testid="draft"]')?.textContent).toBe('{"agent_runtime":"acp:example"}');
+  expect(container.querySelector('[data-testid="value"]')?.textContent).toBe("acp:example");
+  expect(container.querySelector<HTMLInputElement>('[data-key="agent_runtime"] input')?.value).toBe("acp:example");
+  // …but nothing is sent until Save & apply.
+  expect(save).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+  // Discard drops it like any other draft edit.
+  const discard = container.querySelector<HTMLButtonElement>(".pl-panel-header__actions button")!;
+  expect(discard.textContent?.trim()).toBe("Discard");
+  await act(async () => discard.click());
+  expect(status.textContent).toBe("All changes saved");
+  expect(container.querySelector('[data-testid="draft"]')?.textContent).toBe("{}");
+  vi.unstubAllGlobals();
+});
+
+it("renders a plain-node footer unchanged", async () => {
+  client.setQueryData(queryKeys.settings, {
+    groups: [{ category: "Model", section: "General", fields: [field("agent_runtime", "Runtime")] }],
+  });
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <SettingsCategoryPanel category="Model" footer={<p data-testid="plain">static footer</p>} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  ));
+  expect(container.querySelector('[data-testid="plain"]')?.textContent).toBe("static footer");
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("All changes saved");
+});
