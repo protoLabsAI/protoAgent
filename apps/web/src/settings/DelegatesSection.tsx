@@ -11,7 +11,7 @@ import { StatusPill } from "../app/StatusPill";
 import { HelpLink } from "../app/ui-kit";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Lock, Pencil, Plug, Plus, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { api } from "../lib/api";
 import { ago, errMsg } from "../lib/format";
@@ -199,16 +199,16 @@ export function DelegatesSection() {
                   <span>{p ? probeLine(p) : d.description || d.error || ""}</span>
                 </div>
                 <div className="issue-actions">
-                  <Button icon variant="ghost" title="Test" onClick={() => testRow.mutate(d)} loading={testRow.isPending && testRow.variables?.name === d.name} disabled={testRow.isPending}>
-                    <ShieldCheck size={15} />
+                  <Button size="sm" variant="ghost" aria-label={`Test ${d.name}`} onClick={() => testRow.mutate(d)} loading={testRow.isPending && testRow.variables?.name === d.name} disabled={testRow.isPending}>
+                    <ShieldCheck size={15} aria-hidden /> Test
                   </Button>
                   {d.scope === "host" && !canShare ? null : (
                     <>
-                      <Button icon variant="ghost" title="Edit" onClick={() => { setEditing(d); setAdding(false); }}>
-                        <Pencil size={15} />
+                      <Button size="sm" variant="ghost" aria-label={`Edit ${d.name}`} onClick={() => { setEditing(d); setAdding(false); }}>
+                        <Pencil size={15} aria-hidden /> Edit
                       </Button>
-                      <Button icon variant="ghost" title="Delete" onClick={() => remove.mutate(d.name)} disabled={remove.isPending}>
-                        <Trash2 size={15} />
+                      <Button size="sm" variant="ghost" aria-label={`Delete ${d.name}`} onClick={() => remove.mutate(d.name)} disabled={remove.isPending}>
+                        <Trash2 size={15} aria-hidden /> Delete
                       </Button>
                     </>
                   )}
@@ -408,12 +408,12 @@ function DelegateForm({
       </label>
       {canShare ? (
         <div className="field delegate-share">
-          <span>Share with fleet</span>
+          <span>Share with every agent</span>
           <Switch
             id="delegate-share-fleet"
             checked={shared}
             onCheckedChange={setShared}
-            label={shared ? "every agent on this machine sees it" : "only this agent"}
+            label={shared ? "every agent on this computer sees it" : "only this agent"}
           />
         </div>
       ) : null}
@@ -436,8 +436,11 @@ function DelegateForm({
           />
           <small className="delegate-field-help">
             Pre-fills the launch fields below for a known coding agent. Claude Code needs the
-            adapter (<code>npm i -g @agentclientprotocol/claude-agent-acp</code>).
+            adapter.
           </small>
+          <InfoButton label="the Claude Code adapter">
+            <code>npm i -g @agentclientprotocol/claude-agent-acp</code>
+          </InfoButton>
         </label>
       ) : null}
 
@@ -543,11 +546,17 @@ function EnvEditor({
 }) {
   const patch = (i: number, p: Partial<EnvRow>) => setRows((r) => r.map((row, j) => (j === i ? { ...row, ...p } : row)));
   const uidSeq = useRef(0);
+  const removeLabelId = useId();
   const addRow = () => setRows((r) => [...r, { uid: `row-${++uidSeq.current}`, key: "", value: "", secret: false }]);
   const delRow = (i: number) => setRows((r) => r.filter((_, j) => j !== i));
   return (
     <div className="field delegate-envmap">
-      <span>{field.label}</span>
+      {/* The adapter's help names config files and env jargon, so it lives behind Info
+          rather than as always-visible text under the rows. */}
+      <span>
+        {field.label}
+        {field.help ? <InfoButton label={field.label}>{field.help}</InfoButton> : null}
+      </span>
       <div className="delegate-env-rows">
         {rows.map((row, i) => (
           <div className="delegate-env-row" key={row.uid}>
@@ -577,7 +586,7 @@ function EnvEditor({
               icon
               variant={row.secret ? "primary" : "ghost"}
               type="button"
-              title={row.secret ? "Secret — stored in secrets.yaml" : "Store as secret"}
+              title={row.secret ? "Secret — stored safely, never shown again" : "Store as secret"}
               aria-pressed={row.secret}
               onClick={() => patch(i, { secret: !row.secret })}
             >
@@ -595,21 +604,27 @@ function EnvEditor({
         </Button>
         <span className="delegate-field-help">Add variable</span>
       </div>
-      {field.help ? <small className="delegate-field-help">{field.help}</small> : null}
-      <label className="field delegate-env-remove">
-        <span>Remove from inherited env</span>
+      {/* A div + aria-labelledby, not a wrapping <label>: a label would target the first
+          labelable descendant, and the Info button now sits before the textarea. */}
+      <div className="field delegate-env-remove">
+        <span>
+          <span id={removeLabelId}>Don&apos;t pass these settings on</span>
+          <InfoButton label="settings not passed on">
+            For example: <code>PROTOAGENT_, A2A_AUTH_TOKEN</code>. <code>PROTOAGENT_</code> removes
+            every <code>PROTOAGENT_*</code> variable.
+          </InfoButton>
+        </span>
         <Textarea
+          aria-labelledby={removeLabelId}
           rows={2}
-          placeholder="PROTOAGENT_, A2A_AUTH_TOKEN"
           value={envRemove}
           onChange={(e) => setEnvRemove(e.target.value)}
         />
         <small className="delegate-field-help">
-          Host env var names stripped from the child <em>before</em> the additions above merge in
-          (remove-then-add). Comma-separated or one per line. A trailing underscore is a prefix
-          match — <code>PROTOAGENT_</code> strips every <code>PROTOAGENT_*</code> var.
+          Names this computer won&apos;t pass on to the outside agent. One per line. End a name
+          with _ to match every name that starts with it.
         </small>
-      </label>
+      </div>
     </div>
   );
 }

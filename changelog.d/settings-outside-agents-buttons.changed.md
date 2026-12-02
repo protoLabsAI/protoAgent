@@ -1,0 +1,1 @@
+- **Outside agent actions and settings read plainly.** Each outside agent's Test, Edit and Delete buttons now show text labels that name the agent for screen readers, and the add/edit form uses plain wording with install commands and variable examples moved into Info buttons.
