@@ -1275,7 +1275,7 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "",
     ),
     (
-        "secrets_manager.required", "Required at boot",
+        "secrets_manager.required", "Required at startup",
         "Don't start if the manager can't be reached. By default the agent warns and starts with the keys it "
         "already has.",
         "",
@@ -1329,12 +1329,11 @@ _SLICE_5A_KEYS = [
 @pytest.mark.parametrize("key", _SLICE_5A_KEYS)
 def test_owner_access_and_secrets_visible_text_has_no_jargon(key):
     """Settings readability 5a — file names, env vars and endpoints stay in Info, never in the
-    visible description (the label is checked too, minus the unchanged "Required at boot")."""
+    visible label or description."""
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
     for banned in ("secrets.yaml", "INFISICAL_", "A2A", "/api", "boot", "this machine"):
         assert banned not in fields[key]["description"], (key, banned)
-        if key != "secrets_manager.required":
-            assert banned not in fields[key]["label"], (key, banned)
+        assert banned not in fields[key]["label"], (key, banned)
 
 
 def test_owner_access_and_secrets_keep_their_shape():

@@ -2368,7 +2368,7 @@ FIELDS: list[Field] = [
     Field(
         "secrets_manager.required",
         "secrets_manager_required",
-        "Required at boot",
+        "Required at startup",
         "bool",
         "Secrets manager",
         "Don't start if the manager can't be reached. By default the agent warns and starts "
