@@ -216,7 +216,7 @@ test("removing this device keeps you signed in when an operator token is also ke
   const mine = page.locator(".subagent-row", { hasText: "Josh's iPhone" });
   await mine.getByRole("button", { name: "Remove Josh's iPhone" }).click();
   await mine.getByRole("button", { name: "Remove and sign out" }).click();
-  await expect(page.getByText("Still connected with this browser's operator token.")).toBeVisible();
+  await expect(page.getByText("Still connected with this device's access token.")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Authentication required" })).toHaveCount(0);
   await expect(page.locator(".subagent-row", { hasText: "Josh's iPhone" })).toHaveCount(0);
   expect(await page.evaluate(() => window.localStorage.getItem("protoagent.authToken"))).toBe("e2e-operator-token");
