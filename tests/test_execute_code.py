@@ -151,6 +151,54 @@ async def test_unknown_tool_reported():
     assert "not available" in out
 
 
+@tool
+async def fetch_url(url: str, max_chars: int = 8000) -> str:
+    """Fake fetch: echo how the bridge bound the arguments."""
+    return f"url={url} max_chars={max_chars}"
+
+
+_FETCH_MAP = {"fetch_url": fetch_url}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call, expected",
+    [
+        ("tools.fetch_url('https://x', 100)", "url=https://x max_chars=100"),
+        ("tools.fetch_url('https://x', max_chars=100)", "url=https://x max_chars=100"),
+        ("tools.fetch_url('https://x')", "url=https://x max_chars=8000"),
+        ("tools('fetch_url', 'https://x', 100)", "url=https://x max_chars=100"),
+        # Keyword-only calls are unchanged.
+        ("tools.fetch_url(url='https://x', max_chars=7)", "url=https://x max_chars=7"),
+    ],
+)
+async def test_positional_args_bind_in_declared_order(call, expected):
+    out = await run_code(f"print({call})", _FETCH_MAP)
+    assert out == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "call, needle",
+    [
+        ("tools.fetch_url('https://x', 100, 3)", "at most 2 positional arguments but 3 were given"),
+        ("tools.fetch_url('https://x', url='https://y')", "multiple values for parameter 'url'"),
+    ],
+)
+async def test_positional_binding_errors_raise_in_script(call, needle):
+    code = f"try:\n    {call}\nexcept RuntimeError as e:\n    print('err:', e)"
+    out = await run_code(code, _FETCH_MAP)
+    assert out.startswith("err: tool 'fetch_url'")
+    assert needle in out
+    assert "(parameters: url, max_chars)" in out
+
+
+def test_description_shows_positional_use_is_allowed():
+    ec = build_execute_code_tool([fetch_url], tools=["fetch_url"])
+    assert "tools.fetch_url('https://example.com', max_chars=4000)" in ec.description
+    assert "Positional arguments map onto a tool's parameters" in ec.description
+
+
 @pytest.mark.asyncio
 async def test_script_exception_reports_nonzero_exit():
     out = await run_code("raise ValueError('bad script')", {})

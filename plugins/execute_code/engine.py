@@ -116,14 +116,17 @@ def _ec_read_replies():
             _CLOSED = True
             _ec_fail_waiters("tool bridge closed before responding")
 
-def _ec_request(_kind, _name, kwargs):
+def _ec_request(_kind, _name, kwargs, _pos=()):
     global _SEQ, _READER_STARTED, _CLOSED
     with _LOCK:
         if _CLOSED:
             raise RuntimeError("tool bridge closed before responding")
         _SEQ += 1
         _rid = _SEQ
-        _frame = _json.dumps({"id": _rid, "type": _kind, "tool": _name, "args": kwargs}) + "\n"
+        _msg = {"id": _rid, "type": _kind, "tool": _name, "args": kwargs}
+        if _pos:
+            _msg["pos"] = list(_pos)
+        _frame = _json.dumps(_msg) + "\n"
         _waiter = [_threading.Event(), None]
         _PENDING[_rid] = _waiter
         if not _READER_STARTED:
@@ -146,12 +149,12 @@ class _ToolProxies:
     def help(self, name=None):
         return _ec_request("help", name, {})
     def __getattr__(self, _name):
-        def _proxy(**kwargs):
-            return _ec_request("tool_call", _name, kwargs)
+        def _proxy(*args, **kwargs):
+            return _ec_request("tool_call", _name, kwargs, args)
         _proxy.__name__ = _name
         return _proxy
-    def __call__(self, _name, **kwargs):  # tools("name", **kw) also works
-        return _ec_request("tool_call", _name, kwargs)
+    def __call__(self, _name, *args, **kwargs):  # tools("name", *a, **kw) also works
+        return _ec_request("tool_call", _name, kwargs, args)
 
 tools = _ToolProxies()
 
@@ -411,6 +414,7 @@ async def _invoke_bridged(
     parent_call_id: str = "",
     script_sha256: str = "",
     ptc_events: "_PtcEvents | None" = None,
+    positional: list | None = None,
 ) -> tuple[bool, str]:
     """Run one bridged tool call under call-bound policy and record its audit row.
 
@@ -428,12 +432,21 @@ async def _invoke_bridged(
 
     ``ptc_events`` (the owning run's :class:`_PtcEvents`, or None) gets a ``start``
     event before the call — a policy denial included — and an ``end`` event after
-    it, so the console can show the call live. It never changes the result."""
+    it, so the console can show the call live. It never changes the result.
+
+    ``positional`` (the frame's ``pos`` list, or None) holds values the script passed
+    positionally; :func:`_bind_positional` maps them onto the tool's parameters in
+    declared order before keywords merge in. A binding error is returned as the
+    call's error string, and the tool is never invoked."""
     import time
 
     tool = tool_map.get(name)
     if tool is None:
         return False, f"tool '{name}' not available"
+    if positional:
+        args, bind_err = _bind_positional(tool, positional, args)
+        if bind_err:
+            return False, bind_err
     denied = _deny_reason(name, gate, fence)
     if denied:
         # Same "Blocked by policy:" prefix the enforcement/fence ToolMessages carry —
@@ -531,6 +544,7 @@ async def _service_rpc(
                 name,
                 args,
                 tool_map,
+                positional=msg.get("pos"),
                 session_id=session_id,
                 gate=gate,
                 fence=fence,
@@ -889,6 +903,41 @@ def _tool_signature(t) -> str:
         return f"tools.{t.name}(…)"
 
 
+def _tool_params(t) -> list[str]:
+    """The tool's parameter names in declared order — the SAME order
+    :func:`_tool_signature` shows (``.args`` already excludes injected params such
+    as ``state``/``tool_call_id``)."""
+    try:
+        return list((t.args or {}).keys())
+    except Exception:  # noqa: BLE001 — an unreadable schema binds nothing positionally
+        return []
+
+
+def _bind_positional(t, positional, kwargs) -> tuple[dict, str | None]:
+    """Map positional values onto ``t``'s parameters in declared order, then merge
+    keywords. Returns ``(args, None)`` or ``(kwargs, error)`` — too many positional
+    values, or a parameter given both positionally and by keyword, is an error
+    naming the tool and its accepted parameters."""
+    if not isinstance(positional, list):
+        return kwargs, f"tool '{t.name}': malformed positional arguments"
+    params = _tool_params(t)
+    accepted = ", ".join(params) or "(none)"
+    if len(positional) > len(params):
+        return kwargs, (
+            f"tool '{t.name}' takes at most {len(params)} positional argument"
+            f"{'' if len(params) == 1 else 's'} but {len(positional)} were given "
+            f"(parameters: {accepted})"
+        )
+    bound = dict(zip(params, positional))
+    dup = [p for p in bound if p in kwargs]
+    if dup:
+        return kwargs, (
+            f"tool '{t.name}' got multiple values for parameter "
+            f"{', '.join(repr(p) for p in dup)} (parameters: {accepted})"
+        )
+    return {**bound, **kwargs}, None
+
+
 def _tool_help(tool_map: dict, name=None):
     """Return bridge metadata without invoking, enforcing or auditing a tool call."""
     if name is None:
@@ -1021,7 +1070,10 @@ def build_execute_code_tool(
         "intermediate payload).\n\n"
         "Call tools via the injected `tools` object, e.g.:\n"
         "    results = [tools.web_search(query=q) for q in queries]\n"
+        "    page = tools.fetch_url('https://example.com', max_chars=4000)\n"
         "    print('\\n\\n'.join(results)[:2000])\n\n"
+        "Positional arguments map onto a tool's parameters in the order its signature "
+        "lists them; keywords work too.\n\n"
         f"Each tool returns a string. Available tools (call signatures):\n{available}\n\n"
         f"tools.* calls are thread-safe and run concurrently (up to {_MAX_PARALLEL_CALLS} per run). "
         "Use concurrent.futures.ThreadPoolExecutor for independent calls.\n\n"
