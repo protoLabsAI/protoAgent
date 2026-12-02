@@ -150,19 +150,16 @@ export function depsButtonState(rowId: string, busyId: string | null): "idle" | 
   return busyId === rowId ? "installing" : "blocked";
 }
 
-/** The hint beside the Plugins tab's Restart server button. Every plugin lifecycle action
- *  runs the config hot-reload: tools / middleware / MCP rebuild with the graph, the plugin's
- *  routers (which serve its console view) mount, re-mount with new code, or unmount on the
- *  live app (ADR 0096), and its background surfaces start, restart or stop on the reconcile
- *  (ADR 0018) — proven against a real server in tests/test_plugin_lifecycle_real_process.py.
- *  What can't happen live: process env / launch flags, and a surface the reconcile can't
- *  swap (its task won't stop, or it stays on its `reload` hook across an update). The server
- *  answers `restart_recommended` for exactly that surface case, and the toast says so. */
+/** The hint beside the Plugins tab's Restart server button, in plain words: plugin changes
+ *  apply right away, and the rare one that needs a restart says so. Every plugin lifecycle
+ *  action runs the config hot-reload: tools / middleware / MCP rebuild with the graph, the
+ *  plugin's routers (which serve its console view) mount, re-mount or unmount on the live app
+ *  (ADR 0096), and its background surfaces start, restart or stop on the reconcile (ADR 0018)
+ *  — proven against a real server in tests/test_plugin_lifecycle_real_process.py. What can't
+ *  happen live: process env / launch flags, and a surface the reconcile can't swap. The server
+ *  answers `restart_recommended` for that surface case, and its toast ("we'll tell you") says so. */
 export const PLUGIN_RESTART_HINT =
-  "Installing, updating, enabling, disabling or uninstalling a plugin applies live — its tools, " +
-  "console view, routes and background surface load, reload or unload with no restart. A restart " +
-  "is needed for env / launch-flag changes, and when a plugin's background surface can't be " +
-  "swapped live; its toast says so.";
+  "Plugin changes apply right away. A few need a restart; when one does, we'll tell you.";
 
 /** Toast copy for `restart_recommended`: the one thing a reload can't take over is a
  *  background surface — on update / install it couldn't be swapped for the new code (it
