@@ -42,17 +42,17 @@ function AddServerForm({ empty }: { empty: boolean }) {
     qc.invalidateQueries({ queryKey: runtimeStatusQuery().queryKey });
     reset();
     setOpen(false);
-    toast({ tone: "success", title: "MCP server", message: msg });
+    toast({ tone: "success", title: "Connector", message: msg });
   };
   const add = useMutation({
     mutationFn: () =>
       api.addMcpServer(transport === "stdio" ? { name, transport, command, args } : { name, transport, url }),
     onSuccess: (res) => onSuccess(`Connected ${res.name} — its tools are live.`),
-    onError: (err: unknown) => toast({ tone: "error", title: "Couldn't add server", message: errMsg(err) }),
+    onError: (err: unknown) => toast({ tone: "error", title: "Couldn't add connector", message: errMsg(err) }),
   });
   const importJson = useMutation({
     mutationFn: () => api.importMcpServers(json),
-    onSuccess: (res) => onSuccess(`Imported ${res.added.length} server${res.added.length === 1 ? "" : "s"}: ${res.added.join(", ")}.`),
+    onSuccess: (res) => onSuccess(`Imported ${res.added.length} connector${res.added.length === 1 ? "" : "s"}: ${res.added.join(", ")}.`),
     onError: (err: unknown) => toast({ tone: "error", title: "Import failed", message: errMsg(err) }),
   });
 
@@ -62,7 +62,7 @@ function AddServerForm({ empty }: { empty: boolean }) {
   if (!open) {
     return (
       <Button type="button" variant="ghost" onClick={() => setOpen(true)}>
-        <Plus size={14} /> {empty ? "Add your own" : "Add server"}
+        <Plus size={14} /> {empty ? "Add your own" : "Add connector"}
       </Button>
     );
   }
@@ -78,7 +78,7 @@ function AddServerForm({ empty }: { empty: boolean }) {
       <div className="mcp-add-modes">
         <Tabs
           variant="segmented"
-          ariaLabel="Add-server input mode"
+          ariaLabel="Add-connector input mode"
           active={mode}
           onSelect={(t) => setMode(t as "form" | "json")}
           items={[
@@ -92,7 +92,7 @@ function AddServerForm({ empty }: { empty: boolean }) {
         <Textarea
           className="playbook-search mcp-json"
           rows={8}
-          placeholder={'Paste a server config, e.g.\n{\n  "mcpServers": {\n    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"] }\n  }\n}'}
+          placeholder={'Paste a connector config, e.g.\n{\n  "mcpServers": {\n    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/data"] }\n  }\n}'}
           value={json}
           onChange={(e) => setJson(e.target.value)}
         />
@@ -102,7 +102,7 @@ function AddServerForm({ empty }: { empty: boolean }) {
             <Input className="playbook-search" placeholder="name (e.g. echo)" value={name} onChange={(e) => setName(e.target.value)} />
             <DropdownSelect
               className="playbook-search"
-              aria-label="Server location"
+              aria-label="Connector location"
               value={transport === "stdio" ? "stdio" : "http"}
               onValueChange={(v) => setTransport(v as Transport)}
               options={[
@@ -130,7 +130,7 @@ function AddServerForm({ empty }: { empty: boolean }) {
                   onValueChange={(v) => setTransport(v as Transport)}
                   options={[
                     { value: "http", label: "Standard" },
-                    { value: "sse", label: "Older servers (SSE)" },
+                    { value: "sse", label: "Older connectors (SSE)" },
                   ]}
                 />
               </label>
@@ -164,9 +164,9 @@ function McpBody() {
     mutationFn: (n: string) => api.removeMcpServer(n),
     onSuccess: (_res, n) => {
       qc.invalidateQueries({ queryKey: runtimeStatusQuery().queryKey });
-      toast({ tone: "success", title: "Server removed", message: `${n} is no longer wired in.` });
+      toast({ tone: "success", title: "Connector removed", message: `${n} is no longer wired in.` });
     },
-    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't remove server", message: `${n}: ${errMsg(err)}` }),
+    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't remove connector", message: `${n}: ${errMsg(err)}` }),
   });
   const removingName = remove.isPending ? remove.variables : undefined;
 
@@ -176,7 +176,7 @@ function McpBody() {
       qc.invalidateQueries({ queryKey: runtimeStatusQuery().queryKey });
       toast({ tone: "success", title: "Shared", message: `Shared ${n} with every agent on this computer.` });
     },
-    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't share server", message: `${n}: ${errMsg(err)}` }),
+    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't share connector", message: `${n}: ${errMsg(err)}` }),
   });
   const forget = useMutation({
     mutationFn: (n: string) => api.forgetMcpServer(n),
@@ -184,7 +184,7 @@ function McpBody() {
       qc.invalidateQueries({ queryKey: runtimeStatusQuery().queryKey });
       toast({ tone: "success", title: "Unshared", message: `${n} is private to this agent again.` });
     },
-    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't unshare server", message: `${n}: ${errMsg(err)}` }),
+    onError: (err: unknown, n) => toast({ tone: "error", title: "Couldn't unshare connector", message: `${n}: ${errMsg(err)}` }),
   });
   const busyName = promote.isPending ? promote.variables : forget.isPending ? forget.variables : undefined;
 
@@ -192,14 +192,14 @@ function McpBody() {
     <>
       <PanelHeader
         title="Connectors"
-        kicker={`Outside apps that give the agent extra tools · ${servers.length} server${servers.length === 1 ? "" : "s"}`}
+        kicker={`Outside apps that give the agent extra tools · ${servers.length} connector${servers.length === 1 ? "" : "s"}`}
       />
       <div className="stage-body">
         <NodeRuntimeCard />
-        {!servers.length ? <h3>No servers connected yet.</h3> : null}
+        {!servers.length ? <h3>No connectors yet.</h3> : null}
         <div className="mcp-browse-row">
-          <Button type="button" variant={servers.length ? "ghost" : "primary"} onClick={() => setCatalogOpen(true)} title="Add a common MCP server from a curated list">
-            <Boxes size={14} /> Browse servers
+          <Button type="button" variant={servers.length ? "ghost" : "primary"} onClick={() => setCatalogOpen(true)} title="Add a connector from a curated list">
+            <Boxes size={14} /> Browse connectors
           </Button>
           <QuickSetting keys={["mcp.scope"]} title="Sharing" label="Sharing" icon={<Share2 size={16} />} />
         </div>
@@ -260,7 +260,7 @@ function McpBody() {
 
       <ConfirmDialog
         open={forgetPending !== null}
-        title={`Stop sharing ${forgetPending?.name ?? "server"}?`}
+        title={`Stop sharing ${forgetPending?.name ?? "connector"}?`}
         confirmLabel="Unshare"
         destructive
         onConfirm={() => { if (forgetPending) forget.mutate(forgetPending.name); setForgetPending(null); }}
@@ -276,7 +276,7 @@ function McpBody() {
 
 export function McpPanel() {
   return (
-    <StagePanel label="MCP">
+    <StagePanel label="connectors">
       <McpBody />
     </StagePanel>
   );

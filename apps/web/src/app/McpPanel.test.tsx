@@ -69,13 +69,25 @@ function expectPlainCopy() {
     expect(`${el.getAttribute("title")} ${el.getAttribute("aria-label")}`).not.toMatch(/\b(commons|box|layered|stdio)\b/i);
   }
 }
+// Slice 4d copy: the panel speaks of "connectors", never "server" or "MCP" (the
+// catalog dialog is mocked out here; its own copy is out of scope).
+function expectNoServerJargon() {
+  expect(container.textContent).not.toMatch(/server|\bMCP\b/i);
+  for (const el of container.querySelectorAll("[title], [aria-label], [placeholder]")) {
+    const text = ["title", "aria-label", "placeholder"].map((k) => el.getAttribute(k) ?? "").join(" ")
+      // The pasted-JSON example's literal config keys/package names stay as typed.
+      .replace(/"mcpServers"|@modelcontextprotocol\/server-filesystem/g, "");
+    expect(text).not.toMatch(/server|\bMCP\b/i);
+  }
+}
 it("explains servers and offers catalog browsing or a custom connection when empty", () => {
   mount();
-  expect(container.textContent).toContain("Outside apps that give the agent extra tools · 0 servers");
-  expect(container.textContent).toContain("No servers connected yet.");
-  expect(button("Browse servers").className).toContain("pl-btn--primary");
+  expectNoServerJargon();
+  expect(container.textContent).toContain("Outside apps that give the agent extra tools · 0 connectors");
+  expect(container.textContent).toContain("No connectors yet.");
+  expect(button("Browse connectors").className).toContain("pl-btn--primary");
   expect(button("Add your own").className).toContain("pl-btn--ghost");
-  act(() => button("Browse servers").click());
+  act(() => button("Browse connectors").click());
   expect(container.querySelector('[role="dialog"]')?.textContent).toBe("Server catalog");
   expectPlainCopy();
 });
@@ -84,13 +96,13 @@ it.each(["stdio", "http", "sse"])("connects %s using plain choices and keeps SSE
   vi.spyOn(api, "runtimeStatus").mockRejectedValue(new Error("temporarily unavailable"));
   mount();
   act(() => button("Add your own").click());
-  const location = container.querySelector('select[aria-label="Server location"]') as HTMLSelectElement;
+  const location = container.querySelector('select[aria-label="Connector location"]') as HTMLSelectElement;
   expect([...location.options].map((o) => o.textContent)).toEqual(["Runs on this computer", "Web address"]);
   change('input[placeholder="name (e.g. echo)"]', "example");
   if (transport === "stdio") {
     change('input[placeholder="command (e.g. python)"]', "python");
   } else {
-    change('select[aria-label="Server location"]', "http");
+    change('select[aria-label="Connector location"]', "http");
     change('input[placeholder="url (https://…)"]', "https://example.test/mcp");
     const advanced = container.querySelector("details")!;
     expect(advanced.open).toBe(false);
@@ -99,7 +111,7 @@ it.each(["stdio", "http", "sse"])("connects %s using plain choices and keeps SSE
     expect(advanced.open).toBe(true);
     const connection = container.querySelector('select[aria-label="Connection type"]') as HTMLSelectElement;
     expect(connection.value).toBe("http");
-    expect([...connection.options].map((o) => o.textContent)).toEqual(["Standard", "Older servers (SSE)"]);
+    expect([...connection.options].map((o) => o.textContent)).toEqual(["Standard", "Older connectors (SSE)"]);
     if (transport === "sse") change('select[aria-label="Connection type"]', "sse");
   }
   expectPlainCopy();
@@ -109,7 +121,7 @@ it.each(["stdio", "http", "sse"])("connects %s using plain choices and keeps SSE
     : { name: "example", transport, url: "https://example.test/mcp" }));
   await vi.waitFor(() => expect(button("Add your own")).toBeDefined());
   act(() => button("Add your own").click());
-  expect((container.querySelector('select[aria-label="Server location"]') as HTMLSelectElement).value).toBe("stdio");
+  expect((container.querySelector('select[aria-label="Connector location"]') as HTMLSelectElement).value).toBe("stdio");
 });
 it("labels shared servers and preserves share, refresh, and confirmed unshare actions", async () => {
   const privateServer = { name: "example", transport: "sse", tool_count: 2, tier: "private" as const };
@@ -118,7 +130,13 @@ it("labels shared servers and preserves share, refresh, and confirmed unshare ac
   const forget = vi.spyOn(api, "forgetMcpServer").mockResolvedValue({ ok: true, forgotten: true, name: "example" });
   const refresh = vi.spyOn(api, "runtimeStatus").mockResolvedValue({ mcp: { servers: [sharedServer] } } as Awaited<ReturnType<typeof api.runtimeStatus>>);
   mount([privateServer]);
-  expect(container.textContent).toContain("Outside apps that give the agent extra tools · 1 server");
+  expect(container.textContent).toContain("Outside apps that give the agent extra tools · 1 connector");
+  expect(button("Add connector").className).toContain("pl-btn--ghost");
+  expectNoServerJargon();
+  act(() => button("Add connector").click());
+  act(() => button("Paste JSON").click());
+  expectNoServerJargon();
+  act(() => button("Cancel").click());
   expect(container.querySelector(".mcp-server-name")?.textContent).not.toContain("sse");
   expect(button("Share").title).toBe("Shared with every agent on this computer");
   expectPlainCopy();

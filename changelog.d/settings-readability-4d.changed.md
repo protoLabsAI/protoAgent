@@ -1,0 +1,1 @@
+- **Connectors and Skills speak plain words.** Settings ▸ Connectors now says "connector" everywhere instead of "MCP server" (Add connector, Browse connectors, No connectors yet, and the add/remove/share notices), and the Skills sharing hints say "every agent on this computer" instead of "box" or "fleet". Copy only; no behavior changes.
