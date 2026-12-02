@@ -102,7 +102,7 @@ function TelemetryBody() {
   return (
     <>
       <PanelHeader
-        title="Telemetry"
+        title="Usage & cost"
         kicker={`per-turn cost & latency · ${summary?.turns ?? 0} turns recorded`}
         actions={
           <>

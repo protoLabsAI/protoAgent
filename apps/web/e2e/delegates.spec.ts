@@ -15,7 +15,7 @@ test("lists configured delegates with type + secret badges", async ({ page }) =>
   await openIntegrations(page);
   // The panel title now renders in the shared SettingsSubPanel header (#1545) as a DS
   // PanelHeader heading (outside .delegates-section); the rows stay inside it.
-  await expect(page.getByRole("heading", { name: "Delegates" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Outside agents" })).toBeVisible();
   const panel = page.locator(".delegates-section");
   const row = panel.locator(".subagent-row", { hasText: "opus" });
   await expect(row).toBeVisible();

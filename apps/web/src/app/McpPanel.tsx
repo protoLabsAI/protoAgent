@@ -191,7 +191,7 @@ function McpBody() {
   return (
     <>
       <PanelHeader
-        title="MCP servers"
+        title="Connectors"
         kicker={`Outside apps that give the agent extra tools · ${servers.length} server${servers.length === 1 ? "" : "s"}`}
       />
       <div className="stage-body">

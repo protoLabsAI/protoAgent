@@ -142,7 +142,7 @@ export function DelegatesSection() {
   // an error.
   if (list.isError) {
     return (
-      <SettingsSubPanel label="delegates" title="Delegates">
+      <SettingsSubPanel label="delegates" title="Outside agents">
         <p className="setting-desc">
           Couldn't reach the delegate registry for this agent — manage the agents and
           endpoints it can talk to once it's available.{" "}
@@ -154,7 +154,7 @@ export function DelegatesSection() {
 
 
   return (
-    <SettingsSubPanel label="delegates" title="Delegates">
+    <SettingsSubPanel label="delegates" title="Outside agents">
       <div className="delegates-section">
         <p className="setting-desc">
           Agents &amp; endpoints this agent can reach via <code>delegate_to</code> — changes apply on the next turn.
