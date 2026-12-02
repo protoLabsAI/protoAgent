@@ -25,6 +25,9 @@
 }
 .delegate-env-add { display: flex; align-items: center; gap: var(--pl-space-1_5); }
 .delegate-env-remove { margin-top: var(--pl-space-1); }
+/* Field labels that carry an Info button keep it on the label's line. */
+.delegate-envmap > span,
+.delegate-env-remove > span { display: flex; align-items: center; gap: var(--pl-space-1); }
 
 /* Advanced field group — fields the backend marks `advanced` collapse behind a chevron so
    the form asks for the handful of things that matter first. Mirrors the archetype
@@ -39,5 +42,5 @@
   border-top: 1px solid var(--pl-color-border);
 }
 
-/* ADR 0105: the "Share with fleet" switch sits with the name/description fields. */
+/* ADR 0105: the "Share with every agent" switch sits with the name/description fields. */
 .delegate-share { display: flex; align-items: center; justify-content: space-between; gap: var(--pl-space-3); }
