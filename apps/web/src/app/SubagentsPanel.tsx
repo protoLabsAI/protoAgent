@@ -15,7 +15,7 @@ function SubagentsBody() {
   return (
     <>
       <PanelHeader
-        title="Subagents"
+        title="Helper agents"
         kicker={`${subagents.length} subagent${subagents.length === 1 ? "" : "s"}`}
       />
       <div className="stage-body">

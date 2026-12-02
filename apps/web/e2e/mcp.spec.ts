@@ -22,7 +22,7 @@ test("MCP tab lists servers and adds one inline", async ({ page }) => {
   await page.getByTestId("settings-widget").click();
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
-  await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connectors" })).toBeVisible();
   await expect(page.locator(".mcp-server-name").filter({ hasText: "echo" })).toBeVisible();
 
   // Add a stdio server inline.

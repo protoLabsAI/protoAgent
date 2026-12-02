@@ -168,14 +168,14 @@ function BackgroundList({ ctx }: { ctx: WorkSectionContext }) {
           ))}
         </ul>
       )}
-      {/* Managing subagents is a SEPARATE surface (Q14) — a link to the existing panel, never
+      {/* Managing helper agents is a SEPARATE surface (Q14) — a link to the existing panel, never
           merged into this list. */}
       <p className="work-background__manage">
         <Button variant="ghost" size="sm" onClick={() => setManaging(true)}>
-          Manage subagents
+          Manage helper agents
         </Button>
       </p>
-      <Drawer open={managing} onClose={() => setManaging(false)} width="min(540px, 96vw)" title="Subagents">
+      <Drawer open={managing} onClose={() => setManaging(false)} width="min(540px, 96vw)" title="Helper agents">
         {managing ? <SubagentsPanel /> : null}
       </Drawer>
     </div>
