@@ -205,6 +205,7 @@ def test_egress_allowlist_surfaced_in_box_network():
     assert e["default"] == []
     section_cat = {g["section"]: g["category"] for g in groups}
     assert section_cat["Network"] == "Box"
+    assert section_cat["Runtime"] == "Box"
 
 
 def test_knowledge_split_into_subsections():
