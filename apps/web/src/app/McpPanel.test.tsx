@@ -159,8 +159,8 @@ it("opens Sharing with plain choices that still save the stored value", async ()
   // The field as the server's settings schema emits it (pinned by
   // tests/test_settings_schema.py::test_mcp_sharing_field_reads_in_plain_words).
   const field = {
-    key: "mcp.scope", label: "MCP server sharing", type: "select", section: "MCP", restart: false,
-    description: "Which MCP servers this agent uses: only the ones added to this agent, or those plus the servers shared with every agent on this computer.",
+    key: "mcp.scope", label: "Connector sharing", type: "select", section: "MCP", restart: false,
+    description: "Choose which connectors this agent uses: only those added to this agent, or those plus connectors shared with every agent on this computer.",
     options: ["scoped", "layered"],
     option_labels: { scoped: "Only this agent's servers", layered: "This agent's servers and shared ones" },
     value: "scoped", default: "", scope: "agent", source: "default",

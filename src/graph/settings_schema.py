@@ -1308,7 +1308,7 @@ FIELDS: list[Field] = [
         "Shared skills location",
         "path",
         "Skills",
-        "Shared skill library read by every agent on this machine. Leave blank to use the default location.",
+        "Shared skill library read by every agent on this computer. Leave blank to use the default location.",
         scope="host",
     ),
     # MCP server sharing tier (ADR 0041) — mirrors skills.scope. The commons of shared
@@ -1317,13 +1317,12 @@ FIELDS: list[Field] = [
     Field(
         "mcp.scope",
         "mcp_scope",
-        "MCP server sharing",
+        "Connector sharing",
         "select",
         "MCP",
-        "Which MCP servers this agent uses: only the ones added to this agent, or those "
-        "plus the servers shared with every agent on this computer. Unset = only this "
-        "agent's servers. A shared server runs on every agent with its saved secrets, so "
-        "share only servers you trust.",
+        "Choose which connectors this agent uses: only those added to this agent, or those plus connectors "
+        "shared with every agent on this computer. Leave unset to use only this agent's connectors. A shared "
+        "connector runs on every agent with its saved secrets. Share only connectors you trust.",
         options=["scoped", "layered"],
         option_labels={
             "scoped": "Only this agent's servers",
@@ -1340,19 +1339,21 @@ FIELDS: list[Field] = [
         "Filesystem tools",
         "bool",
         "Filesystem",
-        "The fenced multi-project filesystem toolset (list/read/search/write/edit + "
-        "run_command). Off = none of them are bound. With no explicit projects "
-        "configured, a default read-write `workspace` project is provided.",
+        "Let the agent list, read, search, write and edit files, and run commands within its allowed projects. "
+        "Off: none of these tools are available. If no projects are configured, a default project with read and "
+        "write access is provided.",
+        info="The command tool is run_command. The default project is named workspace.",
     ),
     Field(
         "filesystem.allow_run",
         "filesystem_allow_run",
-        "Allow run_command",
+        "Allow shell commands",
         "bool",
         "Filesystem",
-        "Bind the run_command shell tool (runs arbitrary commands in a project dir as "
-        "the server user). Off = the tool is never built — the model can't see or call "
-        "it; the read/write file tools stay. The full kill switch for shell access.",
+        "Let the agent run arbitrary shell commands in a project folder, using the server user's permissions. "
+        "Off: the command tool is not created, so the model cannot see or call it. File reading and writing "
+        "tools remain available. This fully turns off shell access.",
+        info="Controls run_command.",
         depends_on={"key": "filesystem.enabled"},
         credential_plane=True,
     ),
@@ -1362,9 +1363,9 @@ FIELDS: list[Field] = [
         "Require approval per command",
         "bool",
         "Filesystem",
-        "Pause every run_command invocation for operator approval (HITL) before it "
-        "executes. Turn off only inside a hardened container or for a trusted "
-        "autonomous deploy.",
+        "Ask for your approval before running each shell command. Turn this off only in a hardened container or "
+        "a trusted autonomous deployment.",
+        info="Applies to run_command; approval is human-in-the-loop (HITL).",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1380,15 +1381,15 @@ FIELDS: list[Field] = [
     Field(
         "filesystem.run_auto_approve",
         "filesystem_run_auto_approve",
-        "Auto-approve commands",
+        "Commands that skip approval",
         "string_list",
         "Filesystem",
-        "Command prefixes (one per line, e.g. `git status`, `git diff`, `npx vitest run`) that "
-        "run WITHOUT the approval prompt. Matched word-by-word from the start, so `git diff` "
-        "also covers `git diff --stat` but not `git difftool`. A command containing any shell "
-        "metacharacter (; & | $ ` ( ) < > * ? ~ …) always asks. List read-mostly commands only: "
-        "a test runner executes project code the agent can edit. Too-broad entries (`npx`, "
-        "`sh`, bare `git`) are ignored.",
+        "Command beginnings, one per line, such as git status, git diff or npx vitest run, that run without "
+        "asking. Matching is word by word from the start, so git diff also covers git diff --stat, but not git "
+        "difftool. Commands with special shell characters always ask. List commands that mostly read. A test "
+        "runner runs project code the agent can edit. Entries that are too broad, such as npx, sh or git alone, "
+        "are ignored.",
+        info="Shell metacharacters that always ask: ; & | $ ` ( ) < > * ? ~ and similar.",
         depends_on={"key": "filesystem.run_requires_approval"},
     ),
     # Unattended approval policy (ADR 0124 D5) — allow / ask / never for a turn nobody is
@@ -1429,14 +1430,15 @@ FIELDS: list[Field] = [
     Field(
         "filesystem.run_command_env_passthrough",
         "filesystem_run_command_env_passthrough",
-        "Env vars passed to commands",
+        "Environment variables for commands",
         "string_list",
         "Filesystem",
-        "run_command runs project code (tests, builds, scripts) with a scrubbed environment: "
-        "this agent's own identity and instance (A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*) and "
-        "credential-shaped variables (*_API_KEY, *_TOKEN, *_SECRET, …) are removed, so a test "
-        "suite can't act as this agent or write into its data. List variable names (one per "
-        "line, exact) to pass through anyway, e.g. GH_TOKEN for a project that calls gh.",
+        "Shell commands run project code, such as tests, builds and scripts, without this agent's identity and "
+        "without values that look like credentials. This stops a test suite from acting as this agent or "
+        "writing into its data. List exact variable names, one per line, to keep anyway. For example, a GitHub "
+        "token for a project that uses the GitHub command-line tool.",
+        info="Applies to run_command. Removed: A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*, *_API_KEY, *_TOKEN, "
+        "*_SECRET and similar. Example entry: GH_TOKEN for gh.",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1445,9 +1447,10 @@ FIELDS: list[Field] = [
         "Compact command output",
         "bool",
         "Filesystem",
-        "Compact long successful run_command output: strip ANSI codes, collapse repeated "
-        "lines, and keep a head and tail. Failing commands are never compacted. "
-        "The full output is saved to a spill file named in the output.",
+        "Shorten long output from successful shell commands. Remove formatting codes, collapse repeated lines, "
+        "and keep the beginning and end. Failed commands are never shortened. Full output is saved to a "
+        "separate file whose name appears in the result.",
+        info="Applies to run_command output; removes ANSI codes.",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1467,10 +1470,11 @@ FIELDS: list[Field] = [
         "Open-in-editor command",
         "string",
         "Filesystem",
-        "Your desktop editor's command line (e.g. `zed`, `code -g`, `cursor -g`). When set, "
-        "the agent gets an open_in_editor tool that pops a file (at a line) open in that "
-        "editor on THIS machine — fenced to the managed projects like every fs tool. Empty "
-        "= the tool is not bound. Only useful when the agent runs on your own desktop.",
+        "Your desktop editor's command, such as `zed`, `code -g` or `cursor -g`. When set, the agent can open a "
+        "file at a chosen line in that editor on this computer. Access stays limited to managed projects, like "
+        "other file tools. Leave empty to make this unavailable. Useful only when the agent runs on your own "
+        "desktop.",
+        info="Enables open_in_editor.",
         depends_on={"key": "filesystem.enabled"},
         credential_plane=True,
     ),
@@ -1480,11 +1484,12 @@ FIELDS: list[Field] = [
         "Shell-first file browsing",
         "bool",
         "Filesystem",
-        "Hide list_dir, find_files and search_files from the agent so it browses with "
-        "ls, find and rg through run_command instead, and their descriptions leave the "
-        "prompt. Applies only when run_command runs WITHOUT approval (otherwise every "
-        "read would ask you first) and not on Windows. read_file, edit_file and "
-        "write_file stay, and subagents keep all the read tools.",
+        "Let the main agent browse folders and search files with shell commands instead of separate browsing "
+        "tools. Remove those tools and their descriptions from its prompt. Applies only when shell commands run "
+        "without approval and the computer is not running Windows; otherwise each read would need approval. "
+        "File reading, editing and writing tools remain. Helper agents keep all read tools.",
+        info="Hides list_dir, find_files and search_files; uses ls, find and rg through run_command. Keeps "
+        "read_file, edit_file and write_file.",
         depends_on={"key": "filesystem.run_requires_approval", "equals": False},
     ),
     Field(
@@ -1493,11 +1498,11 @@ FIELDS: list[Field] = [
         "Code pane",
         "bool",
         "Filesystem",
-        "A read-only file + diff viewer beside chat (ADR 0112). On: the agent gets a "
-        "show_code tool that points you at a file:line with a note, file paths in tool "
-        "output open in the console's Code pane, and Settings ▸ Chat ▸ Open files in "
-        "offers protoAgent. Off (default): no tool, no pane — file links open your "
+        "Show a read-only file and change viewer beside chat. When on, the agent can show a file at a chosen "
+        "line with a note. File paths in tool output open in the Code pane, and Settings → Chat → Open files in "
+        "offers protoAgent. Off, the default: the tool and pane are unavailable, and file links open in your "
         "external editor.",
+        info="Enables show_code. Design reference: ADR 0112.",
         depends_on={"key": "filesystem.enabled"},
     ),
     Field(
@@ -1506,41 +1511,43 @@ FIELDS: list[Field] = [
         "Continue chat in the editor",
         "bool",
         "Filesystem",
-        "When open_in_editor opens a file, also hand this chat to the editor: a new agent "
-        "thread started in Zed (protoagent-acp) under that project within 2 minutes "
-        "continues this conversation instead of starting a fresh one. Off = just open the file.",
+        "When the agent opens a file in your editor, also hand over this chat. A new agent conversation started "
+        "in Zed for that project within 2 minutes continues this conversation instead of starting fresh. Off: "
+        "only open the file.",
+        info="Trigger: open_in_editor. Zed integration: protoagent-acp.",
         depends_on={"key": "filesystem.editor_command"},
     ),
     # ── Tools — the operator denylist over the assembled toolset ────────────────
     Field(
         "tools.disabled",
         "tools_disabled",
-        "Disabled tools",
+        "Turned-off tools",
         "string_list",
         "Tools",
-        "Tool names removed from this agent's toolset at graph build — one per line. "
-        "Covers every contributor: core, plugin, MCP, filesystem (e.g. run_command), "
-        "and delegation tools. Applies on save (the graph rebuilds).",
+        "Tools this agent cannot use, one per line. This covers built-in tools, plugin tools, Connector tools, "
+        "file tools and tools for helper agents and outside agents. Changes apply when you save.",
+        info="Enter exact tool names, such as run_command. The agent graph rebuilds on save.",
     ),
     Field(
         "tools.subagent_only",
         "tools_subagent_only",
-        "Subagent-only tools",
+        "Tools only helper agents can use",
         "string_list",
         "Tools",
-        "Tool names kept off the lead agent but still available to any subagent whose "
-        "allowlist names them — one per line. The lead reaches them only by delegating with "
-        "`task`, so a domain's tools stay inside the subagent that owns it. Applies on save "
-        "(the graph rebuilds).",
+        "Tools the main agent cannot use directly, one per line. A helper agent can still use them if its "
+        "allowed list includes them. The main agent reaches them only by giving work to that helper agent. "
+        "Changes apply when you save.",
+        info="Enter exact tool names. The lead delegates with `task`.",
     ),
     Field(
         "tools.fleet_diagnostics.enabled",
         "tools_fleet_diagnostics_enabled",
-        "Expose fleet diagnostics to the model",
+        "Let the model inspect your agents",
         "bool",
         "Tools",
-        "When on, exposes the bounded, read-only fleet_diagnostics tool to the model. "
-        "Off by default; fleet diagnostics remains operator-authenticated.",
+        "Let the model use limited, read-only diagnostics about your agents. Off by default. Diagnostics still "
+        "require operator authentication.",
+        info="Enables fleet_diagnostics.",
     ),
     Field(
         "tools.fleet_demo.enabled",
@@ -1548,9 +1555,9 @@ FIELDS: list[Field] = [
         "Expose demo-agent tools to the model",
         "bool",
         "Tools",
-        "When on, the managing agent gets the fleet_demo_* tools to spin up throwaway demo "
-        "members. The tools only ever touch members they created (stamped `demo: true`) and "
-        "never a real fleet agent. Off by default.",
+        "Let the managing agent create temporary demo agents. These tools can act only on demo agents they "
+        "created, never on regular agents. Off by default.",
+        info="Enables fleet_demo_* tools. Created agents are stamped `demo: true`.",
     ),
     Field(
         "tools.fleet_demo.max_live",
@@ -1558,16 +1565,17 @@ FIELDS: list[Field] = [
         "Demo agents: live cap",
         "number",
         "Tools",
-        "Most demo members allowed running at once; creating another is refused until one is deleted or aged out.",
+        "Maximum demo agents running at once. Another cannot be created until one is deleted or expires.",
         minimum=1,
     ),
     Field(
         "tools.fleet_demo.ttl_hours",
         "tools_fleet_demo_ttl_hours",
-        "Demo agents: TTL (hours)",
+        "Demo agents: lifetime (hours)",
         "number",
         "Tools",
-        "How many hours a demo member lives before it is reaped; the reap runs before each new demo is created.",
+        "How many hours a demo agent can exist before deletion. Expired demo agents are deleted before each new "
+        "one is created.",
         minimum=1,
     ),
     Field(
@@ -2432,10 +2440,10 @@ FIELDS: list[Field] = [
         "Allowed sources",
         "string_list",
         "Project onboarding",
-        "Clone source globs on host/owner/repo — same semantics as "
-        "plugins.sources.allow, any git host (e.g. github.com/protoLabsAI/*, "
-        "gitlab.com/acme/*). Only repos matching at least one pattern can be "
-        "cloned; registering a local directory needs only the root.",
+        "Repository source patterns, written as website/owner/repository, for any Git service. For example, "
+        "github.com/protoLabsAI/* or gitlab.com/acme/*. Only repositories matching a pattern can be cloned. "
+        "Registering a local folder only needs the onboarding root.",
+        info="Uses the same pattern matching as plugins.sources.allow.",
         depends_on={"key": "onboarding.enabled"},
     ),
     Field(

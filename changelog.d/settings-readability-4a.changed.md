@@ -1,0 +1,1 @@
+- **Clearer tool, connector and file-access settings.** Describe what shell commands, file tools, the Code pane, editor hand-off, demo agents, agent diagnostics, connector sharing and tool lists let the agent do in plain language, with tool names moved into Info.

@@ -627,10 +627,10 @@ export const SETTINGS_SCHEMA = [
     category: "Capabilities",
     fields: [
       { key: "filesystem.enabled", label: "Filesystem tools", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent" },
-      { key: "filesystem.allow_run", label: "Allow run_command", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.enabled" } },
+      { key: "filesystem.allow_run", label: "Allow shell commands", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.enabled" } },
       { key: "filesystem.run_requires_approval", label: "Require approval per command", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.allow_run" } },
       { key: "filesystem.bypass_allowed", label: "Allow /bypass", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
-      { key: "filesystem.run_auto_approve", label: "Auto-approve commands", type: "string_list", section: "Filesystem", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
+      { key: "filesystem.run_auto_approve", label: "Commands that skip approval", type: "string_list", section: "Filesystem", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
       { key: "filesystem.code_pane", label: "Code pane", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: false, default: false, scope: "agent", source: "default", depends_on: { key: "filesystem.enabled" } },
     ],
   },
@@ -638,7 +638,7 @@ export const SETTINGS_SCHEMA = [
     section: "Tools",
     category: "Capabilities",
     fields: [
-      { key: "tools.disabled", label: "Disabled tools", type: "string_list", section: "Tools", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent" },
+      { key: "tools.disabled", label: "Turned-off tools", type: "string_list", section: "Tools", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent" },
     ],
   },
   // A plugin-contributed group (ADR 0019/0059) — tagged with plugin_id so the

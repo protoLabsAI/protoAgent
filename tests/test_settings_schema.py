@@ -1086,6 +1086,138 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "Installs declared pip dependencies as pure-Python wheels into a per-instance folder. See ADR "
         "0093.",
     ),
+    (
+        "commons.path", "Shared skills location",
+        "Shared skill library read by every agent on this computer. Leave blank to use the default location.",
+        "",
+    ),
+    (
+        "mcp.scope", "Connector sharing",
+        "Choose which connectors this agent uses: only those added to this agent, or those plus connectors "
+        "shared with every agent on this computer. Leave unset to use only this agent's connectors. A shared "
+        "connector runs on every agent with its saved secrets. Share only connectors you trust.",
+        "",
+    ),
+    (
+        "filesystem.enabled", "Filesystem tools",
+        "Let the agent list, read, search, write and edit files, and run commands within its allowed projects. "
+        "Off: none of these tools are available. If no projects are configured, a default project with read "
+        "and write access is provided.",
+        "The command tool is run_command. The default project is named workspace.",
+    ),
+    (
+        "filesystem.allow_run", "Allow shell commands",
+        "Let the agent run arbitrary shell commands in a project folder, using the server user's permissions. "
+        "Off: the command tool is not created, so the model cannot see or call it. File reading and writing "
+        "tools remain available. This fully turns off shell access.",
+        "Controls run_command.",
+    ),
+    (
+        "filesystem.run_requires_approval", "Require approval per command",
+        "Ask for your approval before running each shell command. Turn this off only in a hardened container "
+        "or a trusted autonomous deployment.",
+        "Applies to run_command; approval is human-in-the-loop (HITL).",
+    ),
+    (
+        "filesystem.compact_command_output", "Compact command output",
+        "Shorten long output from successful shell commands. Remove formatting codes, collapse repeated lines, "
+        "and keep the beginning and end. Failed commands are never shortened. Full output is saved to a "
+        "separate file whose name appears in the result.",
+        "Applies to run_command output; removes ANSI codes.",
+    ),
+    (
+        "filesystem.editor_command", "Open-in-editor command",
+        "Your desktop editor's command, such as `zed`, `code -g` or `cursor -g`. When set, the agent can open "
+        "a file at a chosen line in that editor on this computer. Access stays limited to managed projects, "
+        "like other file tools. Leave empty to make this unavailable. Useful only when the agent runs on your "
+        "own desktop.",
+        "Enables open_in_editor.",
+    ),
+    (
+        "filesystem.shell_first", "Shell-first file browsing",
+        "Let the main agent browse folders and search files with shell commands instead of separate browsing "
+        "tools. Remove those tools and their descriptions from its prompt. Applies only when shell commands "
+        "run without approval and the computer is not running Windows; otherwise each read would need "
+        "approval. File reading, editing and writing tools remain. Helper agents keep all read tools.",
+        "Hides list_dir, find_files and search_files; uses ls, find and rg through run_command. Keeps "
+        "read_file, edit_file and write_file.",
+    ),
+    (
+        "filesystem.code_pane", "Code pane",
+        "Show a read-only file and change viewer beside chat. When on, the agent can show a file at a chosen "
+        "line with a note. File paths in tool output open in the Code pane, and Settings → Chat → Open files "
+        "in offers protoAgent. Off, the default: the tool and pane are unavailable, and file links open in "
+        "your external editor.",
+        "Enables show_code. Design reference: ADR 0112.",
+    ),
+    (
+        "filesystem.editor_handoff", "Continue chat in the editor",
+        "When the agent opens a file in your editor, also hand over this chat. A new agent conversation "
+        "started in Zed for that project within 2 minutes continues this conversation instead of starting "
+        "fresh. Off: only open the file.",
+        "Trigger: open_in_editor. Zed integration: protoagent-acp.",
+    ),
+    (
+        "tools.fleet_diagnostics.enabled", "Let the model inspect your agents",
+        "Let the model use limited, read-only diagnostics about your agents. Off by default. Diagnostics still "
+        "require operator authentication.",
+        "Enables fleet_diagnostics.",
+    ),
+    (
+        "tools.fleet_demo.enabled", "Expose demo-agent tools to the model",
+        "Let the managing agent create temporary demo agents. These tools can act only on demo agents they "
+        "created, never on regular agents. Off by default.",
+        "Enables fleet_demo_* tools. Created agents are stamped `demo: true`.",
+    ),
+    (
+        "tools.fleet_demo.max_live", "Demo agents: live cap",
+        "Maximum demo agents running at once. Another cannot be created until one is deleted or expires.",
+        "",
+    ),
+    (
+        "tools.fleet_demo.ttl_hours", "Demo agents: lifetime (hours)",
+        "How many hours a demo agent can exist before deletion. Expired demo agents are deleted before each "
+        "new one is created.",
+        "",
+    ),
+    (
+        "onboarding.allow", "Allowed sources",
+        "Repository source patterns, written as website/owner/repository, for any Git service. For example, "
+        "github.com/protoLabsAI/* or gitlab.com/acme/*. Only repositories matching a pattern can be cloned. "
+        "Registering a local folder only needs the onboarding root.",
+        "Uses the same pattern matching as plugins.sources.allow.",
+    ),
+    (
+        "tools.disabled", "Turned-off tools",
+        "Tools this agent cannot use, one per line. This covers built-in tools, plugin tools, Connector tools, "
+        "file tools and tools for helper agents and outside agents. Changes apply when you save.",
+        "Enter exact tool names, such as run_command. The agent graph rebuilds on save.",
+    ),
+    (
+        "tools.subagent_only", "Tools only helper agents can use",
+        "Tools the main agent cannot use directly, one per line. A helper agent can still use them if its "
+        "allowed list includes them. The main agent reaches them only by giving work to that helper agent. "
+        "Changes apply when you save.",
+        "Enter exact tool names. The lead delegates with `task`.",
+    ),
+    (
+        "filesystem.run_command_env_passthrough", "Environment variables for commands",
+        "Shell commands run project code, such as tests, builds and scripts, without this agent's identity and "
+        "without values that look like credentials. This stops a test suite from acting as this agent or "
+        "writing into its data. List exact variable names, one per line, to keep anyway. For example, a GitHub "
+        "token for a project that uses the GitHub command-line tool.",
+        "Applies to run_command. Removed: A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*, *_API_KEY, *_TOKEN, "
+        "*_SECRET and similar. Example entry: GH_TOKEN for gh.",
+    ),
+    (
+        "filesystem.run_auto_approve", "Commands that skip approval",
+        "Command beginnings, one per line, such as git status, git diff or npx vitest run, that run without "
+        "asking. Matching is word by word from the start, so git diff also covers git diff --stat, but not git "
+        "difftool. Commands with special shell characters always ask. List commands that mostly read. A test "
+        "runner runs project code the agent can edit. Entries that are too broad, such as npx, sh or git "
+        "alone, are ignored.",
+        "Shell metacharacters that always ask: ; & | $ ` ( ) < > * ? ~ and similar.",
+    ),
 ])
 def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
@@ -1096,3 +1228,30 @@ def test_settings_pane_field_copy(key, label, description, info):
         assert field["info"] == info
     else:
         assert "info" not in field
+
+
+_SLICE_4A_KEYS = [
+    "commons.path", "mcp.scope", "filesystem.enabled", "filesystem.allow_run",
+    "filesystem.run_requires_approval", "filesystem.compact_command_output", "filesystem.editor_command",
+    "filesystem.shell_first", "filesystem.code_pane", "filesystem.editor_handoff",
+    "tools.fleet_diagnostics.enabled", "tools.fleet_demo.enabled", "tools.fleet_demo.max_live",
+    "tools.fleet_demo.ttl_hours", "onboarding.allow", "tools.disabled", "tools.subagent_only",
+    "filesystem.run_command_env_passthrough", "filesystem.run_auto_approve",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_4A_KEYS)
+def test_tools_and_file_access_visible_text_has_no_tool_names(key):
+    """Settings readability 4a — tool names stay in Info, never in the visible label or description."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    shown = f'{fields[key]["label"]} {fields[key]["description"]}'
+    for banned in ("run_command", "fleet_", "open_in_editor", "show_code", "this machine"):
+        assert banned not in shown, (key, banned)
+
+
+def test_technical_value_fields_keep_their_input_type():
+    """Settings readability 4a reworded these fields; their list editors must not change."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    for key in ("tools.disabled", "tools.subagent_only", "filesystem.run_command_env_passthrough",
+                "filesystem.run_auto_approve"):
+        assert fields[key]["type"] == "string_list", key
