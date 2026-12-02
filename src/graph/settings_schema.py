@@ -2866,7 +2866,7 @@ _SECTION_CATEGORY = {
     "Compaction": "Behavior",
     "Middleware": "Behavior",
     "Background": "Behavior",
-    "Runtime": "Behavior",
+    "Runtime": "Box",
     # Capabilities — the sharing/tier knobs for what the agent is wired to (the rich
     # Tools/MCP/Skills/Subagents/Delegates managers are bespoke console panels).
     "Skills": "Capabilities",
@@ -3196,7 +3196,7 @@ def build_schema(
     for g in out:
         # A plugin's authored group label is presentation, not a core section id.
         # Generic names such as "Runtime" must remain under Plugins instead of
-        # accidentally inheriting the core Runtime → Behavior category mapping.
+        # accidentally inheriting the core Runtime → Box category mapping.
         g["category"] = "Plugins" if g.get("plugin_id") else _category_for(g["section"])
 
     def _sort_key(g: dict) -> tuple[int, int]:
