@@ -39,7 +39,7 @@ test("model chain ids wrap at 390px and phone controls retain touch targets", as
   for (const button of await main.getByRole("button").all()) {
     expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
-  await page.getByRole("button", { name: "Inherits main", exact: true }).click();
+  await page.getByRole("button", { name: "Uses the main model", exact: true }).click();
   await expect(page.locator(".model-chain__popover-list")).toContainText(id);
   await assertFits();
   const popover = page.locator(".model-chain__popover");

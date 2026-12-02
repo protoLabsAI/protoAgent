@@ -9,7 +9,7 @@ import { moveListItem, settingListItems } from "./SettingsCategory";
 
 // ADR 0133 M7b — the one chain control every model role uses. A role's chain is a list of
 // models tried in order; a blank non-main role inherits its parent's chain (shown as one quiet
-// "Inherits <parent>" line). The main chain (`model.name`) can never be emptied and folds any
+// "Uses the <parent>" line). The main chain (`model.name`) can never be emptied and folds any
 // legacy `routing.fallback_models` in after its primary. See docs/design/model-chains-settings.md.
 
 /** Split `provider:model` into its connection prefix and the model name, for the phone card's
@@ -52,7 +52,7 @@ export function ModelChainInput({
   value,
   onChange,
   // The resolved chain of the parent role this one inherits (ADR 0133 §2 item 4) — what the
-  // "Inherits <parent>" toggletip lists and what "Set its own chain" pre-fills.
+  // "Uses the <parent>" toggletip lists and what "Set its own chain" pre-fills.
   parentChain = [],
   // Legacy `routing.fallback_models`, folded into the main chain (§2 item 3).
   legacyFallbacks,
@@ -207,7 +207,7 @@ export function ModelChainInput({
 
   const showChain = isMain || rows.some((model) => model.trim() !== "") || editing;
 
-  // ── Inheriting: one quiet "Inherits <parent>" line (no model id in the row) ──────────────────
+  // ── Inheriting: one quiet "Uses the <parent>" line (no model id in the row) ──────────────────
   if (!showChain) {
     return (
       <div
@@ -445,7 +445,7 @@ export function ModelChainInput({
             </Button>
             {!isMain ? (
               <Button variant="ghost" size="sm" type="button" className="model-chain__use-parent" onClick={useParentChain}>
-                Use {parent}&rsquo;s chain
+                Use the {roleName(parent)} instead
               </Button>
             ) : null}
           </div>
@@ -459,7 +459,14 @@ export function ModelChainInput({
   );
 }
 
-// The "Inherits <parent>" toggletip (ADR 0133 §2 item 4): a ghost button with a dotted underline
+// Plain name for a role id in visible text (Settings readability slice 4b): `field.inherits` is a
+// raw id (`main` | `aux` | `harvest`) that stays in props and keys but never reaches the screen.
+const ROLE_NAMES: Record<string, string> = { main: "main model", aux: "fast model", harvest: "memory harvest model" };
+export function roleName(id: string): string {
+  return ROLE_NAMES[id] ?? "parent role";
+}
+
+// The "Uses the <parent>" toggletip (ADR 0133 §2 item 4): a ghost button with a dotted underline
 // that opens a Popover listing the full resolved parent chain. A Popover (not a Tooltip) so a
 // phone can reach it by tap. The native <button> is the Radix trigger (it needs a ref, which the
 // DS Button doesn't forward), styled as a ghost button; Radix toggles it on click / Enter / Space
@@ -487,12 +494,12 @@ function InheritToggletip({ parent, chain, phone, detail, label }: { parent: str
           aria-expanded={open}
           aria-controls={popoverId}
         >
-          {label ?? `Inherits ${parent}`}
+          {label ?? `Uses the ${roleName(parent)}`}
         </button>
       }
     >
       <div id={popoverId} className="model-chain__popover-body">
-        <p className="model-chain__popover-title">{detail ?? `Inherits ${parent}’s chain:`}</p>
+        <p className="model-chain__popover-title">{detail ?? `The ${roleName(parent)} tries these, in order:`}</p>
         {chain.length ? (
           <ol className="model-chain__popover-list">
             {chain.map((model, i) => (
@@ -502,7 +509,7 @@ function InheritToggletip({ parent, chain, phone, detail, label }: { parent: str
             ))}
           </ol>
         ) : (
-          <p className="model-chain__popover-empty">{parent} has no chain of its own yet.</p>
+          <p className="model-chain__popover-empty">The {roleName(parent)} has no models of its own yet.</p>
         )}
       </div>
     </Popover>
