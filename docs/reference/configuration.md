@@ -442,6 +442,11 @@ Set `TAVILY_API_KEY` and `FIRECRAWL_API_KEY` in the runtime environment for the
 respective providers; `web_search` and `fetch_url` read them there. **Never put
 keys in the config file.** There are no web API key settings.
 
+If your SearXNG instance requires basic auth, set both `SEARXNG_BASIC_AUTH_USER`
+and `SEARXNG_BASIC_AUTH_PASS` in the runtime environment. These credentials are
+environment-only: **never put them in YAML**, including in `web.searxng_url`.
+Leave both unset for an instance without basic auth.
+
 **If DuckDuckGo throttles.** DuckDuckGo needs no key, but it rate-limits often, so a
 busy agent can see repeated `web_search` failures. Change one setting to fix it:
 

@@ -861,7 +861,8 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
     (
         "web.searxng_url", "SearXNG URL",
         "Base URL of the SearXNG service you run.",
-        "",
+        "For basic auth, set both SEARXNG_BASIC_AUTH_USER and SEARXNG_BASIC_AUTH_PASS as environment "
+        "variables. Never put the login in the config file.",
     ),
     (
         "web.extract_provider", "Extract provider",

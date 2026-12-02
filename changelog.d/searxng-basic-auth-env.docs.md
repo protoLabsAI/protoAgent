@@ -1,0 +1,1 @@
+- **Document SearXNG basic-auth setup.** Settings help and web provider docs name the required environment variables and explain that credentials never belong in the config file.
