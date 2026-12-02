@@ -634,7 +634,7 @@ describe("FleetGroupsPanel — desktop group cards", () => {
     expect(pos.every((p) => p >= 0)).toBe(true);
     expect(pos).toEqual([...pos].sort((x, y) => x - y));
     // The read-only Remote card carries its automatic note and the machine name.
-    expect(text).toContain("Agents from paired machines are grouped automatically.");
+    expect(text).toContain("Agents from paired computers are grouped automatically.");
     expect(text).toContain("On mac-studio");
     // The No group card's heading note.
     expect(text).toContain("These sit near the top of the switcher, without a heading.");
@@ -867,9 +867,34 @@ describe("FleetGroupsPanel — write behaviour (PR #4735 review)", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPanel(client);
     await settle();
-    expect(container.textContent).toContain("Couldn't load the fleet");
+    expect(container.textContent).toContain("Couldn't load your agents");
     expect(container.textContent).not.toContain("No groups yet"); // the empty editor is NOT shown
     expect(byText("Add group")).toBeFalsy(); // and there is nothing to add into
+  });
+
+  it("Try again refetches the agent list, disabled while it fetches", async () => {
+    let release: (v: FleetStatus) => void = () => {};
+    (api.fleet as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPanel(client);
+    await settle();
+    const retry = byText("Try again")!;
+    expect(retry).toBeTruthy();
+    expect(retry.disabled).toBe(false);
+    expect(retry.tagName).toBe("BUTTON"); // a real <button>: keyboard-operable, named by its text
+    (api.fleet as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise<FleetStatus>((res) => (release = res)));
+    const calls = (api.fleet as ReturnType<typeof vi.fn>).mock.calls.length;
+    act(() => retry.click());
+    await flush();
+    expect((api.fleet as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls + 1);
+    // While the refetch is in flight there is no second Try again to press: a roster-less retry
+    // drops back to the loading line (and the button itself is disabled on isFetching).
+    expect(byText("Try again")?.disabled ?? true).toBe(true);
+    expect(container.textContent).toContain("Loading agents…");
+    release(roster());
+    await settle();
+    expect(container.textContent).not.toContain("Couldn't load your agents");
+    expect(container.textContent).toContain("Work"); // the editor renders once the read succeeds
   });
 });
 
@@ -969,7 +994,11 @@ describe("FleetGroupsPanel — gated like the rest of Fleet settings", () => {
         ],
       }),
     );
-    expect(container.textContent).toContain("Fleet settings are managed from the host instance");
+    // One plain line — no empty-state card, no "host instance" wording.
+    const line = container.querySelector(".stage-body > p.muted");
+    expect(line?.textContent).toBe("Groups are managed on the main computer.");
+    expect(container.querySelector(".stage-body")?.children.length).toBe(1);
+    expect(container.textContent).not.toContain("host instance");
     expect(document.querySelector(".fleet-groups")).toBeFalsy(); // the editor body is not rendered
     expect(byText("Add group")).toBeFalsy();
   });
@@ -1168,6 +1197,33 @@ describe("FleetManagerPanel — the roster's visible text", () => {
     } finally {
       fleetStatus.agents.pop();
     }
+  });
+
+  it("an empty discovery result offers Search again, which scans again (disabled while scanning)", async () => {
+    const discover = vi.spyOn(api, "discoverAgents").mockResolvedValue({
+      discovered: [],
+    } as unknown as Awaited<ReturnType<typeof api.discoverAgents>>);
+    await mountManager();
+    const named = (text: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent || "").trim() === text);
+    clickEl(named("Discover agents on the network")!);
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("No other agents found on your network.");
+    expect(container.textContent).not.toContain("protoAgents");
+    const again = named("Search again")!;
+    expect(again).toBeTruthy();
+    expect(again.disabled).toBe(false);
+
+    let release: (v: Awaited<ReturnType<typeof api.discoverAgents>>) => void = () => {};
+    discover.mockReturnValueOnce(new Promise((res) => (release = res)));
+    act(() => again.click());
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(named("Search again")!.disabled).toBe(true); // disabled while the scan runs
+    release({ discovered: [] } as unknown as Awaited<ReturnType<typeof api.discoverAgents>>);
+    await flush();
+    expect(named("Search again")!.disabled).toBe(false);
   });
 });
 
