@@ -26,7 +26,7 @@ test("MCP tab lists servers and adds one inline", async ({ page }) => {
   await expect(page.locator(".mcp-server-name").filter({ hasText: "echo" })).toBeVisible();
 
   // Add a stdio server inline.
-  await page.getByRole("button", { name: /Add server/ }).click();
+  await page.getByRole("button", { name: /Add connector/ }).click();
   await page.getByPlaceholder("name (e.g. echo)").fill("mathy");
   await page.getByPlaceholder("command (e.g. python)").fill("python");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
@@ -38,13 +38,13 @@ test("MCP tab imports servers from pasted JSON", async ({ page }) => {
   await page.getByTestId("settings-widget").click();
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
-  await page.getByRole("button", { name: /Add server/ }).click();
+  await page.getByRole("button", { name: /Add connector/ }).click();
   await page.getByRole("button", { name: "Paste JSON", exact: true }).click();
   await page.locator("textarea.mcp-json").fill(
     '{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@mcp/fs"]}, "weather": {"url": "https://x/mcp"}}}',
   );
   await page.getByRole("button", { name: "Import", exact: true }).click();
-  await expect(page.locator(".pl-toast", { hasText: "Imported 2 servers: filesystem, weather" })).toBeVisible();
+  await expect(page.locator(".pl-toast", { hasText: "Imported 2 connectors: filesystem, weather" })).toBeVisible();
 });
 
 test("MCP catalog quick-adds a common server that needs an input", async ({ page }) => {
@@ -52,8 +52,8 @@ test("MCP catalog quick-adds a common server that needs an input", async ({ page
   await page.getByTestId("settings-widget").click();
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
-  await page.getByRole("button", { name: /Browse servers/ }).click();
-  // Scope to the dialog — the panel behind it has its own "Add server" trigger. The
+  await page.getByRole("button", { name: /Browse connectors/ }).click();
+  // Scope to the dialog — the panel behind it has its own "Add connector" trigger. The
   // catalog search field renders only in the dialog's browse view (a clean open signal).
   const dialog = page.getByRole("dialog", { name: "Add a common MCP server" });
   await expect(dialog.getByLabel("search MCP servers")).toBeVisible();
@@ -74,7 +74,7 @@ test("MCP catalog adds a no-input server in one click", async ({ page }) => {
   await page.getByTestId("settings-widget").click();
   await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
 
-  await page.getByRole("button", { name: /Browse servers/ }).click();
+  await page.getByRole("button", { name: /Browse connectors/ }).click();
   const dialog = page.getByRole("dialog", { name: "Add a common MCP server" });
   await expect(dialog.getByLabel("search MCP servers")).toBeVisible();
 

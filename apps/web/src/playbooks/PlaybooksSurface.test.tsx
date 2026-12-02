@@ -98,10 +98,10 @@ async function mountSurface(enabled: boolean, playbooks: Playbook[] = []) {
 }
 
 function expectPlainCopy() {
-  expect(document.body.textContent).not.toMatch(/commons|SKILL\.md|skills\.enabled|retrieves into context/i);
+  expect(document.body.textContent).not.toMatch(/commons|SKILL\.md|skills\.enabled|retrieves into context|\bbox\b|fleet/i);
   for (const el of document.querySelectorAll("[title], [placeholder], [aria-label]")) {
     for (const attr of ["title", "placeholder", "aria-label"]) {
-      expect(el.getAttribute(attr) ?? "").not.toMatch(/commons|SKILL\.md|skills\.enabled|retrieves into context/i);
+      expect(el.getAttribute(attr) ?? "").not.toMatch(/commons|SKILL\.md|skills\.enabled|retrieves into context|\bbox\b|fleet/i);
     }
   }
 }
@@ -118,6 +118,22 @@ describe("Skills settings", () => {
     expectPlainCopy();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="playbook-forget-1"]')!.click());
     expect(document.body.textContent).toContain("Unshare this skill?");
+    expect(document.body.textContent).toContain(
+      '"Research" will no longer be shared — no other agent on this computer will read it. A private copy (if any) is kept.');
+    expectPlainCopy();
+  });
+
+  it("names who can read a shared or private skill in plain words", async () => {
+    const shared = { id: 1, name: "Research", description: "", tools_used: [], source: "disk", origin: "bundled",
+      tier: "commons", confidence: 1, last_used: "", created_at: "" } as Playbook;
+    const mine = { ...shared, id: 2, name: "Notes", tier: "private" } as Playbook;
+    await mountSurface(true, [shared, mine]);
+    expect(container.querySelector('[title="Shared — every agent on this computer can read it"]')).not.toBeNull();
+    expect(container.querySelector('[title="Private to this agent — share it with every agent on this computer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="playbook-promote-2"]')?.getAttribute("title"))
+      .toBe("Share with every agent on this computer");
+    expect(container.querySelector('[data-testid="playbook-forget-1"]')?.getAttribute("title"))
+      .toBe("Stop sharing — other agents on this computer won't read it");
     expectPlainCopy();
   });
 
