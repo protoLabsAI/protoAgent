@@ -1786,9 +1786,14 @@ class LocalScheduler:
 
             if not followup_backoff.is_backed_off(job.id, job.created_at, now.timestamp()):
                 return False
-            # An idle backoff (#5859) was armed because nothing waits on the operator, so the
-            # waiting re-test below would clear it at once: it holds on its deadline.
+            # An idle backoff (#5859) was armed because nothing waited on the operator: it
+            # holds on its deadline, unless the chat has STARTED waiting since, in which case
+            # it clears and fires now so the waiting card isn't held back for up to a day.
             if followup_backoff.backoff_kind(job.id, job.created_at) == "idle":
+                if followup_backoff.still_waiting(job.origin_session or "") is True:
+                    followup_backoff.clear(job.id, job.created_at)
+                    log.info("[scheduler] job %s's chat is now waiting on you — clearing its idle backoff", job.id)
+                    return False
                 return True
             # Armed and within the deadline — but re-test whether the chat is STILL waiting.
             # ``still_waiting`` is False only when a registered predicate reports "no longer

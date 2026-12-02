@@ -1743,6 +1743,10 @@ _FOLLOWUP_WAITING_SUMMARY = "Still waiting on you. Checking hourly until somethi
 # posts a card, an edit or a cancel restores the job's own cadence.
 _IDLE_BACKOFF_AFTER = 6
 _IDLE_BACKOFF_MAX_SECONDS = 24 * 3600
+# Job ids (with generation) this process armed an idle backoff for. When one of them later
+# reads as having NO backoff, something cleared it — an edit (``update_job``) — and the
+# unchanged-run streak restarts, so the first quiet run after an edit can't re-arm a day.
+_IDLE_ARMED: set[tuple[str, str]] = set()
 
 # Timestamps are volatile run-to-run — an "as of 09:10" line would defeat the repeat
 # guard — so they normalize to a placeholder before hashing: ISO dates/datetimes and
@@ -2079,6 +2083,7 @@ def _reset_followup(job_id: str, generation: str) -> None:
     from scheduler import followup_backoff
 
     _SCHEDULED_UNCHANGED_RUNS.pop(job_id, None)
+    _IDLE_ARMED.discard((job_id, generation))
     followup_backoff.clear(job_id, generation)
 
 
@@ -2114,6 +2119,7 @@ def _apply_idle_backoff(job, generation: str, count: int) -> None:
     if interval is None or interval >= seconds:
         return
     followup_backoff.set_backoff(job.id, generation, (datetime.now(UTC) + timedelta(seconds=seconds)).timestamp(), kind="idle")
+    _IDLE_ARMED.add((job.id, generation))
     log.info(
         "[scheduler] job %s has reported nothing new %d times in a row — next check in %d min",
         job.id, count, seconds // 60,
@@ -2139,6 +2145,10 @@ def _apply_followup_backoff(outcome, payload):
         _reset_followup(job.id, generation)
         return payload
     # A candidate with no payload ⟺ a completed run with nothing new (bd-x66jt).
+    if (job.id, generation) in _IDLE_ARMED and followup_backoff.backoff_kind(job.id, generation) is None:
+        # The idle backoff this process armed is gone: the job was edited. Start over.
+        _IDLE_ARMED.discard((job.id, generation))
+        _SCHEDULED_UNCHANGED_RUNS.pop(job.id, None)
     count = _bump_unchanged_run(job.id, generation)
     if count < _FOLLOWUP_BACKOFF_AFTER:
         return None

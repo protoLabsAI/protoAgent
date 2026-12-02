@@ -28,6 +28,7 @@ def _fresh_state(monkeypatch):
     # All the backoff state is in-process module state — isolate every piece per test.
     monkeypatch.setattr(a2a, "_SCHEDULED_CARD_HASHES", {})
     monkeypatch.setattr(a2a, "_SCHEDULED_UNCHANGED_RUNS", {})
+    monkeypatch.setattr(a2a, "_IDLE_ARMED", set())
     followup_backoff.clear_all()
     yield
     followup_backoff.clear_all()
@@ -184,6 +185,36 @@ def test_an_idle_job_whose_chat_starts_waiting_still_gets_the_waiting_card(monke
     _run(text="NO_UPDATE")
     assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
     assert followup_backoff.backoff_kind("job-1", "") == "waiting"
+
+
+def test_editing_an_idle_job_restarts_its_quiet_streak(monkeypatch, _events):
+    # Review r1: an edit clears the backoff (update_job) but the streak lived on, so the
+    # first quiet run after the edit re-armed up to a day. It now starts over.
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER + 5):
+        _run(text="NO_UPDATE")
+    assert _hours_left() > 23
+    followup_backoff.clear("job-1", "")  # what update_job does
+    _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is None
+    assert a2a._SCHEDULED_UNCHANGED_RUNS["job-1"] == ("", 1)
+
+
+def test_idle_backoff_gate_clears_when_the_chat_starts_waiting(tmp_path):
+    # Review r1: an idle backoff must not hold back the "still waiting" card for up to a
+    # day — once the chat starts waiting the gate clears it and the job fires.
+    from scheduler.local import LocalScheduler
+
+    scheduler = LocalScheduler("idle-wait", invoke_url="http://test", db_dir=tmp_path)
+    cron = scheduler.add_job("check in", "*/30 * * * *", origin_session="chat-42")
+    now = datetime.now(UTC)
+    followup_backoff.set_backoff(cron.id, cron.created_at, (now + timedelta(hours=24)).timestamp(), kind="idle")
+    waiting = {"on": False}
+    followup_backoff.set_waiting_check(lambda sid: waiting["on"])
+    assert scheduler._followup_backed_off(cron, now) is True
+    waiting["on"] = True
+    assert scheduler._followup_backed_off(cron, now) is False
+    assert followup_backoff.backoff_until(cron.id, cron.created_at) is None
 
 
 def test_idle_backoff_gate_holds_although_nothing_waits(tmp_path):
