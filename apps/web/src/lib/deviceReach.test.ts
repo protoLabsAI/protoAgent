@@ -5,6 +5,7 @@ import {
   PUBLIC_CONSOLE_WARNING,
   publicConsoleUrl,
   reachKey,
+  reachKindLabel,
   reachLabel,
   reachRequirement,
   waitForRestart,
@@ -78,5 +79,15 @@ describe("waitForRestart", () => {
   });
   it("gives up after the timeout", async () => {
     expect(await waitForRestart(async () => false, { sleep, intervalMs: 1000, timeoutMs: 5000 })).toBe(false);
+  });
+});
+
+describe("reachKindLabel", () => {
+  it("names the option's kind without the address", () => {
+    expect(reachKindLabel({ kind: "tailnet", via: "serve" })).toBe("Tailscale HTTPS");
+    expect(reachKindLabel({ kind: "tailnet", via: "magicdns" })).toBe("Tailscale name");
+    expect(reachKindLabel({ kind: "tailnet" })).toBe("Tailscale");
+    expect(reachKindLabel({ kind: "lan" })).toBe("Wi-Fi");
+    expect(reachKindLabel({ kind: "public", via: "public" })).toBe("Phone without Tailscale");
   });
 });
