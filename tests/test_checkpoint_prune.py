@@ -367,7 +367,10 @@ def test_vacuum_setting_help_does_not_promise_a_full_vacuum():
     from graph.settings_schema import FIELDS
 
     (field,) = [f for f in FIELDS if f.attr == "checkpoint_vacuum"]
-    assert "PRAGMA auto_vacuum=INCREMENTAL; VACUUM;" in field.description
+    # Readability 3c moved the PRAGMA detail into the Info text; the visible
+    # description still says an older DB can't shrink while the server runs.
+    assert "PRAGMA auto_vacuum=INCREMENTAL; VACUUM;" in field.info
+    assert "cannot shrink while the server runs" in field.description
 
 
 def _insert_cp(conn, thread_id, checkpoint_id, ns=""):

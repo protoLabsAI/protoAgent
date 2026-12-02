@@ -1,0 +1,1 @@
+- **Knowledge pane settings in plain words.** Settings ▸ Knowledge now describes each memory, search and conversation-history setting without tool names, database terms or algorithm names; that technical detail moved behind each field's Info button.
