@@ -66,6 +66,11 @@
   flex-wrap: wrap;
   gap: var(--pl-space-1_5);
 }
+/* A reach-step address button plus the Info button that shows its address. */
+.devices-host-option {
+  display: inline-flex;
+  align-items: center;
+}
 .devices-host {
   padding: var(--pl-space-1) var(--pl-space-2);
   border: 1px solid var(--pl-color-border);

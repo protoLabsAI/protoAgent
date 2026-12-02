@@ -131,7 +131,7 @@ it("keeps the public-console warning, and no hint, when a public URL is set", as
   publicUrl = "https://agent.example.com";
   pairable = true;
   await mount();
-  expect(warning()!.textContent).toContain("This console is public at https://agent.example.com.");
+  expect(warning()!.textContent).toContain("This agent is public at https://agent.example.com.");
   expect(warning()!.textContent).toContain("How to put Access in front of it");
   expect(hint()).toBeNull();
   await press("Add a device");

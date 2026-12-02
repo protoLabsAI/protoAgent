@@ -12,18 +12,18 @@ import {
 
 describe("reachLabel", () => {
   it("names each way in", () => {
-    expect(reachLabel({ kind: "tailnet", via: "serve", host: "box.ts.net" })).toBe("Tailnet HTTPS · box.ts.net");
-    expect(reachLabel({ kind: "tailnet", via: "magicdns", host: "box.ts.net" })).toBe("Tailnet name · box.ts.net");
-    expect(reachLabel({ kind: "tailnet", via: "ip", host: "100.64.0.5" })).toBe("Tailnet · 100.64.0.5");
-    expect(reachLabel({ kind: "tailnet", host: "100.64.0.5" })).toBe("Tailnet · 100.64.0.5"); // older server
+    expect(reachLabel({ kind: "tailnet", via: "serve", host: "box.ts.net" })).toBe("Tailscale HTTPS · box.ts.net");
+    expect(reachLabel({ kind: "tailnet", via: "magicdns", host: "box.ts.net" })).toBe("Tailscale name · box.ts.net");
+    expect(reachLabel({ kind: "tailnet", via: "ip", host: "100.64.0.5" })).toBe("Tailscale · 100.64.0.5");
+    expect(reachLabel({ kind: "tailnet", host: "100.64.0.5" })).toBe("Tailscale · 100.64.0.5"); // older server
     expect(reachLabel({ kind: "lan", host: "192.168.1.2" })).toBe("Wi-Fi · 192.168.1.2");
   });
 });
 
 describe("reachRequirement", () => {
   it("says a tailnet address needs Tailscale on the phone", () => {
-    expect(reachRequirement({ kind: "tailnet", via: "ip" })).toMatch(/Tailscale app, signed in to the same tailnet/);
-    expect(reachRequirement({ kind: "tailnet", via: "serve", secure: true })).toMatch(/HTTPS.*Tailscale app/);
+    expect(reachRequirement({ kind: "tailnet", via: "ip" })).toMatch(/Tailscale app, signed in to the same Tailscale account/);
+    expect(reachRequirement({ kind: "tailnet", via: "serve", secure: true })).toMatch(/HTTPS.*Tailscale app, signed in to the same Tailscale account/);
   });
   it("says LAN is same Wi-Fi only", () => {
     expect(reachRequirement({ kind: "lan" })).toMatch(/^Same Wi-Fi only/);
@@ -46,7 +46,7 @@ describe("the public URL (ADR 0121 D2)", () => {
   });
   it("carries the exact warning wording", () => {
     expect(PUBLIC_CONSOLE_WARNING).toBe(
-      "Anyone on the internet can reach this console's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
+      "Anyone on the internet can reach this agent's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
     );
   });
   it("reads the server's value defensively", () => {
