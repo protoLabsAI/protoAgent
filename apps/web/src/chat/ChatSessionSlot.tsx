@@ -381,14 +381,10 @@ export function ChatSessionSlot({
   // protoAgent…" in the composer.
   const chatAgentName = brandName(runtime?.identity?.name);
   const openGlobalSettings = useUI((st) => st.openGlobalSettings);
-  // The empty chat's "Edit suggestions" link lands the operator on Settings ▸ Chat, where the
-  // Starter prompts editor lives. `openGlobalSettings("chat")` writes both the global section
-  // and the active sidenav section, so it opens on Chat even if Settings last showed another
-  // section — that navigation is the contract. The scroll below is best-effort: the Settings
-  // panel mounts a frame or two later, so query it on the next frames and scroll if it is there;
-  // if it never shows (or rAF is unavailable), landing on Chat is still the requirement.
+  // Open Behavior even if Settings last showed another pane. Its starter-prompts group
+  // starts expanded; the scroll is best-effort while the Settings panel mounts.
   const editStarterPrompts = useCallback(() => {
-    openGlobalSettings("chat");
+    openGlobalSettings("behavior");
     if (typeof requestAnimationFrame !== "function") return;
     let frames = 0;
     const reveal = () => {

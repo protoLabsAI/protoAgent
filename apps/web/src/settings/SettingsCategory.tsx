@@ -652,7 +652,7 @@ export function SettingsCategory({
               </AccordionItem>
             ) : null}
             {hasStarterPrompts ? (
-              <AccordionItem title={<span className="settings-group-head">Starter prompts
+              <AccordionItem defaultOpen title={<span className="settings-group-head">Starter prompts
                 {dirtyKeys.filter((key) => key === "chat.show_starter_prompts" || key === "chat.starter_prompts").length
                   ? <Badge status="warning">Unsaved</Badge> : null}
               </span>}>
