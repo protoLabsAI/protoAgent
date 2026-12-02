@@ -4,13 +4,13 @@ import { STARTER_PROMPTS } from "../src/chat/starterPrompts";
 type Prompt = { label: string; prompt: string; note?: string };
 const original = [{ label: "Tour", prompt: "Show me around" }];
 const saveButton = (page: Page) => page.getByRole("button", { name: "Save & apply", exact: true });
-const runtimeSwitch = (page: Page) => page.locator('.setting-row[data-key="runtime.autostart_on_boot"] .pl-switch');
+const retentionInput = (page: Page) => page.locator('.setting-row[data-key="background.retention_days"] input');
 
 // Per-test persistence: the stock mock acknowledges writes without storing them. Keep
 // reads and writes together so reopening Settings verifies the shared save/refetch flow.
 async function settingsBackend(page: Page, initial: Prompt[] | null = original) {
   let prompts = initial;
-  let autostart = false;
+  let retentionDays = 0;
   const writes: { updates: Record<string, unknown>; layer: string }[] = [];
   const backend = { writes, fail: false };
   await page.route("**/api/config", async (route) => {
@@ -24,7 +24,7 @@ async function settingsBackend(page: Page, initial: Prompt[] | null = original) 
     const data = await response.json();
     for (const group of data.groups) {
       for (const field of group.fields) {
-        if (field.key === "runtime.autostart_on_boot") field.value = autostart;
+        if (field.key === "background.retention_days") field.value = retentionDays;
       }
     }
     await route.fulfill({ json: data });
@@ -37,7 +37,7 @@ async function settingsBackend(page: Page, initial: Prompt[] | null = original) 
       return;
     }
     if ("chat.starter_prompts" in body.updates) prompts = body.updates["chat.starter_prompts"];
-    if ("runtime.autostart_on_boot" in body.updates) autostart = body.updates["runtime.autostart_on_boot"];
+    if ("background.retention_days" in body.updates) retentionDays = body.updates["background.retention_days"];
     await route.fulfill({ json: { ok: true, messages: ["config saved"], restart_required: [] } });
   });
   return backend;
@@ -50,9 +50,9 @@ async function openEditor(page: Page) {
   await expect(page.getByTestId("starter-prompts-editor")).toBeVisible();
 }
 
-async function expandRuntime(page: Page) {
-  await page.locator(".pl-accordion__trigger").filter({ hasText: "Runtime" }).click();
-  await expect(runtimeSwitch(page)).toBeVisible();
+async function expandBackground(page: Page) {
+  await page.locator(".pl-accordion__trigger").filter({ hasText: "Background" }).click();
+  await expect(retentionInput(page)).toBeVisible();
 }
 
 async function reopenBehavior(page: Page) {
@@ -81,8 +81,8 @@ test("Edit suggestions leaves Chat for an expanded, keyboard-accessible Behavior
   await page.keyboard.press("Tab");
   await expect(page.getByTestId("starter-label-0")).toBeFocused();
   await page.getByTestId("starter-prompt-0").fill("Show my available tools");
-  await expandRuntime(page);
-  await runtimeSwitch(page).click();
+  await expandBackground(page);
+  await retentionInput(page).fill("1");
   await expect(saveButton(page)).toHaveCount(1);
   await expect(page.getByTestId("starter-save")).toHaveCount(0);
   expect(backend.writes).toEqual([]);
@@ -90,25 +90,25 @@ test("Edit suggestions leaves Chat for an expanded, keyboard-accessible Behavior
   await expect(saveButton(page)).toBeDisabled();
   expect(backend.writes).toEqual([{ layer: "agent", updates: {
     "chat.starter_prompts": [{ label: "Tour", prompt: "Show my available tools" }],
-    "runtime.autostart_on_boot": true,
+    "background.retention_days": 1,
   } }]);
   await reopenBehavior(page);
   await expect(page.getByTestId("starter-prompt-0")).toHaveValue("Show my available tools");
-  await expandRuntime(page);
-  await expect(runtimeSwitch(page).locator("input")).toBeChecked();
+  await expandBackground(page);
+  await expect(retentionInput(page)).toHaveValue("1");
 });
 
 test("Discard restores both drafts without writing, and incomplete prompt rows block the shared save", async ({ page }) => {
   const backend = await settingsBackend(page);
   await openEditor(page);
   await page.getByTestId("starter-prompt-0").fill("Changed draft");
-  await expandRuntime(page);
-  await runtimeSwitch(page).click();
+  await expandBackground(page);
+  await retentionInput(page).fill("1");
   await page.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(page.getByTestId("starter-prompt-0")).toHaveValue(original[0].prompt);
-  await expect(runtimeSwitch(page).locator("input")).not.toBeChecked();
+  await expect(retentionInput(page)).toHaveValue("0");
   await expect(saveButton(page)).toBeDisabled();
-  await runtimeSwitch(page).click();
+  await retentionInput(page).fill("1");
   await page.getByTestId("starter-add").click();
   await expect(page.getByTestId("starter-blank-warning")).toBeVisible();
   await expect(saveButton(page)).toBeDisabled();
@@ -124,12 +124,12 @@ test("a failed shared save retains both edits for retry", async ({ page }) => {
   backend.fail = true;
   await openEditor(page);
   await page.getByTestId("starter-prompt-0").fill("Keep this edit");
-  await expandRuntime(page);
-  await runtimeSwitch(page).click();
+  await expandBackground(page);
+  await retentionInput(page).fill("1");
   await saveButton(page).click();
   await expect(page.locator(".pl-toast", { hasText: "Save failed" })).toBeVisible();
   await expect(page.getByTestId("starter-prompt-0")).toHaveValue("Keep this edit");
-  await expect(runtimeSwitch(page).locator("input")).toBeChecked();
+  await expect(retentionInput(page)).toHaveValue("1");
   await expect(saveButton(page)).toBeEnabled();
   backend.fail = false;
   await saveButton(page).click();
