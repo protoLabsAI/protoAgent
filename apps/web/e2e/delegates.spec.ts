@@ -19,7 +19,7 @@ test("lists configured delegates with type + secret badges", async ({ page }) =>
   const panel = page.locator(".delegates-section");
   const row = panel.locator(".subagent-row", { hasText: "opus" });
   await expect(row).toBeVisible();
-  await expect(row.getByText("openai", { exact: true })).toBeVisible(); // DS Badge (#832)
+  await expect(row.getByText("Model endpoint", { exact: true })).toBeVisible(); // DS Badge (#832)
   await expect(row.getByText("secret set")).toBeVisible();
   // Health prober (PR4): the cached status surfaces as a DS StatusDot.
   await expect(row.locator(".pl-dot--success")).toBeVisible();
@@ -27,10 +27,10 @@ test("lists configured delegates with type + secret badges", async ({ page }) =>
 
 test("Add opens a dialog with a type picker and a schema-driven form", async ({ page }) => {
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
 
   // The add/edit form is a dialog now (it used to render inline in the panel).
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await expect(dialog).toBeVisible();
 
   // Three type cards from /api/delegate-types (DS RadioCard).
@@ -54,8 +54,8 @@ test("Add opens a dialog with a type picker and a schema-driven form", async ({ 
 
 test("env editor serializes rows, a per-row secret, and env_remove into the payload", async ({ page }) => {
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await expect(dialog).toBeVisible();
   await dialog.getByPlaceholder("e.g. opus").fill("gateway");
 
@@ -122,8 +122,8 @@ test("advanced fields stay collapsed on a new delegate until asked for", async (
   // The complaint this answers: the acp form asked for 10 things at once, most of them
   // defaults nobody changes. Primary fields render inline; the rest wait behind one click.
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await dialog.locator(".pl-radiocard", { hasText: "Coding agent" }).click();
 
   // Primary tier is visible immediately — including `permissions`, which is deliberately
