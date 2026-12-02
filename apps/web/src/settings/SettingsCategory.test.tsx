@@ -141,7 +141,6 @@ async function behavior(configLoads = true) {
         <SettingsCategory category="Behavior" />
       </ToastProvider></QueryClientProvider>,
     ));
-    await click([...container.querySelectorAll<HTMLButtonElement>(".pl-accordion__trigger")][0]);
   };
   await mount();
   return { save, configRead, mount, payload };
