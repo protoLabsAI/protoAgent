@@ -125,13 +125,15 @@ async function input(element: HTMLInputElement, value: string) {
     element.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-async function behavior() {
+async function behavior(configLoads = true) {
   const schema = { groups: [{ category: "Behavior", section: "General", fields: [field("behavior.mode", "Mode")] }] };
   const payload = { config: { chat: { starter_prompts: [{ label: "Tour", prompt: "Show me around", note: "Welcome" }] } } } as ConfigPayload;
   client.setQueryData(queryKeys.settings, schema);
-  client.setQueryData(["config"], payload);
+  if (configLoads) client.setQueryData(["config"], payload);
   vi.spyOn(api, "settingsSchema").mockResolvedValue(schema);
-  const configRead = vi.spyOn(api, "config").mockResolvedValue(payload);
+  const configRead = configLoads
+    ? vi.spyOn(api, "config").mockResolvedValue(payload)
+    : vi.spyOn(api, "config").mockRejectedValue(new Error("Config unavailable"));
   const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ok: true, messages: [], restart_required: [] });
   const mount = async () => {
     await act(async () => root.render(
@@ -217,16 +219,25 @@ it("revalidates Discard while the starter accordion is closed", async () => {
   expect(action("Save & apply").disabled).toBe(false);
 });
 
-it("preserves the visible draft if config refresh fails and allows retry", async () => {
-  const { configRead, payload } = await behavior();
+it("reports a save as saved and shows the saved prompts even if the config refresh fails", async () => {
+  const { configRead } = await behavior();
   await input(starter<HTMLInputElement>("label-0"), "Keep this draft");
   configRead.mockRejectedValue(new Error("Config unavailable"));
   await click(action("Save & apply"));
+  expect(document.body.textContent).toContain("Settings saved");
+  expect(document.body.textContent).not.toContain("Save failed");
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("All changes saved");
   expect(starter<HTMLInputElement>("label-0").value).toBe("Keep this draft");
-  expect(document.body.textContent).not.toContain("Settings saved");
-  expect(action("Save & apply").disabled).toBe(true);
-  configRead.mockResolvedValue(payload);
-  await click(action("Retry"));
-  expect(starter<HTMLInputElement>("label-0").value).toBe("Keep this draft");
+});
+
+it("saves other Behavior fields while starter prompts cannot load", async () => {
+  const { save } = await behavior(false);
+  await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  expect(container.textContent).toContain("Could not load starter prompts.");
+  expect(container.querySelector('[data-testid="starter-prompts-editor"]')).toBeNull();
+  await input(container.querySelector('[data-key="behavior.mode"] input')!, "careful");
   expect(action("Save & apply").disabled).toBe(false);
+  await click(action("Save & apply"));
+  expect(save).toHaveBeenCalledExactlyOnceWith({ "behavior.mode": "careful" }, "agent");
+  expect(document.body.textContent).toContain("Settings saved");
 });

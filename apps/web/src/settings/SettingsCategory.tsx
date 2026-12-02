@@ -16,7 +16,7 @@ import { HelpLink, TestConnectionButton } from "../app/ui-kit";
 import { api, isHostConsole } from "../lib/api";
 import { errMsg } from "../lib/format";
 import { queryKeys, settingsSchemaQuery } from "../lib/queries";
-import type { PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
+import type { ConfigPayload, PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
 import { InfoButton } from "./InfoButton";
 import { ModelChainInput, foldLegacyFallbacks } from "./ModelChainInput";
 import { ModelRolesGroup } from "./ModelRolesGroup";
@@ -171,6 +171,10 @@ export function SettingsCategory({
   };
   // Validate even while the accordion has unmounted its editor.
   const starterValid = starterPromptsValid(starterValue.prompts);
+  // Only a draft that touches the starter keys depends on /api/config: other Behavior fields
+  // save normally while it is loading or has failed.
+  const starterDirty = "chat.show_starter_prompts" in dirty || "chat.starter_prompts" in dirty;
+  const starterBlocked = starterDirty && (!starterValid || !config.data || config.isError);
   const changeStarter = (value: StarterPromptsValue) => setDirty((previous) => {
     const next = { ...previous };
     for (const [key, valueNow, saved] of [
@@ -312,7 +316,7 @@ export function SettingsCategory({
   const onHost = isHostConsole();
   const save = useMutation({
     mutationFn: async () => {
-      if (hasStarterPrompts && (!starterValid || !config.data || config.isError)) {
+      if (starterBlocked) {
         throw new Error("Load starter prompts and complete every row before saving.");
       }
       const updates = { ...dirty };
@@ -323,7 +327,7 @@ export function SettingsCategory({
       if (main?.legacy_fallbacks?.length && groups.some((group) => group.fields.includes(main)) && !(main.key in updates)) {
         updates[main.key] = currentChain(main);
       }
-      if (!onHost) return api.saveSettings(updates, "agent");
+      if (!onHost) return { ...(await api.saveSettings(updates, "agent")), sent: updates };
       const scopeOf = (k: string) =>
         groups.flatMap((g) => g.fields).find((f) => f.key === k)?.scope ?? "agent";
       const hostU: Record<string, unknown> = {};
@@ -337,6 +341,7 @@ export function SettingsCategory({
         ok: rs.every((r) => r.ok),
         messages: rs.flatMap((r) => r.messages),
         restart_required: rs.flatMap((r) => r.restart_required),
+        sent: updates,
       };
     },
     onSuccess: async (r) => {
@@ -348,12 +353,24 @@ export function SettingsCategory({
         queryClient.invalidateQueries({ queryKey: queryKeys.runtime }),
         queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus }),
       ];
-      // Keep the draft and pending state until the saved config is available again.
       if (hasStarterPrompts) {
-        await Promise.all([
-          ...refreshes,
-          queryClient.invalidateQueries({ queryKey: ["config"] }, { throwOnError: true }),
-        ]);
+        // Patch the cached config with what was just saved, so the editor shows the saved
+        // prompts even if the refetch below fails. invalidateQueries never rejects by default
+        // — a failed refetch must not turn a successful save into "Save failed".
+        const sentStarter = Object.entries(r.sent).filter(
+          ([k]) => k === "chat.show_starter_prompts" || k === "chat.starter_prompts",
+        );
+        if (sentStarter.length) {
+          queryClient.setQueryData<ConfigPayload>(["config"], (old) => old && {
+            ...old,
+            config: {
+              ...old.config,
+              chat: { ...old.config.chat, ...Object.fromEntries(sentStarter.map(([k, v]) => [k.slice("chat.".length), v])) },
+            },
+          });
+        }
+        // Keep the pending state until the refreshed config has been read.
+        await Promise.all([...refreshes, queryClient.invalidateQueries({ queryKey: ["config"] })]);
       }
       toast({ tone: "success", title: "Settings saved", message: r.messages.join(" · ") || "Applied." });
       setDirty({});
@@ -547,7 +564,7 @@ export function SettingsCategory({
                 <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
                   <RotateCcw size={15} /> Discard
                 </Button>
-                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length || (hasStarterPrompts && (!starterValid || !config.data || config.isError))}>
+                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length || starterBlocked}>
                   <Save size={16} /> Save &amp; apply
                 </Button>
               </>
