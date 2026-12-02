@@ -263,12 +263,9 @@ describe("SecretsPanel ▸ Test connection", () => {
     await flush();
     await flush();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.secretsStatus });
-    const card = container.querySelector('[data-testid="secrets-status"]')!;
-    expect(card.textContent).toContain("disabled");
-    expect(card.textContent).not.toContain("connected");
-    expect(buttonNamed("Sync now").disabled).toBe(true);
-    // The server deliberately permits a test before enabling the manager.
-    expect(buttonNamed("Test connection").disabled).toBe(false);
+    // The whole status card hides once the manager is off.
+    expect(container.querySelector('[data-testid="secrets-status"]')).toBeNull();
+    expect(container.textContent).not.toContain("Sync now");
   });
 
   it.each([false, true])("refetches status after a 502 Sync (status read fails: %s)", async (readFails) => {
@@ -284,7 +281,7 @@ describe("SecretsPanel ▸ Test connection", () => {
     expect(read).toHaveBeenCalled();
     const card = container.querySelector('[data-testid="secrets-status"]')!;
     expect(card.textContent).not.toContain("connected");
-    expect(card.textContent).toContain(readFails ? "Couldn’t load" : "Authentication failed");
+    expect(card.textContent).toContain(readFails ? "Couldn't load the secrets manager's status. Check that this agent is running." : "Authentication failed");
   });
 
   it("titles the pane Secrets, matching its menu label, and keeps the fields + status card", async () => {
@@ -294,5 +291,85 @@ describe("SecretsPanel ▸ Test connection", () => {
     expect(headings).not.toContain("Secrets manager");
     expect(container.querySelector('[data-key="secrets_manager.enabled"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="secrets-status"]')).not.toBeNull();
+  });
+  const cardText = () => container.querySelector('[data-testid="secrets-status"]')?.textContent ?? "";
+
+  it("does not render the status card while the manager is off", async () => {
+    await mount(groups, { ...status, enabled: false, ok: true });
+    expect(container.querySelector('[data-testid="secrets-status"]')).toBeNull();
+  });
+
+  it("says no keys are loaded yet, next to Sync now", async () => {
+    await mount(groups, { ...status, ok: true });
+    expect(cardText()).toContain("No keys loaded yet.");
+    expect(buttonNamed("Sync now").disabled).toBe(false);
+  });
+
+  it.each([
+    [1, 1, "1 key from the manager", "checks every 1 second"],
+    [2, 300, "2 keys from the manager", "checks every 300 seconds"],
+  ])("counts %i loaded key(s) in plain words", async (applied, refresh, count, cadence) => {
+    await mount(groups, {
+      ...status, ok: true, applied, refresh_seconds: refresh,
+      fetched_at: "2026-07-12T00:00:00+00:00", vars: ["OPENAI_API_KEY", "DISCORD_BOT_TOKEN"].slice(0, applied),
+    });
+    const text = cardText();
+    expect(text).toContain(count);
+    expect(text).toContain(" · last checked ");
+    expect(text).toContain(` · ${cadence}`);
+    for (const banned of ["env var", "manager-owned", "boot", "secret", "OPENAI_API_KEY", "DISCORD_BOT_TOKEN"]) {
+      expect(text.toLowerCase()).not.toContain(banned.toLowerCase());
+    }
+  });
+
+  it("says checks happen at startup only when there's no refresh interval", async () => {
+    await mount(groups, { ...status, ok: true, applied: 2, vars: ["A_KEY", "B_KEY"] });
+    expect(cardText()).toContain("2 keys from the manager · checks at startup only");
+  });
+
+  it("moves the variable names into a 'Keys from the manager' info button", async () => {
+    await mount(groups, { ...status, ok: true, applied: 1, vars: ["OPENAI_API_KEY"] });
+    expect(cardText()).not.toContain("OPENAI_API_KEY");
+    const info = container.querySelector<HTMLButtonElement>('[aria-label="More about Keys from the manager"]')!;
+    expect(info).not.toBeNull();
+    await act(async () => info.click());
+    expect(document.body.textContent).toContain("OPENAI_API_KEY");
+  });
+
+  it.each([
+    [["OPENAI_API_KEY"], "1 key is already set on this computer, so the manager's values aren't used."],
+    [["OPENAI_API_KEY", "BRAVE_API_KEY"], "2 keys are already set on this computer, so the manager's values aren't used."],
+  ])("explains shadowed keys without naming them inline (%j)", async (shadowed, line) => {
+    await mount(groups, { ...status, ok: true, applied: 1, vars: ["X_KEY"], shadowed });
+    const text = cardText().replace(/\s+/g, " ");
+    expect(text).toContain(line);
+    for (const name of shadowed) expect(text).not.toContain(name);
+    const info = container.querySelector<HTMLButtonElement>('[aria-label="More about keys already set on this computer"]')!;
+    await act(async () => info.click());
+    for (const name of shadowed) expect(document.body.textContent).toContain(name);
+    expect(document.body.textContent).toContain("Prefer the manager's values");
+  });
+
+  it.each([
+    [1, "1 key found."],
+    [3, "3 keys found."],
+  ])("toasts a Test connection with %i key(s) in plain words", async (count, line) => {
+    vi.spyOn(api, "secretsTest").mockResolvedValue({ ok: true, error: "", error_kind: "", count, names: [] });
+    await mount(groups, { ...status, ok: true });
+    await clickTest();
+    await flush();
+    expect(document.body.textContent).toContain(line);
+  });
+
+  it.each([
+    [{ ok: true, applied: 1, provider: "infisical" }, "1 key loaded from infisical."],
+    [{ ok: true, applied: 2, provider: "infisical" }, "2 keys loaded from infisical."],
+    [{ ok: false, applied: 0, provider: "infisical" }, "Couldn't reach the secrets manager."],
+  ])("toasts a Sync now result in plain words (%j)", async (result, line) => {
+    vi.spyOn(api, "secretsSync").mockResolvedValue({ ...status, ...result, error: "", error_kind: "" } as never);
+    await mount(groups, { ...status, ok: true });
+    await act(async () => buttonNamed("Sync now").click());
+    await flush();
+    expect(document.body.textContent).toContain(line);
   });
 });

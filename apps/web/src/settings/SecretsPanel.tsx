@@ -1,14 +1,15 @@
 import { Alert } from "@protolabsai/ui/data";
 import { useToast } from "@protolabsai/ui/overlays";
-import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
+import { Badge, Button } from "@protolabsai/ui/primitives";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 
 import { TestConnectionButton } from "../app/ui-kit";
 import { api } from "../lib/api";
-import { errMsg } from "../lib/format";
+import { errMsg, localStamp } from "../lib/format";
 import { queryKeys, secretsStatusQuery } from "../lib/queries";
 import type { SecretsTestOverrides } from "../lib/types";
+import { InfoButton } from "./InfoButton";
 import { SettingsCategoryPanel } from "./SettingsCategory";
 
 // The server's SecretsTestRequest fields (operator_api/secrets_routes.py). Only these ride
@@ -44,12 +45,21 @@ export function SecretsPanel() {
     <SettingsCategoryPanel
       category="Secrets"
       title="Secrets"
-      footer={({ values }) => <SecretsStatusCard overrides={secretsTestOverrides(values)} />}
+      footer={({ values }) => (
+        <SecretsStatusCard
+          overrides={secretsTestOverrides(values)}
+          formEnabled={values["secrets_manager.enabled"]}
+        />
+      )}
     />
   );
 }
 
-function SecretsStatusCard({ overrides }: { overrides: SecretsTestOverrides }) {
+// Plain-words count: "1 key" / "2 keys".
+const keys = (n: number) => `${n} ${n === 1 ? "key" : "keys"}`;
+const UNREACHABLE = "Couldn't reach the secrets manager.";
+
+function SecretsStatusCard({ overrides, formEnabled }: { overrides: SecretsTestOverrides; formEnabled: unknown }) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data: status, isError } = useQuery(secretsStatusQuery());
@@ -58,8 +68,8 @@ function SecretsStatusCard({ overrides }: { overrides: SecretsTestOverrides }) {
     mutationFn: () => api.secretsSync(),
     onSuccess: (s) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus });
-      if (s.ok) toast({ tone: "success", title: "Secrets synced", message: `${s.applied} env var(s) live from ${s.provider}.` });
-      else toast({ tone: "error", title: "Sync failed", message: s.error || s.error_kind || "fetch failed" });
+      if (s.ok) toast({ tone: "success", title: "Secrets synced", message: `${keys(s.applied)} loaded from ${s.provider}.` });
+      else toast({ tone: "error", title: "Sync failed", message: s.error || s.error_kind || UNREACHABLE });
     },
     onError: (e) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus });
@@ -70,35 +80,35 @@ function SecretsStatusCard({ overrides }: { overrides: SecretsTestOverrides }) {
   const test = useMutation({
     mutationFn: () => api.secretsTest(overrides),
     onSuccess: (r) => {
-      if (r.ok) toast({ tone: "success", title: "Connection OK", message: `${r.count} secret(s) in scope.` });
-      else toast({ tone: "error", title: "Connection failed", message: r.error || r.error_kind || "fetch failed" });
+      if (r.ok) toast({ tone: "success", title: "Connection OK", message: `${keys(r.count)} found.` });
+      else toast({ tone: "error", title: "Connection failed", message: r.error || r.error_kind || UNREACHABLE });
     },
     onError: (e) => toast({ tone: "error", title: "Connection failed", message: errMsg(e) }),
   });
 
-  // A failed status query must not silently drop the card — say so instead.
+  // A failed status query must not silently drop the card — say so instead. The saved
+  // `enabled` flag is unknown here, so only the form's explicit "off" hides the error.
   if (isError) {
+    if (formEnabled === false) return null;
     return (
       <div className="secrets-status" data-testid="secrets-status">
-        <Alert status="error">Couldn’t load the secrets-manager status — check that the server is reachable.</Alert>
+        <Alert status="error">Couldn't load the secrets manager's status. Check that this agent is running.</Alert>
       </div>
     );
   }
-  if (!status) return null;
+  // The whole card stays hidden until the manager is on (saved and applied).
+  if (!status || !status.enabled) return null;
 
+  const shadowed = status.shadowed.length;
   return (
     <div className="secrets-status" data-testid="secrets-status">
       <div className="secrets-status-head">
         <span className="settings-group-head">
           Manager status
-          {status.enabled ? (
-            status.ok ? (
-              <Badge status="success">connected</Badge>
-            ) : (
-              <Badge status="warning">{status.error_kind || "error"}</Badge>
-            )
+          {status.ok ? (
+            <Badge status="success">connected</Badge>
           ) : (
-            <Badge status="neutral">disabled</Badge>
+            <Badge status="warning">{status.error_kind || "error"}</Badge>
           )}
         </span>
         <div className="secrets-status-actions">
@@ -116,33 +126,43 @@ function SecretsStatusCard({ overrides }: { overrides: SecretsTestOverrides }) {
           </Button>
         </div>
       </div>
-      {!status.enabled ? (
-        <Empty>
-          Enable the manager above and save — then Test connection, and Sync now to pull secrets into the environment.
-        </Empty>
-      ) : (
-        <>
-          {!status.ok && status.error ? <Alert status="error">{status.error}</Alert> : null}
-          {status.shadowed.length > 0 ? (
-            <Alert status="warning">
-              Shadowed by pre-existing env vars ({status.shadowed.join(", ")}) — turn on “Prefer the manager's values”
-              to prefer the manager.
-            </Alert>
-          ) : null}
-          <div className="secrets-status-meta">
-            {status.applied} env var(s) manager-owned
-            {status.fetched_at ? ` · last fetch ${status.fetched_at}` : ""}
-            {status.refresh_seconds > 0 ? ` · refreshes every ${status.refresh_seconds}s` : " · boot/reload only"}
-          </div>
-          {status.vars.length > 0 ? (
+      {!status.ok && status.error ? <Alert status="error">{status.error}</Alert> : null}
+      {shadowed > 0 ? (
+        <Alert status="warning">
+          {shadowed} {shadowed === 1 ? "key is" : "keys are"} already set on this computer, so the manager's values
+          aren't used.
+          <InfoButton label="keys already set on this computer">
+            <div className="secrets-status-vars">
+              {status.shadowed.map((v) => (
+                <code key={v}>{v}</code>
+              ))}
+            </div>
+            Turn on “Prefer the manager's values” to use the manager's values instead.
+          </InfoButton>
+        </Alert>
+      ) : null}
+      <div className="secrets-status-meta">
+        {status.applied === 0 ? (
+          "No keys loaded yet."
+        ) : (
+          <>
+            {status.applied === 1 ? "1 key from the manager" : `${status.applied} keys from the manager`}
+            {status.fetched_at ? ` · last checked ${localStamp(status.fetched_at)}` : ""}
+            {status.refresh_seconds > 0
+              ? ` · checks every ${status.refresh_seconds} ${status.refresh_seconds === 1 ? "second" : "seconds"}`
+              : " · checks at startup only"}
+          </>
+        )}
+        {status.vars.length > 0 ? (
+          <InfoButton label="Keys from the manager">
             <div className="secrets-status-vars">
               {status.vars.map((v) => (
                 <code key={v}>{v}</code>
               ))}
             </div>
-          ) : null}
-        </>
-      )}
+          </InfoButton>
+        ) : null}
+      </div>
     </div>
   );
 }
