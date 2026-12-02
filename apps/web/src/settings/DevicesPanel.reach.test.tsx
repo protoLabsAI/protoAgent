@@ -94,10 +94,13 @@ it("labels each address button by kind, with a unique accessible name and the ad
   expect(step.textContent).toContain("Address: 100.64.0.5");
 });
 
-it("explains the reach step in plain words", async () => {
+it.each([true, false])("explains the reach step in plain words (bind_interface: %s)", async (supportsBindInterface) => {
+  bindInterface = supportsBindInterface;
   const step = await openReachStep();
   const text = step.textContent!;
-  expect(text).toContain("and on this computer so this app keeps working");
+  if (supportsBindInterface) {
+    expect(text).toContain("and on this computer so this app keeps working");
+  }
   expect(text).toContain("To undo it, open Agents ▸ Network & ports, set Listening address to this computer's own address, then restart.");
   expect(text).toContain("A Tailscale address is the safer one to share");
   for (const word of [/localhost/i, /127\.0\.0\.1/, /tailnet/i, /console/i, /Fleet panel/i]) {
