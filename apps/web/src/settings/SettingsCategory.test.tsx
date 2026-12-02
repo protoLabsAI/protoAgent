@@ -2,8 +2,10 @@ import { ToastProvider } from "@protolabsai/ui/overlays";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { api } from "../lib/api";
+import type { ConfigPayload } from "../lib/types";
 import { queryKeys } from "../lib/queries";
 import type { SettingsField } from "../lib/types";
 import { SettingsCategory, SettingsCategoryPanel } from "./SettingsCategory";
@@ -30,6 +32,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   client.clear();
   container.remove();
+  vi.restoreAllMocks();
 });
 
 async function render(subtitle?: string, live = false) {
@@ -107,4 +110,123 @@ it("opens field details from an Info button immediately after the label", async 
   await act(async () => button.click());
   expect(document.getElementById(button.getAttribute("aria-controls")!)?.textContent)
     .toBe("Technical detail on demand.");
+});
+
+const starter = <T extends HTMLElement = HTMLButtonElement>(id: string) =>
+  container.querySelector<T>(`[data-testid="starter-${id}"]`)!;
+const action = (name: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+async function click(button: HTMLButtonElement) {
+  await act(async () => { button.click(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+}
+async function input(element: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function behavior() {
+  const schema = { groups: [{ category: "Behavior", section: "General", fields: [field("behavior.mode", "Mode")] }] };
+  const payload = { config: { chat: { starter_prompts: [{ label: "Tour", prompt: "Show me around", note: "Welcome" }] } } } as ConfigPayload;
+  client.setQueryData(queryKeys.settings, schema);
+  client.setQueryData(["config"], payload);
+  vi.spyOn(api, "settingsSchema").mockResolvedValue(schema);
+  const configRead = vi.spyOn(api, "config").mockResolvedValue(payload);
+  const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ok: true, messages: [], restart_required: [] });
+  const mount = async () => {
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><ToastProvider>
+        <SettingsCategory category="Behavior" />
+      </ToastProvider></QueryClientProvider>,
+    ));
+    await click([...container.querySelectorAll<HTMLButtonElement>(".pl-accordion__trigger")][0]);
+  };
+  await mount();
+  return { save, configRead, mount, payload };
+}
+
+it.each(["/app/", "/app/agent/member/"])("saves the shared Behavior draft to the agent at %s and refreshes config", async (url) => {
+  window.history.replaceState({}, "", url);
+  const { save, configRead, mount } = await behavior();
+  const edit = async () => {
+    await input(starter<HTMLInputElement>("label-0"), "  New tour  ");
+    await click(starter("show"));
+    await input(container.querySelector('[data-key="behavior.mode"] input')!, "careful");
+  };
+  await edit();
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("3 unsaved changes");
+  await click(action("Discard"));
+  expect(starter<HTMLInputElement>("label-0").value).toBe("Tour");
+  expect(container.querySelector<HTMLInputElement>('[data-key="behavior.mode"] input')!.value).toBe("native");
+  await edit();
+  configRead.mockResolvedValue({ config: { chat: { show_starter_prompts: false,
+    starter_prompts: [{ label: "New tour", prompt: "Show me around", note: "Welcome" }] } } } as ConfigPayload);
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  await click(action("Save & apply"));
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    "chat.starter_prompts": [{ label: "New tour", prompt: "Show me around", note: "Welcome" }],
+    "chat.show_starter_prompts": false, "behavior.mode": "careful",
+  }, "agent");
+  expect(configRead).toHaveBeenCalled();
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.settings });
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.runtime });
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("All changes saved");
+  expect(document.body.textContent).toContain("Settings saved");
+  await act(async () => root.render(null));
+  await mount();
+  expect(starter<HTMLInputElement>("label-0").value).toBe("New tour");
+});
+
+it.each(["refused", "failed"])("blocks invalid rows and preserves the draft on a %s save", async (failure) => {
+  const { save } = await behavior();
+  await input(starter<HTMLInputElement>("label-0"), " ");
+  await input(container.querySelector('[data-key="behavior.mode"] input')!, "careful");
+  expect(action("Save & apply").disabled).toBe(true);
+  await input(starter<HTMLInputElement>("label-0"), "Keep me");
+  if (failure === "refused") save.mockResolvedValue({ ok: false, messages: ["Refused"], restart_required: [] });
+  else save.mockRejectedValue(new Error("Offline"));
+  await click(action("Save & apply"));
+  expect(starter<HTMLInputElement>("label-0").value).toBe("Keep me");
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("2 unsaved changes");
+  expect(document.body.textContent).toContain("Save failed");
+  expect(document.body.textContent).not.toContain("Settings saved");
+});
+
+it("keeps the editor and Discard disabled until saved config refresh completes", async () => {
+  const { configRead, payload, save } = await behavior();
+  await click(starter("remove-0"));
+  let resolve!: (value: ConfigPayload) => void;
+  configRead.mockReturnValue(new Promise((done) => { resolve = done; }));
+  await click(action("Save & apply"));
+  expect(save).toHaveBeenCalledWith({ "chat.starter_prompts": [] }, "agent");
+  expect(starter("add").closest("fieldset")!.disabled).toBe(true);
+  expect(action("Discard").disabled).toBe(true);
+  expect(action("Save & apply").disabled).toBe(true);
+  await act(async () => resolve({ ...payload, config: { ...payload.config, chat: { starter_prompts: [] } } }));
+  await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  expect(starter("add").closest("fieldset")!.disabled).toBe(false);
+  expect(container.querySelector(".settings-save-state")?.textContent).toBe("All changes saved");
+});
+
+it("revalidates Discard while the starter accordion is closed", async () => {
+  await behavior();
+  await input(starter<HTMLInputElement>("label-0"), "");
+  await click([...container.querySelectorAll<HTMLButtonElement>(".pl-accordion__trigger")][0]);
+  await click(action("Discard"));
+  await input(container.querySelector('[data-key="behavior.mode"] input')!, "careful");
+  expect(action("Save & apply").disabled).toBe(false);
+});
+
+it("preserves the visible draft if config refresh fails and allows retry", async () => {
+  const { configRead, payload } = await behavior();
+  await input(starter<HTMLInputElement>("label-0"), "Keep this draft");
+  configRead.mockRejectedValue(new Error("Config unavailable"));
+  await click(action("Save & apply"));
+  expect(starter<HTMLInputElement>("label-0").value).toBe("Keep this draft");
+  expect(document.body.textContent).not.toContain("Settings saved");
+  expect(action("Save & apply").disabled).toBe(true);
+  configRead.mockResolvedValue(payload);
+  await click(action("Retry"));
+  expect(starter<HTMLInputElement>("label-0").value).toBe("Keep this draft");
+  expect(action("Save & apply").disabled).toBe(false);
 });
