@@ -1112,7 +1112,15 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
           ) : null}
           {discovered ? (
             discovered.length === 0 ? (
-              <Empty>No other protoAgents found on the network.</Empty>
+              <Empty
+                action={
+                  <Button variant="default" size="sm" onClick={() => void scan()} disabled={scanning}>
+                    Search again
+                  </Button>
+                }
+              >
+                No other agents found on your network.
+              </Empty>
             ) : (
               <ul className="fleet-list">
                 {discovered.map((d) => (
@@ -1538,7 +1546,7 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
         </button>
         {a.remote ? (
           // Remote agents are grouped automatically by their machine — read-only, no picker (spec).
-          <span className="fleet-remote-where">On {a.machine ?? "a paired machine"}</span>
+          <span className="fleet-remote-where">On {a.machine ?? "a paired computer"}</span>
         ) : (
           <DropdownSelect
             className="fleet-group-picker"
@@ -1663,13 +1671,20 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
       />
       <div className="stage-body">
         {blocked ? (
-          <Empty title="Managed from the host instance" description={blocked} />
+          <p className="muted">Groups are managed on the main computer.</p>
         ) : fleet.isLoading ? (
-          <Empty>Loading the fleet…</Empty>
+          <Empty>Loading agents…</Empty>
         ) : fleet.isError && !fleet.data ? (
           // The initial fleet read failed, so there is no roster to edit. Showing the empty "No
           // groups yet" state would invite an Add group that then fails silently; say so instead.
-          <Empty title="Couldn't load the fleet" description="Try again in a moment." />
+          <Empty
+            title="Couldn't load your agents"
+            action={
+              <Button variant="default" size="sm" onClick={() => void fleet.refetch()} disabled={fleet.isFetching}>
+                Try again
+              </Button>
+            }
+          />
         ) : !groupsSupported ? (
           // The hub predates the groups API (#4731) — every write here would 404/405 ("clicking Add
           // group does nothing"). Show the update note instead of the editor (copy verbatim, the
@@ -1710,8 +1725,8 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
                 </div>
                 <Badge status="neutral">{pluralAgents(membersOf("remote").length)}</Badge>
               </div>
-              <p className="fleet-gnote">Agents from paired machines are grouped automatically.</p>
-              {zone("remote", membersOf("remote"), "No paired machines yet.", true)}
+              <p className="fleet-gnote">Agents from paired computers are grouped automatically.</p>
+              {zone("remote", membersOf("remote"), "No paired computers yet.", true)}
             </Card>
           </div>
         )}
