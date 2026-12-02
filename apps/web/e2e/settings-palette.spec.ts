@@ -156,3 +156,47 @@ test("a flag-gated section's row appears — and works — once the flag is on",
   await runFirstMatch(page, "settings: secrets");
   await expect(activeSection(page)).toHaveText("Secrets");
 });
+
+/** The section id the store persisted — the id a deep link, ⌘K row and uiStore all key off. */
+const persistedSection = (page: Page) =>
+  page.evaluate(() => JSON.parse(window.localStorage.getItem("protoagent.ui") ?? "{}")?.state?.settingsSection);
+
+// Settings readability, slice 2: the regroup renamed labels and moved panes between groups, but
+// the section IDS are a persisted contract (uiStore, deep links, the desktop Launcher). One
+// representative row per group, plus the unnamed group, must still land on its own pane by
+// the id it always had.
+test("representative rows open the right panes through their unchanged section ids; Copy & move has no group hint", async ({ page }) => {
+  // Copy & move's row carries no group hint; a named group's row carries its heading.
+  await openPalette(page);
+  await searchBox(page).fill("settings: copy & move");
+  const copyRow = rows(page).filter({ hasText: "Settings: Copy & move" });
+  await expect(copyRow).toHaveCount(1);
+  await expect(copyRow.locator(".pl-cmdk-commands__hint")).toHaveCount(0);
+  await expect(copyRow).not.toContainText("undefined");
+
+  await searchBox(page).fill("settings: owner & access");
+  const accessRow = rows(page).filter({ hasText: "Settings: Owner & access" });
+  await expect(accessRow.locator(".pl-cmdk-commands__hint")).toHaveText("Access");
+  await page.keyboard.press("Escape");
+  await expect(palette(page)).toHaveCount(0);
+
+  const cases: [query: string, label: string, id: string][] = [
+    ["settings: personality", "Personality", "identity"],
+    ["settings: connectors", "Connectors", "mcp"],
+    ["settings: helper agents", "Helper agents", "subagents"],
+    ["settings: owner & access", "Owner & access", "access"],
+    ["settings: paired devices", "Paired devices", "devices"],
+    ["settings: agents", "Agents", "fleet"],
+    ["settings: usage & cost", "Usage & cost", "telemetry"],
+    ["settings: keyboard shortcuts", "Keyboard shortcuts", "keybindings"],
+    ["settings: copy & move", "Copy & move", "snapshot"],
+  ];
+  for (const [query, label, id] of cases) {
+    await runFirstMatch(page, query);
+    await expect(activeSection(page)).toHaveText(label);
+    await expect(page.locator(".settings-overlay .pl-panel-header__title").first()).toHaveText(label);
+    await expect.poll(() => persistedSection(page)).toBe(id);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".settings-overlay")).toHaveCount(0);
+  }
+});
