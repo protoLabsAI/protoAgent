@@ -8,6 +8,8 @@ on any failure, so a raise here must never be swallowed into an empty result.
 
 API keys come ONLY from env vars (``TAVILY_API_KEY`` / ``FIRECRAWL_API_KEY``) — never the
 config file. A missing key is a provider failure, not a silent skip.
+Optional SearXNG basic auth also comes only from env vars:
+``SEARXNG_BASIC_AUTH_USER`` / ``SEARXNG_BASIC_AUTH_PASS`` (both or neither).
 
 Extract clients for ``fetch_url`` (``web.extract_provider``) return markdown or raise
 so the caller can fall back to plain HTTP fetching.
@@ -15,7 +17,9 @@ so the caller can fall back to plain HTTP fetching.
 
 from __future__ import annotations
 
+import base64
 import os
+import re
 from typing import Any
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
@@ -25,6 +29,8 @@ FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape"
 
 TAVILY_KEY_ENV = "TAVILY_API_KEY"
 FIRECRAWL_KEY_ENV = "FIRECRAWL_API_KEY"
+SEARXNG_USER_ENV = "SEARXNG_BASIC_AUTH_USER"
+SEARXNG_PASS_ENV = "SEARXNG_BASIC_AUTH_PASS"
 
 _TIMEOUT_S = 20.0
 _USER_AGENT = "protoAgent/0.1 (+https://github.com/protoLabsAI/protoAgent)"
@@ -54,6 +60,29 @@ def _api_key(provider: str, env_var: str) -> str:
     return key
 
 
+def _searxng_auth():
+    import httpx
+
+    user = (os.environ.get(SEARXNG_USER_ENV) or "").strip()
+    password = (os.environ.get(SEARXNG_PASS_ENV) or "").strip()
+    if bool(user) != bool(password):
+        raise WebProviderError("searxng", f"Set both {SEARXNG_USER_ENV} and {SEARXNG_PASS_ENV}, or neither")
+    if not user:
+        return None, ()
+    credentials = f"{user}:{password}"
+    token = base64.b64encode(credentials.encode()).decode()
+    return httpx.BasicAuth(user, password), (credentials, token, password)
+
+
+def _mask_searxng(text: str, secrets: tuple[str, ...]) -> str:
+    # Mask URL userinfo even when the scheme fails validation. Redact before
+    # truncating details, so a boundary cannot leave a partial secret behind.
+    text = re.sub(r"(\b[\w+.-]+://)[^/\s]*@", r"\1***@", text)
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
 def _check_egress(provider: str, url: str) -> None:
     # The egress allowlist fetch_url honours (ADR 0008). These URLs are fixed or
     # operator-configured (never model-chosen), so with no allowlist there is nothing to
@@ -79,7 +108,10 @@ def _client(transport: Any = None):
     )
 
 
-async def _request_json(provider: str, method: str, url: str, *, transport: Any = None, **kwargs) -> Any:
+async def _request_json(
+    provider: str, method: str, url: str, *, transport: Any = None,
+    secrets: tuple[str, ...] = (), **kwargs,
+) -> Any:
     import httpx
 
     _check_egress(provider, url)
@@ -87,13 +119,27 @@ async def _request_json(provider: str, method: str, url: str, *, transport: Any 
         async with _client(transport) as client:
             resp = await client.request(method, url, **kwargs)
     except httpx.HTTPError as e:
+        if provider == "searxng":
+            detail = _mask_searxng(str(e).strip() or type(e).__name__, secrets)
+            raise WebProviderError(provider, f"request failed: {detail}") from None
         raise WebProviderError(provider, f"request failed: {str(e).strip() or type(e).__name__}") from e
     if resp.status_code >= 400:
-        detail = (resp.text or "").strip().replace("\n", " ")[:200]
+        if provider == "searxng" and resp.status_code in (401, 403):
+            reason = "basic auth credentials were rejected" if kwargs.get("auth") else "basic auth appears to be required"
+            raise WebProviderError(
+                provider, f"HTTP {resp.status_code}: instance requires authentication; {reason}. "
+                f"Check {SEARXNG_USER_ENV} and {SEARXNG_PASS_ENV}"
+            )
+        detail = resp.text or ""
+        if provider == "searxng":
+            detail = _mask_searxng(detail, secrets)
+        detail = detail.strip().replace("\n", " ")[:200]
         raise WebProviderError(provider, f"HTTP {resp.status_code}" + (f": {detail}" if detail else ""))
     try:
         return resp.json()
     except ValueError as e:
+        if provider == "searxng":
+            raise WebProviderError(provider, "response was not valid JSON") from None
         raise WebProviderError(provider, "response was not valid JSON") from e
 
 
@@ -163,18 +209,26 @@ async def firecrawl_search(query: str, max_results: int, *, transport: Any = Non
 
 
 async def searxng_search(query: str, max_results: int, base_url: str, *, transport: Any = None) -> list[dict]:
+    auth, secrets = _searxng_auth()
     base = (base_url or "").strip().rstrip("/")
     if not base:
         raise WebProviderError("searxng", "web.searxng_url is not set")
     if not (base.startswith("http://") or base.startswith("https://")):
-        raise WebProviderError("searxng", f"web.searxng_url must be http(s) — got {base!r}")
-    data = await _request_json(
-        "searxng",
-        "GET",
-        f"{base}/search",
-        params={"q": query, "format": "json"},
-        transport=transport,
-    )
+        safe_base = _mask_searxng(base, secrets)
+        raise WebProviderError("searxng", f"web.searxng_url must be http(s) — got {safe_base!r}")
+    try:
+        data = await _request_json(
+            "searxng",
+            "GET",
+            f"{base}/search",
+            params={"q": query, "format": "json"},
+            transport=transport,
+            secrets=secrets,
+            **({"auth": auth} if auth is not None else {}),
+        )
+    except Exception as e:  # Invalid URLs and egress errors also reach the fallback log.
+        reason = e.reason if isinstance(e, WebProviderError) else str(e).strip() or type(e).__name__
+        raise WebProviderError("searxng", _mask_searxng(reason, secrets)) from None
     items = data.get("results") if isinstance(data, dict) else None
     return _rows("searxng", items, ("content", "snippet"))[:max_results]
 
