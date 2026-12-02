@@ -779,33 +779,34 @@ FIELDS: list[Field] = [
         scope="host",
     ),
     # ── Knowledge / memory ───────────────────────────────────────────────────
-    Field("knowledge.top_k", "knowledge_top_k", "Knowledge recall top-k", "number", "Knowledge", minimum=1),
+    Field("knowledge.top_k", "knowledge_top_k", "Knowledge results per reply", "number", "Knowledge", minimum=1),
     # Scope filter for the auto-inject RAG search (ADR 0069 D3a).
     Field(
         "knowledge.inject_namespaces",
         "knowledge_inject_namespaces",
-        "Auto-inject namespaces",
+        "Knowledge groups used in replies",
         "string_list",
         "Knowledge",
-        "Restrict per-turn auto-injected knowledge (RAG) to chunks in these namespaces — "
-        'comma- or newline-separated; enter `""` (quoted) to match un-namespaced chunks '
-        "(a bare blank line is dropped as noise). Empty = no filter (everything is "
-        "eligible, today's behavior). Tool-driven search (memory_search for memories, "
-        "knowledge_search for ingested documents) is not affected.",
+        "Limit knowledge automatically added to replies to these groups. Separate entries with commas or "
+        "new lines. Enter two double quotation marks to include knowledge without a group; a blank line is "
+        "ignored. Leave the list empty to allow all knowledge, as before. Searches the agent requests for "
+        "memories or imported documents are not affected.",
+        info='Groups are namespaces. Enter "" for an empty namespace. Search tools: memory_search and '
+        "knowledge_search.",
     ),
     # Trust floor for the auto-inject RAG hits (ADR 0069 D8).
     Field(
         "knowledge.inject_min_trust",
         "knowledge_inject_min_trust",
-        "Auto-inject trust floor",
+        "Minimum trust for knowledge in replies",
         "number",
         "Knowledge",
-        "Minimum trust tier a knowledge chunk needs to be auto-injected into the prompt. "
-        "1 = everything (low-trust hits are only ranked below higher tiers); 2 = exclude "
-        "ingested/external content (web, YouTube, PDFs, media); 3 = operator-authored rows "
-        "only. Tool-driven search (memory_search for memories, knowledge_search for ingested documents) "
-        "is never gated — excluded content stays "
-        "reachable on demand, tier visible.",
+        "Minimum trust level for knowledge automatically added to a reply. Choose 1 to include everything, "
+        "ranking lower-trust results below higher-trust results. Choose 2 to exclude imported or outside "
+        "content, including web pages, YouTube, PDFs and media. Choose 3 to include only knowledge you "
+        "wrote. The agent can still search excluded memories and documents when needed, with their trust "
+        "level shown.",
+        info="On-demand memory_search and knowledge_search are not filtered by this setting.",
         minimum=1,
         maximum=3,
     ),
@@ -836,14 +837,13 @@ FIELDS: list[Field] = [
         "Prior-session digest",
         "select",
         "Knowledge",
-        'How the cross-session digest is chosen each turn. "newest" (default) injects '
-        "one attributed line for each of the newest sessions, exactly as before. "
-        '"relevant" injects only sessions whose content matches what was just asked '
-        '(session-search FTS, best match first), falling back to "newest" when the '
-        'query is empty or the index is unavailable. "off" injects no automatic digest '
-        "— the agent still reaches past sessions on demand via session_search / "
-        "recall_session. Whatever the policy, the current session's own summary is never "
-        'injected as a "prior" session.',
+        'Choose which past conversations to summarize for each turn. "newest", the default, adds one '
+        'attributed line for each recent conversation, as before. "relevant" includes only conversations '
+        'matching the current question, best matches first. It uses "newest" if the question is empty or '
+        'the search index is unavailable. "off" adds no automatic digest, but the agent can still search '
+        "and read past conversations when needed. The current conversation's summary is never included as a"
+        " past conversation.",
+        info="Relevant matching uses full-text session search. On-demand tools: session_search and recall_session.",
         options=["newest", "relevant", "off"],
     ),
     # Prior-session digest ceilings (ADR 0021; wired in #3308).
@@ -911,7 +911,9 @@ FIELDS: list[Field] = [
         "Weak similarity threshold",
         "number",
         "Memory",
-        "Select from the whole store only when the best top-k cosine similarity is below this value.",
+        "Select memories from the whole store only when the best result from the usual search scores below "
+        "this value.",
+        info="The score is top-k cosine similarity.",
         minimum=-1,
         maximum=1,
     ),
@@ -963,9 +965,9 @@ FIELDS: list[Field] = [
         options_source="slot_models",
         ui_hidden=True,
     ),
-    Field("memory.session_gist", "memory_session_gist", "Session gists", "bool", "Memory",
+    Field("memory.session_gist", "memory_session_gist", "Conversation summaries", "bool", "Memory",
           "Generate a short gist after a chat goes quiet and has four new messages."),
-    Field("memory.gist_idle_seconds", "memory_gist_idle_seconds", "Gist idle seconds", "number", "Memory",
+    Field("memory.gist_idle_seconds", "memory_gist_idle_seconds", "Quiet time before a summary (seconds)", "number", "Memory",
           "Quiet time before generating a session gist.", minimum=1),
     Field("memory.closed_session_days", "memory_closed_session_days", "Closed-chat digest days", "number", "Memory",
           "Keep a chat closed with “Save a summary” in the prior-sessions digest, marked closed, "
@@ -974,14 +976,14 @@ FIELDS: list[Field] = [
     Field(
         "knowledge.hot_write_confirm",
         "knowledge_hot_write_confirm",
-        "Confirm agent hot-memory writes",
+        "Require approval for always-on memory",
         "bool",
         "Knowledge",
-        "When on, the agent's memory_save and knowledge_ingest tools refuse to write "
-        'always-on memory (memory delivery "always" or knowledge domain "hot") and instruct the model '
-        "to ask you instead — only operator surfaces (the knowledge browser / memory "
-        "inspector) can put facts in front of the model every turn. Every hot write emits a "
-        "memory.hot_written event either way.",
+        "Prevent the agent from saving always-on memory and tell it to ask you instead. Only you can add "
+        "facts used in every turn, through the knowledge browser or memory inspector. Every always-on write"
+        " records an event whether this setting is on or off.",
+        info='Blocks memory_save with delivery "always" and knowledge_ingest with domain "hot". Each write emits'
+        " memory.hot_written.",
     ),
     # Tier (ADR 0041 / bd-2wu) — mirrors `skills.scope`; the commons lives at `commons.path`.
     Field(
@@ -990,9 +992,10 @@ FIELDS: list[Field] = [
         "Knowledge sharing",
         "select",
         "Knowledge",
-        "How this agent uses the knowledge base: scoped (private only) · shared (the one "
-        "box commons) · layered (read the commons ∪ private, write private, promote proven "
-        "facts up). Blank = scoped. A shared/layered fleet must share one embedding model.",
+        'Choose how this agent uses knowledge. "scoped" uses private knowledge only. "shared" uses the '
+        'shared knowledge store on this computer. "layered" reads shared and private knowledge, saves '
+        "privately, and shares proven facts. Leave blank for private knowledge only. Agents using shared or"
+        " layered knowledge must use the same embedding model.",
         options=["scoped", "shared", "layered"],
         restart=True,
     ),
@@ -1002,9 +1005,9 @@ FIELDS: list[Field] = [
         "Semantic recall (embeddings)",
         "bool",
         "Knowledge",
-        "Hybrid FTS5 + vector search via the embedding model (RRF-fused). Off = "
-        "keyword-only. Needs the gateway to serve the embedding model; falls back "
-        "to keyword search on outage.",
+        "Search by meaning as well as keywords, then combine the results. Requires the gateway to provide "
+        "the embedding model. Off, or if that model is unavailable, search uses keywords only.",
+        info="Combines FTS5 and vector search with reciprocal rank fusion (RRF).",
         restart=True,
     ),
     Field(
@@ -1024,9 +1027,10 @@ FIELDS: list[Field] = [
         "Transcription model",
         "string",
         "Knowledge",
-        "Gateway speech-to-text model for audio/video ingestion (e.g. whisper-1), via the "
-        "OpenAI-compatible /audio/transcriptions endpoint. Blank disables audio/video import. "
-        "Video needs ffmpeg on the host to extract the audio track.",
+        "Gateway speech-to-text model for importing audio and video, such as whisper-1. Leave blank to turn"
+        " off audio and video import. Importing video requires ffmpeg on this computer to extract its "
+        "audio.",
+        info="Uses the OpenAI-compatible /audio/transcriptions endpoint.",
         options_source="models",
         restart=True,
     ),
@@ -1059,21 +1063,24 @@ FIELDS: list[Field] = [
     Field(
         "knowledge.vector_k",
         "knowledge_vector_k",
-        "Hybrid candidate pool",
+        "Search candidates to combine",
         "number",
         "Knowledge",
-        "How many FTS5 + vector candidates are fused (RRF) per query before the top-k cut. "
-        "Bigger = wider recall, slightly slower.",
+        "How many keyword and meaning-based search candidates to combine before selecting the final "
+        "results. A larger pool can find more relevant knowledge but is slightly slower.",
+        info="FTS5 and vector candidates are combined with reciprocal rank fusion (RRF), before the top-k cut.",
         minimum=1,
         restart=True,
     ),
     Field(
         "knowledge.rrf_k",
         "knowledge_rrf_k",
-        "RRF constant (k)",
+        "Search rank balance",
         "number",
         "Knowledge",
-        "Reciprocal-Rank-Fusion constant. Higher flattens the rank weighting (60 is the standard default).",
+        "Control how much a result's rank affects its combined search score. Higher values reduce the "
+        "difference between ranks. The standard default is 60.",
+        info="Reciprocal rank fusion constant, k.",
         minimum=1,
         restart=True,
     ),
@@ -1083,8 +1090,10 @@ FIELDS: list[Field] = [
         "Recall relevance floor",
         "number",
         "Knowledge",
-        "Drop fused hits below this score; 0 keeps all. A floor stops off-topic turns from "
-        "injecting weak chunks — RRF scores aren't normalized, so tune empirically.",
+        "Exclude combined search results below this score, so weak matches are not added to unrelated "
+        "replies. Set 0 to keep all results. Scores do not use a fixed scale, so adjust this by checking "
+        "the results.",
+        info="RRF scores are not normalized.",
         minimum=0,
         restart=True,
     ),
@@ -1117,10 +1126,10 @@ FIELDS: list[Field] = [
         "Contextual enrichment",
         "bool",
         "Knowledge",
-        "When a document splits, prepend a one-line aux-LLM context situating each chunk in the "
-        "whole document before embedding — lifts both semantic and keyword recall (Anthropic's "
-        "Contextual Retrieval). Costs one aux call per chunk at ingest (not on the query path). "
-        "Off by default.",
+        "Before indexing a split document, ask the fast model to add one line explaining how each piece "
+        "fits the whole document. This improves meaning-based and keyword search. It costs one fast-model "
+        "call per piece during import, not during searches. Off by default.",
+        info="Uses Anthropic's Contextual Retrieval approach.",
         restart=True,
     ),
     Field(
@@ -1160,7 +1169,7 @@ FIELDS: list[Field] = [
     Field(
         "checkpoint.db_path",
         "checkpoint_db_path",
-        "Conversation history DB",
+        "Conversation history database",
         "path",
         "Knowledge",
         "SQLite path for per-session chat history (survives restarts). Blank = in-memory.",
@@ -1209,22 +1218,24 @@ FIELDS: list[Field] = [
         "History: reclaim disk after prune",
         "bool",
         "Knowledge",
-        "After a prune frees rows, truncate the WAL and incrementally vacuum so the DB file shrinks instead of "
-        "holding the freed space. A DB created before incremental vacuum (auto_vacuum=NONE) isn't fully "
-        "VACUUMed while the server runs (it would lock out writes): its freed space is reused, and it shrinks "
-        "after a one-time `PRAGMA auto_vacuum=INCREMENTAL; VACUUM;` with the server stopped — which the next "
-        "start does for you (see the setting below), or `protoagent checkpoint migrate`.",
+        "Reclaim disk space after deleting old history by shrinking the write log and database. Older "
+        "databases reuse freed space but cannot shrink while the server runs, because that would block "
+        "writes. A one-time migration with the server stopped enables shrinking. The next startup can do "
+        "this using the setting below, or you can run the history migration command.",
+        info="Truncates the WAL and uses incremental vacuum. Legacy databases have auto_vacuum=NONE. Migration "
+        "runs PRAGMA auto_vacuum=INCREMENTAL; VACUUM;. Manual command: protoagent checkpoint migrate.",
     ),
     Field(
         "checkpoint.vacuum_legacy_on_start",
         "checkpoint_vacuum_legacy_on_start",
-        "History: migrate legacy DB on start",
+        "History: migrate older database at startup",
         "bool",
         "Knowledge",
-        "At startup, before the history DB opens, migrate a DB created before incremental vacuum "
-        "(auto_vacuum=NONE) with a one-time `PRAGMA auto_vacuum=INCREMENTAL; VACUUM;` so its freed space "
-        "goes back to the disk. Only when at least half the file (or 256 MB) is free space and the disk has "
-        "room; that start takes a few extra seconds. Off = leave it (it reuses freed space but never shrinks).",
+        "At startup, before opening history, migrate an older database so it can return freed space to "
+        "disk. This happens once, only when at least half the file or 256 MB is free space and the disk has"
+        " enough room. That startup takes a few extra seconds. Off: the database keeps reusing freed space "
+        "but does not shrink.",
+        info="Converts auto_vacuum=NONE using PRAGMA auto_vacuum=INCREMENTAL; VACUUM;.",
         restart=True,
     ),
     Field(
@@ -1233,9 +1244,10 @@ FIELDS: list[Field] = [
         "History: prune on every write",
         "bool",
         "Knowledge",
-        "Apply 'keep N per session' after every checkpoint write, not only on the periodic sweep, so one long "
-        "turn can't grow a session without bound. Keeps the latest checkpoints a resume needs (and an "
-        "in-flight subagent's). Off = only the periodic sweep trims.",
+        "Apply the per-conversation history limit after every save, not only during scheduled cleanup. This"
+        " keeps one long turn from growing history without limit. Keep the latest saved states needed to "
+        "resume, including those needed by a running helper agent. Off: only scheduled cleanup trims "
+        "history.",
     ),
     Field(
         "checkpoint.offload_media",
@@ -1250,11 +1262,12 @@ FIELDS: list[Field] = [
     Field(
         "checkpoint.alert_db_mb",
         "checkpoint_alert_db_mb",
-        "History: alert when DB exceeds (MB)",
+        "History: alert when database exceeds (MB)",
         "number",
         "Knowledge",
-        "Show a warning banner when the history DB (checkpoints.db + WAL) passes this size; on a fleet hub, "
-        "also for each local member's DB. 0 = no alert.",
+        "Show a warning banner when the history database and its write log exceed this size. The managing "
+        "agent also checks each local agent's history. Set 0 for no alert.",
+        info="Size includes checkpoints.db and its WAL.",
         minimum=0,
     ),
     Field(
@@ -1272,8 +1285,8 @@ FIELDS: list[Field] = [
         "Extract semantic facts",
         "bool",
         "Knowledge",
-        "On session retirement, also distil durable facts (aux model) and "
-        "consolidate them into the store. Rides the harvest pass.",
+        "When a conversation is retired, also use the fast model to extract lasting facts and combine them "
+        "with stored knowledge. This runs as part of the conversation summary process.",
     ),
     # ── Skills (ADR 0041 tiered stores) ──────────────────────────────────────
     # `skills.scope` is the agent's own choice of how it participates in the

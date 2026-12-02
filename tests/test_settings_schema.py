@@ -481,17 +481,20 @@ def test_restart_keys_includes_plugin_fields(monkeypatch):
 
 
 def test_knowledge_help_names_memory_and_document_tools():
-    """Settings distinguish durable memory from ingested document search."""
+    """Settings distinguish durable memory from imported document search. Since
+    readability 3c the tool names live in the Info text, not the visible description."""
     groups = build_schema(LangGraphConfig())
-    descriptions = {f["key"]: f["description"] for g in groups for f in g["fields"]}
+    fields = {f["key"]: f for g in groups for f in g["fields"]}
     for key in ("knowledge.inject_namespaces", "knowledge.inject_min_trust"):
-        description = descriptions[key]
-        assert "memory_search for memories" in description
-        assert "knowledge_search for ingested documents" in description
-        assert "memory_recall" not in description
-    hot_write = descriptions["knowledge.hot_write_confirm"]
-    assert "memory_save and knowledge_ingest" in hot_write
-    assert "memory_ingest" not in hot_write
+        description, info = fields[key]["description"], fields[key]["info"]
+        assert "memories" in description and "documents" in description
+        assert "memory_search and knowledge_search" in info
+        assert "_search" not in description
+        assert "memory_recall" not in description + info
+    hot_write = fields["knowledge.hot_write_confirm"]
+    assert "memory_save" in hot_write["info"] and "knowledge_ingest" in hot_write["info"]
+    assert "memory_save" not in hot_write["description"]
+    assert "memory_ingest" not in hot_write["description"] + hot_write["info"]
 
 
 ROLE_FIELDS = [
@@ -884,6 +887,153 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "A paired phone or tablet with Limited access expires after this many days without use. It shows "
         "Expired in Paired devices. Pair it again to use it. Set 0 to never expire. Full-access devices never "
         "expire.",
+        "",
+    ),
+    # Settings readability 3c: Knowledge and memory field text.
+    (
+        "knowledge.top_k", "Knowledge results per reply",
+        "",
+        "",
+    ),
+    (
+        "knowledge.inject_namespaces", "Knowledge groups used in replies",
+        "Limit knowledge automatically added to replies to these groups. Separate entries with commas or "
+        "new lines. Enter two double quotation marks to include knowledge without a group; a blank line is "
+        "ignored. Leave the list empty to allow all knowledge, as before. Searches the agent requests for "
+        "memories or imported documents are not affected.",
+        'Groups are namespaces. Enter "" for an empty namespace. Search tools: memory_search and '
+        "knowledge_search.",
+    ),
+    (
+        "knowledge.inject_min_trust", "Minimum trust for knowledge in replies",
+        "Minimum trust level for knowledge automatically added to a reply. Choose 1 to include everything, "
+        "ranking lower-trust results below higher-trust results. Choose 2 to exclude imported or outside "
+        "content, including web pages, YouTube, PDFs and media. Choose 3 to include only knowledge you "
+        "wrote. The agent can still search excluded memories and documents when needed, with their trust "
+        "level shown.",
+        "On-demand memory_search and knowledge_search are not filtered by this setting.",
+    ),
+    (
+        "context.prior_sessions", "Prior-session digest",
+        'Choose which past conversations to summarize for each turn. "newest", the default, adds one '
+        'attributed line for each recent conversation, as before. "relevant" includes only conversations '
+        'matching the current question, best matches first. It uses "newest" if the question is empty or '
+        'the search index is unavailable. "off" adds no automatic digest, but the agent can still search '
+        "and read past conversations when needed. The current conversation's summary is never included as a"
+        " past conversation.",
+        "Relevant matching uses full-text session search. On-demand tools: session_search and recall_session.",
+    ),
+    (
+        "knowledge.hot_write_confirm", "Require approval for always-on memory",
+        "Prevent the agent from saving always-on memory and tell it to ask you instead. Only you can add "
+        "facts used in every turn, through the knowledge browser or memory inspector. Every always-on write"
+        " records an event whether this setting is on or off.",
+        'Blocks memory_save with delivery "always" and knowledge_ingest with domain "hot". Each write emits'
+        " memory.hot_written.",
+    ),
+    (
+        "knowledge.scope", "Knowledge sharing",
+        'Choose how this agent uses knowledge. "scoped" uses private knowledge only. "shared" uses the '
+        'shared knowledge store on this computer. "layered" reads shared and private knowledge, saves '
+        "privately, and shares proven facts. Leave blank for private knowledge only. Agents using shared or"
+        " layered knowledge must use the same embedding model.",
+        "",
+    ),
+    (
+        "knowledge.embeddings", "Semantic recall (embeddings)",
+        "Search by meaning as well as keywords, then combine the results. Requires the gateway to provide "
+        "the embedding model. Off, or if that model is unavailable, search uses keywords only.",
+        "Combines FTS5 and vector search with reciprocal rank fusion (RRF).",
+    ),
+    (
+        "knowledge.transcribe_model", "Transcription model",
+        "Gateway speech-to-text model for importing audio and video, such as whisper-1. Leave blank to turn"
+        " off audio and video import. Importing video requires ffmpeg on this computer to extract its "
+        "audio.",
+        "Uses the OpenAI-compatible /audio/transcriptions endpoint.",
+    ),
+    (
+        "knowledge.vector_k", "Search candidates to combine",
+        "How many keyword and meaning-based search candidates to combine before selecting the final "
+        "results. A larger pool can find more relevant knowledge but is slightly slower.",
+        "FTS5 and vector candidates are combined with reciprocal rank fusion (RRF), before the top-k cut.",
+    ),
+    (
+        "knowledge.rrf_k", "Search rank balance",
+        "Control how much a result's rank affects its combined search score. Higher values reduce the "
+        "difference between ranks. The standard default is 60.",
+        "Reciprocal rank fusion constant, k.",
+    ),
+    (
+        "knowledge.min_score", "Recall relevance floor",
+        "Exclude combined search results below this score, so weak matches are not added to unrelated "
+        "replies. Set 0 to keep all results. Scores do not use a fixed scale, so adjust this by checking "
+        "the results.",
+        "RRF scores are not normalized.",
+    ),
+    (
+        "knowledge.contextual_enrichment", "Contextual enrichment",
+        "Before indexing a split document, ask the fast model to add one line explaining how each piece "
+        "fits the whole document. This improves meaning-based and keyword search. It costs one fast-model "
+        "call per piece during import, not during searches. Off by default.",
+        "Uses Anthropic's Contextual Retrieval approach.",
+    ),
+    (
+        "checkpoint.db_path", "Conversation history database",
+        "SQLite path for per-session chat history (survives restarts). Blank = in-memory.",
+        "",
+    ),
+    (
+        "checkpoint.vacuum", "History: reclaim disk after prune",
+        "Reclaim disk space after deleting old history by shrinking the write log and database. Older "
+        "databases reuse freed space but cannot shrink while the server runs, because that would block "
+        "writes. A one-time migration with the server stopped enables shrinking. The next startup can do "
+        "this using the setting below, or you can run the history migration command.",
+        "Truncates the WAL and uses incremental vacuum. Legacy databases have auto_vacuum=NONE. Migration "
+        "runs PRAGMA auto_vacuum=INCREMENTAL; VACUUM;. Manual command: protoagent checkpoint migrate.",
+    ),
+    (
+        "checkpoint.vacuum_legacy_on_start", "History: migrate older database at startup",
+        "At startup, before opening history, migrate an older database so it can return freed space to "
+        "disk. This happens once, only when at least half the file or 256 MB is free space and the disk has"
+        " enough room. That startup takes a few extra seconds. Off: the database keeps reusing freed space "
+        "but does not shrink.",
+        "Converts auto_vacuum=NONE using PRAGMA auto_vacuum=INCREMENTAL; VACUUM;.",
+    ),
+    (
+        "checkpoint.prune_on_write", "History: prune on every write",
+        "Apply the per-conversation history limit after every save, not only during scheduled cleanup. This"
+        " keeps one long turn from growing history without limit. Keep the latest saved states needed to "
+        "resume, including those needed by a running helper agent. Off: only scheduled cleanup trims "
+        "history.",
+        "",
+    ),
+    (
+        "checkpoint.alert_db_mb", "History: alert when database exceeds (MB)",
+        "Show a warning banner when the history database and its write log exceed this size. The managing "
+        "agent also checks each local agent's history. Set 0 for no alert.",
+        "Size includes checkpoints.db and its WAL.",
+    ),
+    (
+        "knowledge.facts", "Extract semantic facts",
+        "When a conversation is retired, also use the fast model to extract lasting facts and combine them "
+        "with stored knowledge. This runs as part of the conversation summary process.",
+        "",
+    ),
+    (
+        "memory.whole_store_weak_score", "Weak similarity threshold",
+        "Select memories from the whole store only when the best result from the usual search scores below "
+        "this value.",
+        "The score is top-k cosine similarity.",
+    ),
+    (
+        "memory.session_gist", "Conversation summaries",
+        "Generate a short gist after a chat goes quiet and has four new messages.",
+        "",
+    ),
+    (
+        "memory.gist_idle_seconds", "Quiet time before a summary (seconds)",
+        "Quiet time before generating a session gist.",
         "",
     ),
 ])
