@@ -86,6 +86,7 @@ class DelegateRegistry:
         project=None,
         fresh_session: bool = False,
         summary: str = "",
+        join_task_id: str | None = None,
     ) -> str:
         """Dispatch ``query`` to the named delegate.
 
@@ -114,7 +115,9 @@ class DelegateRegistry:
         only the workdir changes, on a per-call copy — and, unmanaged, hands back the
         change summary its ``return_diff`` allows. Any other type is refused. Falls back
         to the scope ``projects.project_scope`` bound, for the room path that reaches here
-        through host-free ``graph/mention_op``."""
+        through host-free ``graph/mention_op``.
+        ``join_task_id`` (a2a only, #5913) sends into the conversation of that earlier peer
+        task — how an amendment reaches the request it amends instead of running beside it."""
         from . import conversations, projects
 
         d = self._items.get(name)
@@ -213,6 +216,9 @@ class DelegateRegistry:
                     # Only the a2a adapter builds outgoing provenance; the summary rides it as
                     # the thread title. Other adapter signatures don't take it.
                     **({"summary": summary} if summary and d.type == "a2a" else {}),
+                    # An amendment joins the conversation of the a2a task it amends (#5913);
+                    # no other adapter has a peer-side conversation to join.
+                    **({"join_task_id": join_task_id} if join_task_id and d.type == "a2a" else {}),
                 )
             except asyncio.CancelledError:
                 raise
@@ -230,6 +236,17 @@ class DelegateRegistry:
 
             record_dispatch_success(d.name)
             return reply
+
+    async def joinable(self, name: str, task_id: str) -> bool:
+        """Whether an amendment to the named delegate's task ``task_id`` would join that
+        task's conversation (#5913). Only an a2a peer has one; any failure reads as no."""
+        d = self._items.get(name)
+        if d is None or d.type != "a2a" or not str(task_id or "").strip():
+            return False
+        try:
+            return bool(await ADAPTERS["a2a"].joinable(d, str(task_id)))
+        except Exception:  # noqa: BLE001 — a failed look-ahead keeps the caller's normal routing
+            return False
 
     def recording_session(self, session_id: str):
         """Context manager binding the originating chat session for the a2a continuity that
