@@ -757,8 +757,137 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "One model, or a list to try in order. Leave blank to use the main model.",
         "Inherits the main role.",
     ),
+    (
+        "compaction.trigger", "Trigger",
+        "Choose a share of the model's context window, a token count, or a message count. A share requires a "
+        "known context-window size.",
+        "Value formats: fraction:0.8, tokens:120000, or messages:80.",
+    ),
+    (
+        "compaction.max_tokens", "Token ceiling",
+        "Summarize history when it reaches this token count or the chosen trigger, whichever comes first. "
+        "This prevents a model with a one-million-token window from waiting until 800,000 tokens. Set 0 for "
+        "no separate ceiling.",
+        "",
+    ),
+    (
+        "compaction.system_thread_max_tokens", "System-thread token ceiling",
+        "Use a lower token ceiling for background system conversations, such as scheduled activity checks. "
+        "Summarize when this ceiling or the chosen trigger is reached, whichever comes first, to keep their "
+        "context small. Chat conversations are unaffected. Set 0 for no separate background ceiling.",
+        "Applies only to system:* threads, including system:activity.",
+    ),
+    (
+        "watches.enabled", "Enable watches",
+        "Let the agent create, list, update and clear watches to monitor several outside conditions at once. "
+        "Turning this off does not delete saved watches. Watches created by you or a plugin are still "
+        "checked.",
+        "Enables create_watch, list_watches, update_watch and clear_watch.",
+    ),
+    (
+        "watches.interval", "Poll cadence (seconds)",
+        "How often the background check verifies active watches. Each watch's own interval sets its minimum "
+        "time between checks. Values below 5 seconds are raised to 5 seconds.",
+        "Per-watch interval key: interval_s.",
+    ),
+    (
+        "watches.keep_terminal_h", "Keep finished watches (hours)",
+        "How long a completed or expired watch stays listed before a background check deletes it. Set 0 to "
+        "keep it forever. Earlier versions kept every watch forever, so lists could grow without limit during "
+        "repeated monitoring.",
+        "",
+    ),
+    (
+        "self_improvement.enabled", "Enable self-improvement reviews",
+        "After a goal or tracked task finishes, review the conversation for lasting improvements to "
+        "Personality and skills. Requires the scheduler; runtime status warns if it is unavailable. Off by "
+        "default. Automatic modes let the agent make lasting changes to itself. Proposal mode restricts the "
+        "tools it can use.",
+        "Requires middleware.scheduler.",
+    ),
+    (
+        "self_improvement.soul_md", "Personality changes",
+        "How a self-improvement review handles worthwhile changes to Personality.",
+        "Personality is stored in SOUL.md.",
+    ),
+    (
+        "self_improvement.skills", "Skill changes",
+        "How a self-improvement review handles creating, updating and deleting skills. Automatic writes are "
+        "blocked for shared stores without separate layers, because their change history would stay private "
+        "to one agent and could not support shared rollback.",
+        "",
+    ),
+    (
+        "self_improvement.distillation", "Post-goal review",
+        "After a goal finishes, choose whether reviews are off, only propose changes, or apply changes "
+        "allowed by the settings above.",
+        "",
+    ),
+    (
+        "middleware.knowledge", "Use knowledge in replies",
+        "",
+        "",
+    ),
+    (
+        "middleware.memory", "Use memory in replies",
+        "",
+        "",
+    ),
+    (
+        "middleware.audit", "Record an activity log",
+        "",
+        "",
+    ),
+    (
+        "quiet_hours.enabled", "Enable quiet hours",
+        "Hold routine notifications for one digest. Urgent notifications and questions still arrive "
+        "immediately.",
+        "",
+    ),
+    (
+        "push.all_notices", "Push every notification",
+        "Off: only questions and urgent notifications reach your devices. On: every notification does.",
+        "",
+    ),
+    (
+        "web.search_provider", "Search provider",
+        "Where the agent sends web searches. Tavily and Firecrawl use API keys from environment variables. If "
+        "the chosen provider fails, DuckDuckGo answers instead.",
+        "Tool: web_search. Environment variables: TAVILY_API_KEY and FIRECRAWL_API_KEY.",
+    ),
+    (
+        "web.searxng_url", "SearXNG URL",
+        "Base URL of the SearXNG service you run.",
+        "",
+    ),
+    (
+        "spend_cap.daily_cost_soft_limit", "Daily cost soft limit (USD)",
+        "Send one notification a day when unattended cost passes this amount, before the hard limit pauses "
+        "work. Set 0 for no notification.",
+        "",
+    ),
+    (
+        "spend_cap.daily_token_soft_limit", "Daily token soft limit",
+        "Send one notification a day when unattended token use passes this count, before the hard limit "
+        "pauses work. Set 0 for no notification.",
+        "",
+    ),
+    (
+        "background.auto_resume", "Push-resume on completion",
+        "When a background job finishes, immediately start a turn in its original conversation so the agent "
+        "reviews the report and briefs you. Off: the report waits until you start the next turn in that "
+        "conversation.",
+        "Design reference: ADR 0070.",
+    ),
+    (
+        "devices.idle_ttl_days", "Paired device idle expiry (days)",
+        "A paired phone or tablet with Limited access expires after this many days without use. It shows "
+        "Expired in Paired devices. Pair it again to use it. Set 0 to never expire. Full-access devices never "
+        "expire.",
+        "",
+    ),
 ])
-def test_model_pane_field_copy(key, label, description, info):
+def test_settings_pane_field_copy(key, label, description, info):
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
     field = fields[key]
     assert field["label"] == label
