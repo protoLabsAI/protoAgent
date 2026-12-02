@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
 import { api, is401, isColdStart } from "./api";
 import { applyAgentTheme, persistedThemeIsForCurrentAgent } from "./agentTheme";
+import { onTopic } from "./events";
 
 /** Retry policy for the theme fetch (#1916): ride out COLD-START failures, give up on
  *  everything else. On FIRST load of a fleet slug window the focused agent may still be
@@ -23,7 +24,18 @@ export function themeQueryRetry(failureCount: number, error: unknown): boolean {
 // theme as soon as its fetch lands (riding out a cold agent via themeQueryRetry, #1916) and
 // a switch — a full page load in slug routing — is just another boot apply.
 export function useActiveTheme() {
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["theme"], queryFn: () => api.getTheme(), retry: themeQueryRetry, staleTime: 2_000 });
+  // The agent changed its own theme (`set_theme`, src/tools/theme_tools.py): adopt the blob the
+  // event carries so the console repaints now, then refetch in case the event was a replay.
+  useEffect(
+    () =>
+      onTopic("theme.changed", (data) => {
+        qc.setQueryData(["theme"], { theme: data.theme ?? null });
+        void qc.invalidateQueries({ queryKey: ["theme"] });
+      }),
+    [qc],
+  );
   const applied = useRef<string | null>(null);
   const first = useRef(true);
   useEffect(() => {
