@@ -1,0 +1,1 @@
+- **An amendment no longer runs alongside the request it corrects**: `delegate_to(amends=…)` to an agent now goes into the same conversation as the earlier request. If the agent is still working on that request, the correction waits for that turn to finish and is handled next, with its history, instead of starting a second run on the same work (#5913).

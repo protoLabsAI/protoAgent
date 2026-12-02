@@ -171,8 +171,8 @@ def _amendment_root(store, job):
     return root
 
 
-def _amendment_preamble(target: str, amends: str) -> tuple[str, str]:
-    """``(error, preamble)`` for ``delegate_to(amends=<job id>)`` (#5053).
+def _amendment_preamble(target: str, amends: str) -> tuple[str, str, str]:
+    """``(error, preamble, peer task id)`` for ``delegate_to(amends=<job id>)`` (#5053).
 
     A background delegation opens its own peer context, so a peer that receives "fold this
     in" has no way to find what "this" amends — and if the earlier request failed on its
@@ -188,17 +188,23 @@ def _amendment_preamble(target: str, amends: str) -> tuple[str, str]:
     job = store.get(amends) if store is not None else None
     if job is None or job.subagent_type != "delegate":
         return (f"Error: `amends` names no background delegation {amends!r} — pass the `bg-…` "
-                "job id the earlier delegate_to(background=True) returned.", "")
+                "job id the earlier delegate_to(background=True) returned.", "", "")
     if job.result_author and job.result_author != target:
-        return (f"Error: job {amends!r} was sent to {job.result_author!r}, not {target!r}.", "")
+        return (f"Error: job {amends!r} was sent to {job.result_author!r}, not {target!r}.", "", "")
     root = _amendment_root(store, job)
     preamble = f"[Amendment: this amends my earlier request to you ({_request_ref(job)}). "
     if root is not None:
         # A chain (#5053 follow-up): the parent is what this changes, but it was itself an
         # amendment — the brief the peer must find is the ROOT, so name both.
         preamble += f"That request was itself an amendment; the original brief was {_request_ref(root)}. "
-    preamble += "If you have no record of these requests, say so plainly rather than guessing.]\n\n"
-    return "", preamble
+    preamble += (
+        "If you already acted on that request, reconcile what you did with this change rather "
+        "than starting the work again. If you have no record of these requests, say so plainly "
+        "rather than guessing.]\n\n"
+    )
+    # The peer task the amendment joins (#5913): the request it amends, which is where the
+    # peer's conversation about this work lives. Empty when the peer never acknowledged it.
+    return "", preamble, str(job.peer_task_id or "")
 
 
 def _build_delegate_to(registry: DelegateRegistry):
@@ -297,7 +303,12 @@ def _build_delegate_to(registry: DelegateRegistry):
                 target that this one corrects or extends. The delegate is told which of
                 its tasks this amends and how that request stands (still running, failed,
                 answered), so it can fold the change in — or tell you it never got the
-                original. Leave empty for a new request.
+                original. On an agent delegate the amendment is sent into the SAME
+                conversation as that request: if the delegate is still working on it, the
+                amendment waits for that turn to finish and is handled next, with its
+                history, rather than running alongside it. Use this — never a second plain
+                delegation — to correct work that is still in flight. Leave empty for a new
+                request.
         """
         if not str(query).strip() and not (
             str(resume_task_id or "").strip() and registry.get(target) is not None
@@ -313,8 +324,9 @@ def _build_delegate_to(registry: DelegateRegistry):
         # The request the agent wrote, kept apart from any amendment preamble: it is what the
         # job records and titles, so a later amendment quotes real words (#5053 follow-up).
         request = str(query)
+        join_task_id = ""
         if amends:
-            error, preamble = _amendment_preamble(target, amends)
+            error, preamble, join_task_id = _amendment_preamble(target, amends)
             if error:
                 return error
             query = preamble + request
@@ -370,6 +382,7 @@ def _build_delegate_to(registry: DelegateRegistry):
                 force=force,
                 amends=amends,
                 request=request,
+                join_task_id=join_task_id,
             )
         from graph.delegate_progress import progress_sink
 
@@ -395,6 +408,7 @@ def _build_delegate_to(registry: DelegateRegistry):
                     timeout=timeout_s,
                     project=scope,
                     fresh_session=bool(fresh_session),
+                    join_task_id=join_task_id,
                 )
         except DelegateError as exc:
             # A stopped member of THIS box's fleet is recoverable: ask, start, retry.
@@ -709,6 +723,7 @@ async def _dispatch_into_room(
     timeout: float | None = None,
     project=None,
     fresh_session: bool = False,
+    join_task_id: str = "",
 ) -> str | Command:
     """Dispatch a foreground delegation and atomically add it to the room (#3102).
 
@@ -730,6 +745,8 @@ async def _dispatch_into_room(
     """
     async def plain() -> str:
         extra = {"fresh_session": True} if fresh_session and not resume_task_id else {}
+        if join_task_id:
+            extra["join_task_id"] = join_task_id
         if project is not None:
             return await registry.dispatch(
                 target, query, item_id=item_id, resume_task_id=resume_task_id, timeout=timeout, project=project, **extra
@@ -740,7 +757,8 @@ async def _dispatch_into_room(
 
     # These identities have dispatch semantics the room helper deliberately does not
     # own. Preserve the managed-git claim and parked-task continuation exactly.
-    if item_id or resume_task_id or fresh_session:
+    # An amendment joins the conversation of the task it amends (#5913), not the room's.
+    if item_id or resume_task_id or fresh_session or join_task_id:
         return await plain()
     try:
         from graph.mention_op import catchup_caps, dispatch_into_room
@@ -843,6 +861,7 @@ async def _spawn_background_delegation(
     force: bool = False,
     amends: str = "",
     request: str = "",
+    join_task_id: str = "",
 ) -> str:
     """Run a delegation as a detached background job (ADR 0050): return a handle now and
     drain the delegate's reply back into the spawning session on completion — the same
@@ -871,6 +890,10 @@ async def _spawn_background_delegation(
     except Exception:  # noqa: BLE001 — no runtime state (e.g. a unit test) → inline
         mgr = None
     extra = {"project": project} if project is not None else {}
+    if join_task_id:
+        # An amendment goes into the conversation of the request it amends (#5913), so the
+        # peer queues it behind that turn instead of running both at once on the same work.
+        extra["join_task_id"] = join_task_id
     # Only ACP consumes this policy; explicit task resumes retain their identity.
     if registry.get(target).type == "acp" and not resume_task_id:
         extra["fresh_session"] = True if fresh_session is None else fresh_session
