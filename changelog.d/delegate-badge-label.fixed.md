@@ -1,0 +1,1 @@
+- **A local agent the main agent hands work to is labelled "Delegate" again**: the Agents list in Settings called it "Outside agent", which read as though it ran somewhere else.

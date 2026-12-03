@@ -502,7 +502,7 @@ test("a member that IS a delegate can be unlinked from its row (#2266)", async (
 
   await openAgents(page);
   const ava = page.locator(".fleet-row", { hasText: "ava" });
-  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Outside agent"); // the state badge
+  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Delegate"); // the state badge
   await ava.getByRole("button", { name: "Stop handing work to ava" }).click();
 
   await expect.poll(() => deleted).toBe("ava"); // removal lands on the FOCUSED agent's registry
