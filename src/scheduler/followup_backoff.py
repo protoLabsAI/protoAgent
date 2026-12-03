@@ -189,6 +189,27 @@ def still_waiting(origin_session: str) -> bool | None:
     return fn(origin_session)
 
 
+# Job generations whose follow-up backoff an EDIT cleared (``LocalScheduler.update_job``),
+# not yet seen by the delivery side. Only an edit restarts the unchanged-run streak: the
+# gate's own clears (the chat started or stopped waiting) must leave it alone.
+_EDITED: set[tuple[str, str]] = set()
+
+
+def mark_edited(job_id: str, generation: str) -> None:
+    """Record that ``job_id``'s ``generation`` was edited, for :func:`take_edited`."""
+    with _lock:
+        _EDITED.add((job_id, generation))
+
+
+def take_edited(job_id: str, generation: str) -> bool:
+    """Whether the job was edited since the last call — and forget it (read once)."""
+    with _lock:
+        if (job_id, generation) in _EDITED:
+            _EDITED.discard((job_id, generation))
+            return True
+        return False
+
+
 def clear(job_id: str, generation: str | None = None) -> None:
     """Drop the backoff for a job. With ``generation`` given, drop only that generation;
     with ``None``, drop every generation of the id."""
@@ -212,5 +233,6 @@ def clear_all() -> None:
     with _lock:
         _BACKOFF.clear()
         _KIND.clear()
+        _EDITED.clear()
         _stores.clear()
         _waiting_check = None

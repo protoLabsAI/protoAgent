@@ -918,6 +918,7 @@ class LocalScheduler:
             from scheduler import followup_backoff
 
             followup_backoff.clear(job_id, row["created_at"])
+            followup_backoff.mark_edited(job_id, row["created_at"])
         except Exception:  # noqa: BLE001 — a registry hiccup never fails the edit
             log.exception("[scheduler] could not clear follow-up backoff on edit of %s", job_id)
         return _row_to_job(row)

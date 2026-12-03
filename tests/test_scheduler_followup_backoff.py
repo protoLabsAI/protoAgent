@@ -28,7 +28,6 @@ def _fresh_state(monkeypatch):
     # All the backoff state is in-process module state — isolate every piece per test.
     monkeypatch.setattr(a2a, "_SCHEDULED_CARD_HASHES", {})
     monkeypatch.setattr(a2a, "_SCHEDULED_UNCHANGED_RUNS", {})
-    monkeypatch.setattr(a2a, "_IDLE_ARMED", set())
     followup_backoff.clear_all()
     yield
     followup_backoff.clear_all()
@@ -195,9 +194,23 @@ def test_editing_an_idle_job_restarts_its_quiet_streak(monkeypatch, _events):
         _run(text="NO_UPDATE")
     assert _hours_left() > 23
     followup_backoff.clear("job-1", "")  # what update_job does
+    followup_backoff.mark_edited("job-1", "")
     _run(text="NO_UPDATE")
     assert followup_backoff.backoff_until("job-1", "") is None
     assert a2a._SCHEDULED_UNCHANGED_RUNS["job-1"] == ("", 1)
+
+
+def test_the_gate_clearing_an_idle_backoff_keeps_the_streak(monkeypatch, _events):
+    # Review r2: the gate clears an idle backoff when the chat starts waiting. That is not an
+    # edit, so the streak holds and the next quiet run posts the waiting card at once.
+    tasks = _FakeTasks()
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=tasks, decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER):
+        _run(text="NO_UPDATE")
+    followup_backoff.clear("job-1", "")  # what the gate does when the chat starts waiting
+    tasks._waiting_for = "chat-42"
+    _run(text="NO_UPDATE")
+    assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
 
 
 def test_idle_backoff_gate_clears_when_the_chat_starts_waiting(tmp_path):
