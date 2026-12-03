@@ -1,5 +1,13 @@
 [
   {
+    "version": "v0.266.1",
+    "date": "2026-12-03",
+    "changes": [
+      "A recurring job can run on Tuesdays, Thursdays or Saturdays, or in October (#5933)",
+      "A local agent the main agent hands work to is labelled \"Delegate\" again (#5932)"
+    ]
+  },
+  {
     "version": "v0.266.0",
     "date": "2026-12-03",
     "changes": [

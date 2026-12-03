@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.266.1] - 2026-12-03
+
+### Fixed
+- **A recurring job can run on Tuesdays, Thursdays or Saturdays, or in October (#5933)**: a cron schedule that names a day or month with a capital T in it (`0 9 * * TUE`, `0 9 * OCT *`) was mistaken for a one-off date and failed to schedule (#5901).
+
+- **A local agent the main agent hands work to is labelled "Delegate" again (#5932)**: the Agents list in Settings called it "Outside agent", which read as though it ran somewhere else.
+
 ## [0.266.0] - 2026-12-03
 
 ### Added
