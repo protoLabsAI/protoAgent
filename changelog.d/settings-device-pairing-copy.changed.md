@@ -1,1 +1,0 @@
-- **Clearer device and agent pairing instructions.** Settings uses plain language for connected devices and paired agents, with the optional pairing command behind an Info button.

@@ -1,1 +1,0 @@
-- **Web tools suggest available recovery options.** Blocked or nearly empty HTML fetches point to registered browser tools, and exhausted DuckDuckGo searches explain how to configure a keyed search provider.

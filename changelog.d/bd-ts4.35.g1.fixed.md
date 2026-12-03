@@ -1,1 +1,0 @@
-- **Paired devices undo guidance names Listening address.** Verified the undo sentence and its Info explanation against the current setting label for both current and older servers.

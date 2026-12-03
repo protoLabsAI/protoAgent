@@ -1,1 +1,0 @@
-- **Settings readability: plain-word text for checking, restarting and keeping agents running.** The managing-agent restart, health monitoring, discovery and keep-warm settings now read in plain words, with technical detail such as the mDNS service, LRU eviction and environment fallbacks moved to each setting's Info. Keys, types, scopes, limits and restart behavior are unchanged.
