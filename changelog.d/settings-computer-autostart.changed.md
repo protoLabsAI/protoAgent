@@ -1,0 +1,1 @@
+- **Manage agent startup in Computer settings.** Local agents’ automatic-start switches now appear together after the computer settings fields instead of on roster rows, and changes still save immediately.

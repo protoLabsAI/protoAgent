@@ -34,6 +34,7 @@ export function QuickSetting({
   deepLink,
   summaryKey,
   showLabel,
+  children,
 }: {
   keys: string[];
   title?: string;
@@ -50,6 +51,7 @@ export function QuickSetting({
    * text. Its accessible name comes from that text (WCAG 2.5.3 label-in-name), so no
    * aria-label/title override is applied — `label` is ignored in this mode. */
   showLabel?: boolean;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   // The DS Dialog traps focus while open but never returns it to the opener on close (and
@@ -98,7 +100,9 @@ export function QuickSetting({
         </Button>
       )}
       {open ? (
-        <QuickSettingDialog keys={keys} title={title} deepLink={deepLink} onClose={() => setOpen(false)} />
+        <QuickSettingDialog keys={keys} title={title} deepLink={deepLink} onClose={() => setOpen(false)}>
+          {children}
+        </QuickSettingDialog>
       ) : null}
     </>
   );
@@ -109,11 +113,13 @@ function QuickSettingDialog({
   title,
   deepLink,
   onClose,
+  children,
 }: {
   keys: string[];
   title: string;
   deepLink?: () => void;
   onClose: () => void;
+  children?: ReactNode;
 }) {
   const queryClient = useQueryClient();
   const schema = useQuery(settingsSchemaQuery());
@@ -209,7 +215,7 @@ function QuickSettingDialog({
     >
       {schema.isLoading ? (
         <p className="muted">Loading…</p>
-      ) : !visibleFields.length ? (
+      ) : !visibleFields.length && !children ? (
         // Covers both "no such keys" and "every key here is gated off right now" — either
         // way there is nothing operable to show, and an empty dialog would be a lie.
         <p className="muted">Nothing to configure here.</p>
@@ -234,6 +240,7 @@ function QuickSettingDialog({
               </div>
             </div>
           ))}
+          {children}
         </div>
       )}
     </Dialog>

@@ -360,6 +360,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
   });
 
   const agents = fleet.data?.agents ?? [];
+  const localAgents = agents.filter((a) => !a.host && !a.remote);
   const orderIds = fleetOrderIds(agents); // the complete immutable-id order (drag + move payload)
   const autostartRoster = fleetAutostartRoster(hostSettings.data?.groups);
   const autostartAvailable = Boolean(
@@ -695,7 +696,24 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
             <QuickSetting keys={BOX_RUNTIME_KEYS} title="Network & ports" icon={<Server size={15} />} showLabel />
             {/* This computer's settings — sign-in start, stay awake, memory limit, agent
                 health checks and restarts — in one labelled place (slice 6c). */}
-            <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" icon={<Monitor size={15} />} showLabel />
+            <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" icon={<Monitor size={15} />} showLabel>
+              {autostartAvailable ? (
+                <div role="group" aria-labelledby="computer-autostart-heading">
+                  <h3 id="computer-autostart-heading">Start when this computer starts</h3>
+                  <p className="muted">The managing agent starts these agents each time it starts. Changes save right away.</p>
+                  {localAgents.length ? localAgents.map((a) => (
+                    <Switch
+                      key={a.id}
+                      label={a.name}
+                      className="fleet-autostart-toggle"
+                      checked={memberAutostarts(autostartRoster, a)}
+                      disabled={autostart.isPending}
+                      onCheckedChange={(enabled) => autostart.mutate({ agent: a, enabled })}
+                    />
+                  )) : <p className="muted">No other agents on this computer yet.</p>}
+                </div>
+              ) : null}
+            </QuickSetting>
             {/* The group editor (docs/design/fleet-switcher-groups.md): organize the switcher into
                 sections. A sibling view of the roster, so it rides the same FleetSurface toggle. */}
             {onGroups ? (
@@ -909,17 +927,6 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                     ) : null}
                   </div>
                   <div className="fleet-row-actions">
-                    {/* Boot autostart is a hub-owned process policy, so it applies only to
-                        local workspace members — never the hub itself or a remote peer. */}
-                    {!a.host && !a.remote ? (
-                      <Switch
-                        className="fleet-autostart-toggle"
-                        checked={memberAutostarts(autostartRoster, a)}
-                        disabled={!autostartAvailable || autostart.isPending}
-                        onCheckedChange={(enabled) => autostart.mutate({ agent: a, enabled })}
-                        label="Start on boot"
-                      />
-                    ) : null}
                     {/* Add as a delegate of the focused agent → enables delegate_to flows. Any
                         agent but the one you're on (it can't delegate to itself). */}
                     {!isActive ? (
