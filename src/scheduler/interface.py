@@ -233,9 +233,10 @@ def is_cron(schedule: str) -> bool:
 
 
 def _looks_like_iso(schedule: str) -> bool:
-    # ISO datetimes contain ``-`` and either ``T`` or a space between
-    # date and time. Cron has neither in the first field.
-    return "T" in schedule or _has_iso_date_prefix(schedule)
+    # An ISO datetime starts with a ``YYYY-MM-DD`` date (then ``T`` or a space before the
+    # time). A bare ``T`` anywhere is NOT a signal: cron names days and months with one —
+    # TUE, THU, SAT, OCT, SEPT — and ``0 9 * * TUE`` must stay a cron (#5901).
+    return _has_iso_date_prefix(schedule)
 
 
 def _has_iso_date_prefix(schedule: str) -> bool:
