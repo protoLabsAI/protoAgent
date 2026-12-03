@@ -265,7 +265,7 @@ export function fleetRowBadges(
   if (auth) badges.push({ key: "status", label: auth.label, status: auth.status, title: auth.title });
   if (a.host) badges.push({ key: "main", label: "Main", status: "neutral", title: "The main agent on this computer" });
   else if (a.remote) badges.push({ key: "remote", label: "Remote", status: "neutral", title: "An agent on another computer, paired with this one" });
-  else if (isDelegate) badges.push({ key: "delegate", label: "Outside agent", status: "info", title: "This agent can hand work to it" });
+  else if (isDelegate) badges.push({ key: "delegate", label: "Delegate", status: "info", title: "This agent can hand work to it" });
   return badges;
 }
 
