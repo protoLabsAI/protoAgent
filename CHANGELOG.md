@@ -15,6 +15,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.266.0] - 2026-12-03
+
+### Added
+- **execute_code tool calls accept positional arguments (#5910).** Inside an `execute_code` script, `tools.fetch_url("https://x", 100)` now binds positional values onto the tool's parameters in the order its signature lists them, instead of failing with "_proxy() takes 0 positional arguments". Too many positional values, or a parameter passed both positionally and by keyword, raises a `RuntimeError` naming the tool and its parameters. Keyword calls are unchanged, and `tools("name", ...)` gets the same support in both the one-shot runner and the persistent kernel.
+
+- **SearXNG search supports optional basic authentication (#5914).** Read credentials from `SEARXNG_BASIC_AUTH_USER` and `SEARXNG_BASIC_AUTH_PASS`, explain authentication failures, and redact credentials from provider errors.
+
+### Changed
+- **Agents shows labelled "Network & ports" and "Computer settings" buttons (#5924).** The Agents header's network chip is now a visible "Network & ports" button, and a new "Computer settings" button gathers start at sign-in, stay awake, the memory limit, and the agent health-check and restart settings (previously shown nowhere in the app) in one dialog. Each field still saves to its own layer, and focus returns to the opening button when the dialog closes.
+
+- **Agents pane empty and error states offer a next step (#5927).** When a network search finds no other agents, a "Search again" button runs it again; when the group editor can't load your agents, a "Try again" button reloads them. On an agent's own console the group editor now says "Groups are managed on the main computer." in one line instead of an empty card, and remaining "paired machine" and "fleet" wording reads "paired computer" and "agents".
+
+- **Behavior settings focus on agent behavior (#5925).** Runtime settings now use the Box category and remain editable through Agents ▸ Computer settings.
+
+- **Paired devices speaks in plain words when you connect a phone or another agent (#5906).** The pairing, public-address, restart and "make this agent reachable" notices in Settings ▸ Devices no longer mention localhost, 127.0.0.1, a tailnet, the console or the Fleet panel. Each address button now reads just `Tailscale` or `Wi-Fi`, with the address in an Info button, and its accessible name includes the address so two Tailscale addresses no longer share a name. Refs the Settings readability spec (slice 5b). The shared pairing labels and phone requirements also use Tailscale wording, and the public sign-in warning consistently names the agent.
+
+- **Manage agent startup in Computer settings (#5928).** Local agents’ automatic-start switches now appear together after the computer settings fields instead of on roster rows, and changes still save immediately.
+
+- **Clearer device and agent pairing instructions (#5905).** Settings uses plain language for connected devices and paired agents, with the optional pairing command behind an Info button.
+
+- **Pairing another computer or a phone now reads as plain steps (#5917).** The agent-pair card in Settings ▸ Devices says "Enter this code on the other computer" and "On the other computer: Settings ▸ Agents ▸ Pair…", with no "hub" wording; the `protoagent fleet pair <url> <code>` command moved into an Info button. The device-pair address now stays hidden until you press **Show address**: until then, the buttons for switching between addresses name only the kind of connection (Tailscale, Wi-Fi) and not the address. Settings readability, slice 5c.
+
+- **Settings ▸ Owner & access and Secrets manager explain themselves in plain words (#5907).** The access token, the token for other agents, the operator name and the secrets-manager fields now say what they do without A2A, `/api`, `secrets.yaml` or environment-variable jargon; that technical detail moves behind each field's Info button. The secrets panel's "shadowed" warning names the renamed "Prefer the manager's values" switch. Copy only — keys, types, scopes and dependencies are unchanged.
+
+- **Settings ▸ Secrets status card speaks plain words (#5908).** The card now says how many keys the secrets manager loaded ("2 keys from the manager · last checked … · checks every 300 seconds"), says when keys already set on this computer win over the manager's values, and says "No keys loaded yet." before the first sync. "Env var", "boot" and raw variable names leave the visible text; the key names move behind Info buttons. The card is hidden until the manager is turned on, and the Test connection and Sync now toasts use the same wording.
+
+- **Fix overridden secrets with one button (#5909).** When the Secrets status card warns that keys already set on this computer override the manager's, its alert now offers a `Use the manager's values` button. It turns on "Prefer the manager's values" in the unsaved draft only, the alert then reads "Press Save & apply to use the manager's values.", and nothing saves until you press Save & apply. Settings footers can now edit the draft through a new optional `setValue`; footers that don't use it are unchanged. Settings readability, slice 5f.
+
+- **Clearer runtime and network settings (#5918).** Explain memory limits, sign-in startup, listening addresses and network access in plain language, with technical details available through Info.
+
+- **Settings readability: plain-word text for checking, restarting and keeping agents running (#5921).** The managing-agent restart, health monitoring, discovery and keep-warm settings now read in plain words, with technical detail such as the mDNS service, LRU eviction and environment fallbacks moved to each setting's Info. Keys, types, scopes, limits and restart behavior are unchanged.
+
+- **Settings readability: plain-word labels and warnings on the Agents pane (#5926).** Adding, removing and connecting agents now reads without "fleet", "delegate" or "workspace": the badge says "Outside agent", the add button says "Add agent", the remove and delete-data text names your agents and this computer, and the turn-on prompt for outside agents is one plain sentence. Text only; behavior is unchanged. Refs bd-ts4.39.
+
+### Fixed
+- **Paired devices undo guidance names Listening address (#5922).** Verified the undo sentence and its Info explanation against the current setting label for both current and older servers.
+
+- **An amendment no longer runs alongside the request it corrects (#5923)**: `delegate_to(amends=…)` to an agent now goes into the same conversation as the earlier request. If the agent is still working on that request, the correction waits for that turn to finish and is handled next, with its history, instead of starting a second run on the same work (#5913).
+
+- **Org chart empty state no longer covers your own agent's node (#5915).** The "Nothing working right now" / "Nothing delegated yet" / "Everything is filtered out" message is now a compact strip at the top of the chart instead of a centered overlay, so the self node's name and role stay readable underneath it.
+
+- **Quick settings dialogs save each field to its own layer (#5919).** A dialog that mixes this-agent and this-computer settings now sends agent-scoped changes to the agent layer and host-scoped changes to the host layer, instead of writing everything to the agent layer. Single-scope dialogs send the same request as before, and a failure on either layer shows the error rather than "Saved". Refs bd-ts4.37.
+
+- **A repeating job that has nothing left to do slows down, and agents are told to cancel finished jobs (#5860).** A recurring check-in whose work was finished kept running every 30 minutes for hours, a full model turn each time, because the slowdown only applied when its chat waited on you inside the app. After six runs in a row with nothing new, such a job now runs at most once an hour, and each further quiet run doubles the gap up to once a day. It goes back to its normal schedule as soon as a run has news. The `schedule_task` instructions now tell the agent to give a job a done condition and cancel it with `cancel_schedule` once that is met.
+
+- **Keep Behavior settings coverage independent of Runtime (#5920).** End-to-end fixtures place Runtime under Box and use the real Background retention setting to exercise restart and shared starter-prompt saves.
+
+- **Web tools suggest available recovery options (#5911).** Blocked or nearly empty HTML fetches point to registered browser tools, and exhausted DuckDuckGo searches explain how to configure a keyed search provider.
+
+### Docs
+- **Document SearXNG basic-auth setup (#5916).** Settings help and web provider docs name the required environment variables and explain that credentials never belong in the config file.
+
+- **Web provider docs describe the shipped behavior (#5912).** The configuration reference and the Settings text for `web.extract_provider` no longer say provider integration is pending. The docs now explain the DuckDuckGo fallback for `web_search`, the plain-fetch fallback for `fetch_url`, and how to switch to Tavily or SearXNG when DuckDuckGo throttles. Refs #5783.
+
 ## [0.265.1] - 2026-12-02
 
 ### Fixed

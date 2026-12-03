@@ -1,5 +1,35 @@
 [
   {
+    "version": "v0.266.0",
+    "date": "2026-12-03",
+    "changes": [
+      "execute_code tool calls accept positional arguments (#5910).",
+      "SearXNG search supports optional basic authentication (#5914).",
+      "Agents shows labelled \"Network & ports\" and \"Computer settings\" buttons (#5924).",
+      "Agents pane empty and error states offer a next step (#5927).",
+      "Behavior settings focus on agent behavior (#5925).",
+      "Paired devices speaks in plain words when you connect a phone or another agent (#5906).",
+      "Manage agent startup in Computer settings (#5928).",
+      "Clearer device and agent pairing instructions (#5905).",
+      "Pairing another computer or a phone now reads as plain steps (#5917).",
+      "Settings ▸ Owner & access and Secrets manager explain themselves in plain words (#5907).",
+      "Settings ▸ Secrets status card speaks plain words (#5908).",
+      "Fix overridden secrets with one button (#5909).",
+      "Clearer runtime and network settings (#5918).",
+      "Settings readability: plain-word text for checking, restarting and keeping agents running (#5921).",
+      "Settings readability: plain-word labels and warnings on the Agents pane (#5926).",
+      "Paired devices undo guidance names Listening address (#5922).",
+      "An amendment no longer runs alongside the request it corrects (#5923)",
+      "Org chart empty state no longer covers your own agent's node (#5915).",
+      "Quick settings dialogs save each field to its own layer (#5919).",
+      "A repeating job that has nothing left to do slows down, and agents are told to cancel finished jobs (#5860).",
+      "Keep Behavior settings coverage independent of Runtime (#5920).",
+      "Web tools suggest available recovery options (#5911).",
+      "Document SearXNG basic-auth setup (#5916).",
+      "Web provider docs describe the shipped behavior (#5912)."
+    ]
+  },
+  {
     "version": "v0.265.1",
     "date": "2026-12-02",
     "changes": [

@@ -1,1 +1,0 @@
-- **Web provider docs describe the shipped behavior.** The configuration reference and the Settings text for `web.extract_provider` no longer say provider integration is pending. The docs now explain the DuckDuckGo fallback for `web_search`, the plain-fetch fallback for `fetch_url`, and how to switch to Tavily or SearXNG when DuckDuckGo throttles. Refs #5783.

@@ -1,1 +1,0 @@
-- **Keep Behavior settings coverage independent of Runtime.** End-to-end fixtures place Runtime under Box and use the real Background retention setting to exercise restart and shared starter-prompt saves.
