@@ -194,7 +194,7 @@ def test_editing_an_idle_job_restarts_its_quiet_streak(monkeypatch, _events):
         _run(text="NO_UPDATE")
     assert _hours_left() > 23
     followup_backoff.clear("job-1", "")  # what update_job does
-    followup_backoff.mark_edited("job-1", "")
+    followup_backoff.mark_streak_restart("job-1", "")
     _run(text="NO_UPDATE")
     assert followup_backoff.backoff_until("job-1", "") is None
     assert a2a._SCHEDULED_UNCHANGED_RUNS["job-1"] == ("", 1)
@@ -398,6 +398,7 @@ def test_backed_off_gate_clears_when_chat_stops_waiting(tmp_path):
     waiting["on"] = False
     assert scheduler._followup_backed_off(cron, now) is False
     assert followup_backoff.backoff_until(cron.id, cron.created_at) is None
+    assert followup_backoff.take_streak_restart(cron.id, cron.created_at)  # r3: the wait ended
 
 
 def test_backed_off_gate_without_a_predicate_holds_on_the_deadline(tmp_path):
@@ -600,3 +601,16 @@ def test_elapsed_backoff_does_not_repeat_waiting_card(tmp_path, monkeypatch, _ev
         scheduler = LocalScheduler("cards", invoke_url="http://test", db_dir=tmp_path)
     _run(text="NO_UPDATE")
     assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
+
+
+def test_a_wait_that_ends_restarts_the_quiet_streak(monkeypatch, _events):
+    # Review r3: quiet runs counted during a wait carried over, so the first quiet run after
+    # the operator answered could arm a long idle backoff. The streak now starts over.
+    tasks = _FakeTasks(waiting_for="chat-42")
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=tasks, decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER + 4):
+        _run(text="NO_UPDATE")
+    tasks._waiting_for = None  # the operator answered
+    _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is None
+    assert a2a._SCHEDULED_UNCHANGED_RUNS.get("job-1") is None

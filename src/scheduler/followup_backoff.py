@@ -189,23 +189,25 @@ def still_waiting(origin_session: str) -> bool | None:
     return fn(origin_session)
 
 
-# Job generations whose follow-up backoff an EDIT cleared (``LocalScheduler.update_job``),
-# not yet seen by the delivery side. Only an edit restarts the unchanged-run streak: the
-# gate's own clears (the chat started or stopped waiting) must leave it alone.
-_EDITED: set[tuple[str, str]] = set()
+# Job generations whose unchanged-run streak must restart, not yet seen by the delivery
+# side: the job was edited (``LocalScheduler.update_job``), or the wait it backed off for
+# ended (the gate saw the chat stop waiting). The gate's clear when the chat STARTS waiting
+# is not one of these — that streak holds, so the waiting card goes out at once.
+_RESTART: set[tuple[str, str]] = set()
 
 
-def mark_edited(job_id: str, generation: str) -> None:
-    """Record that ``job_id``'s ``generation`` was edited, for :func:`take_edited`."""
+def mark_streak_restart(job_id: str, generation: str) -> None:
+    """Record that ``job_id``'s ``generation`` starts its quiet streak over, for
+    :func:`take_streak_restart`."""
     with _lock:
-        _EDITED.add((job_id, generation))
+        _RESTART.add((job_id, generation))
 
 
-def take_edited(job_id: str, generation: str) -> bool:
-    """Whether the job was edited since the last call — and forget it (read once)."""
+def take_streak_restart(job_id: str, generation: str) -> bool:
+    """Whether the streak must restart since the last call — and forget it (read once)."""
     with _lock:
-        if (job_id, generation) in _EDITED:
-            _EDITED.discard((job_id, generation))
+        if (job_id, generation) in _RESTART:
+            _RESTART.discard((job_id, generation))
             return True
         return False
 
@@ -233,6 +235,6 @@ def clear_all() -> None:
     with _lock:
         _BACKOFF.clear()
         _KIND.clear()
-        _EDITED.clear()
+        _RESTART.clear()
         _stores.clear()
         _waiting_check = None

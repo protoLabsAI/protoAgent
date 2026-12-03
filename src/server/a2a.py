@@ -2139,20 +2139,22 @@ def _apply_followup_backoff(outcome, payload):
         _reset_followup(job.id, generation)
         return payload
     # A candidate with no payload ⟺ a completed run with nothing new (bd-x66jt).
-    if followup_backoff.take_edited(job.id, generation):
-        # The job was edited (``update_job``): its unchanged-run streak starts over, so the
-        # first quiet run after an edit can't re-arm a day-long backoff. Only an edit does
-        # this — the gate clearing an idle backoff because the chat started waiting leaves
-        # the streak alone, so the waiting card still goes out on the next quiet run.
+    if followup_backoff.take_streak_restart(job.id, generation):
+        # The job was edited, or the wait it backed off for ended: its unchanged-run streak
+        # starts over, so the first quiet run after can't arm a long idle backoff. The gate
+        # clearing an idle backoff because the chat STARTED waiting isn't one of these — the
+        # streak holds, so the waiting card still goes out on the next quiet run.
         _SCHEDULED_UNCHANGED_RUNS.pop(job.id, None)
     count = _bump_unchanged_run(job.id, generation)
     if count < _FOLLOWUP_BACKOFF_AFTER:
         return None
     if not _followup_waiting_on_operator(origin):
         # Quiet, and the chat isn't waiting on the operator. A WAITING backoff from before
-        # is stale (the task was answered / the decision settled): drop it, keep the streak.
+        # is stale (the task was answered / the decision settled): drop it AND the streak —
+        # runs counted during the wait must not arm an idle backoff the moment it ends.
         if followup_backoff.backoff_kind(job.id, generation) == "waiting":
-            followup_backoff.clear(job.id, generation)
+            _reset_followup(job.id, generation)
+            return None
         _apply_idle_backoff(job, generation, count)
         return None
     # Quiet AND waiting past the threshold: back off to hourly. Post the card only on the

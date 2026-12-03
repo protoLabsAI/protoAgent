@@ -918,7 +918,7 @@ class LocalScheduler:
             from scheduler import followup_backoff
 
             followup_backoff.clear(job_id, row["created_at"])
-            followup_backoff.mark_edited(job_id, row["created_at"])
+            followup_backoff.mark_streak_restart(job_id, row["created_at"])
         except Exception:  # noqa: BLE001 — a registry hiccup never fails the edit
             log.exception("[scheduler] could not clear follow-up backoff on edit of %s", job_id)
         return _row_to_job(row)
@@ -1802,6 +1802,9 @@ class LocalScheduler:
             # backoff on its deadline, so the gate never stalls a job it can't re-evaluate.
             if followup_backoff.still_waiting(job.origin_session or "") is False:
                 followup_backoff.clear(job.id, job.created_at)
+                # The wait ended (answered / settled): quiet runs counted while waiting don't
+                # carry into an idle backoff — the streak starts over.
+                followup_backoff.mark_streak_restart(job.id, job.created_at)
                 log.info(
                     "[scheduler] job %s is no longer waiting on you — clearing its follow-up backoff",
                     job.id,
