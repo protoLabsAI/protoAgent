@@ -1,1 +1,0 @@
-- **A recurring job can run on Tuesdays, Thursdays or Saturdays, or in October**: a cron schedule that names a day or month with a capital T in it (`0 9 * * TUE`, `0 9 * OCT *`) was mistaken for a one-off date and failed to schedule (#5901).
