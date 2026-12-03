@@ -132,6 +132,15 @@ Further unchanged runs do not repeat the card. Normal cadence resumes when a run
 reports something new or the chat is no longer waiting on you. The backoff survives
 server restarts. See [ADR 0129](/adr/0129-work-consolidation) S14.
 
+A recurring job that keeps reporting nothing new when nothing in the app is waiting on
+you also slows down, without posting a card. This covers a job whose work is done, or
+one waiting on something outside the app, such as an answer on a GitHub issue. After six
+unchanged runs in a row it runs at most once an hour. Each further unchanged run doubles
+the gap, up to once a day. A job that already runs that rarely keeps its own schedule.
+Normal cadence resumes when a run reports something new, or when the job is edited or
+cancelled. A job written to finish something should cancel itself with `cancel_schedule`
+once it is done.
+
 ### Missed-fire recovery
 
 On startup:

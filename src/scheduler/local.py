@@ -393,7 +393,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- carries it so a job a fenced turn scheduled runs fenced.
     fence       TEXT,
     expiry_notice_sent INTEGER NOT NULL DEFAULT 0,
-    followup_backoff_until REAL
+    followup_backoff_until REAL,
+    followup_backoff_kind TEXT
 );
 
 -- No foreign key: cancellation must not erase evidence of an unresolved send.
@@ -695,6 +696,7 @@ class LocalScheduler:
             "jobs",
             (
                 ("followup_backoff_until", "REAL"),
+                ("followup_backoff_kind", "TEXT"),  # #5859 waiting | idle
                 ("expiry_notice_sent", "INTEGER NOT NULL DEFAULT 0"),
                 ("timezone", "TEXT"),  # per-job timezone
                 ("context_id", "TEXT"),  # ADR 0053 same-session resume
@@ -899,7 +901,7 @@ class LocalScheduler:
             db = self._connect()
             try:
                 cur = db.execute(
-                    "UPDATE jobs SET prompt = ?, schedule = ?, timezone = ?, next_fire = ?, followup_backoff_until = NULL WHERE id = ? AND agent_name = ?",
+                    "UPDATE jobs SET prompt = ?, schedule = ?, timezone = ?, next_fire = ?, followup_backoff_until = NULL, followup_backoff_kind = NULL WHERE id = ? AND agent_name = ?",
                     (prompt, schedule, timezone, next_fire, job_id, self.agent_name),
                 )
                 if cur.rowcount == 0:
@@ -916,6 +918,7 @@ class LocalScheduler:
             from scheduler import followup_backoff
 
             followup_backoff.clear(job_id, row["created_at"])
+            followup_backoff.mark_streak_restart(job_id, row["created_at"])
         except Exception:  # noqa: BLE001 — a registry hiccup never fails the edit
             log.exception("[scheduler] could not clear follow-up backoff on edit of %s", job_id)
         return _row_to_job(row)
@@ -1784,12 +1787,24 @@ class LocalScheduler:
 
             if not followup_backoff.is_backed_off(job.id, job.created_at, now.timestamp()):
                 return False
+            # An idle backoff (#5859) was armed because nothing waited on the operator: it
+            # holds on its deadline, unless the chat has STARTED waiting since, in which case
+            # it clears and fires now so the waiting card isn't held back for up to a day.
+            if followup_backoff.backoff_kind(job.id, job.created_at) == "idle":
+                if followup_backoff.still_waiting(job.origin_session or "") is True:
+                    followup_backoff.clear(job.id, job.created_at)
+                    log.info("[scheduler] job %s's chat is now waiting on you — clearing its idle backoff", job.id)
+                    return False
+                return True
             # Armed and within the deadline — but re-test whether the chat is STILL waiting.
             # ``still_waiting`` is False only when a registered predicate reports "no longer
             # waiting"; ``None`` (no predicate) or ``True`` (still waiting) both hold the
             # backoff on its deadline, so the gate never stalls a job it can't re-evaluate.
             if followup_backoff.still_waiting(job.origin_session or "") is False:
                 followup_backoff.clear(job.id, job.created_at)
+                # The wait ended (answered / settled): quiet runs counted while waiting don't
+                # carry into an idle backoff — the streak starts over.
+                followup_backoff.mark_streak_restart(job.id, job.created_at)
                 log.info(
                     "[scheduler] job %s is no longer waiting on you — clearing its follow-up backoff",
                     job.id,

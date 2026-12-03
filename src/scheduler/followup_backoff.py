@@ -17,6 +17,12 @@ instead of stalling for the whole hour. The scheduler owns neither the tasks nor
 decision store (import-layering contract), so the server — which does — injects that
 predicate here via ``set_waiting_check``; ``still_waiting`` runs it.
 
+A backoff has a KIND (#5859). ``waiting`` is the one above. ``idle`` is armed for a recurring
+job that keeps reporting nothing new while nothing in the app waits on the operator (its work
+is done, or it waits on something outside the app): the hourly re-test above would clear it
+at once, so an idle backoff holds on its deadline and clears only when a run posts a card,
+the job is edited, or it is cancelled.
+
 It lives in ``scheduler`` (not ``server``) because the scheduler must never import the
 server bootstrap (import-layering contract). Keyed by ``(job_id, generation)`` — the
 generation is the job's ``created_at``, so a cancel-and-recreate on the same id starts
@@ -42,6 +48,9 @@ _lock = threading.Lock()
 # job's due occurrences are skipped. Set by the server when a quiet follow-up whose chat
 # is waiting hits the unchanged-run threshold; read by the scheduler each tick.
 _BACKOFF: dict[tuple[str, str], float] = {}
+# (job_id, generation) -> "waiting" | "idle" (#5859). Missing reads as "waiting", the only
+# kind there was before.
+_KIND: dict[tuple[str, str], str] = {}
 _stores: WeakSet = WeakSet()
 
 
@@ -50,23 +59,24 @@ def _register_store(store) -> None:
     path = store.path
     with _lock, closing(sqlite3.connect(path)) as db:
         rows = db.execute(
-            "SELECT id, created_at, followup_backoff_until FROM jobs"
+            "SELECT id, created_at, followup_backoff_until, followup_backoff_kind FROM jobs"
         ).fetchall()
         # A failed load must not attach a store that breaks every later registry call.
         _stores.add(store)
-        for job_id, generation, until in rows:
+        for job_id, generation, until, kind in rows:
             if until is not None:
                 _BACKOFF[(job_id, generation)] = until
+                _KIND[(job_id, generation)] = kind or "waiting"
 
 
 def _write(
-    job_id: str, generation: str | None, until: float | None,
+    job_id: str, generation: str | None, until: float | None, kind: str | None = None,
 ) -> None:
     # Caller holds the registry lock. Never invoke this while holding a store lock.
     for path in {store.path for store in _stores}:
         with file_lock(path), closing(sqlite3.connect(path)) as db, db:
-            sql = "UPDATE jobs SET followup_backoff_until = ? WHERE id = ?"
-            args = [until, job_id]
+            sql = "UPDATE jobs SET followup_backoff_until = ?, followup_backoff_kind = ? WHERE id = ?"
+            args = [until, kind if until is not None else None, job_id]
             if generation is not None:
                 sql += " AND created_at = ?"
                 args.append(generation)
@@ -95,11 +105,48 @@ def _read(job_id: str, generation: str) -> float | None:
 _waiting_check: Callable[[str], bool] | None = None
 
 
-def set_backoff(job_id: str, generation: str, until: float) -> None:
-    """Arm (or extend) the backoff for a job generation until ``until`` (epoch seconds)."""
+def _read_kind(job_id: str, generation: str) -> str | None:
+    if not _stores:
+        return _KIND.get((job_id, generation)) if (job_id, generation) in _BACKOFF else None
+    for path in {store.path for store in _stores}:
+        with closing(sqlite3.connect(path)) as db:
+            row = db.execute(
+                "SELECT followup_backoff_until, followup_backoff_kind FROM jobs WHERE id = ? AND created_at = ?",
+                (job_id, generation),
+            ).fetchone()
+        if row is not None:
+            return (row[1] or "waiting") if row[0] is not None else None
+    return None
+
+
+def set_backoff(job_id: str, generation: str, until: float, kind: str = "waiting") -> None:
+    """Arm (or extend) the backoff for a job generation until ``until`` (epoch seconds).
+    ``kind`` is ``waiting`` (the chat waits on the operator) or ``idle`` (#5859)."""
     with _lock:
-        _write(job_id, generation, until)
+        _write(job_id, generation, until, kind)
         _BACKOFF[(job_id, generation)] = until
+        _KIND[(job_id, generation)] = kind
+
+
+def backoff_kind(job_id: str, generation: str) -> str | None:
+    """``waiting`` / ``idle`` for an armed backoff (elapsed or not), else ``None``."""
+    with _lock:
+        return _read_kind(job_id, generation)
+
+
+def cron_interval_seconds(schedule: str) -> float | None:
+    """Seconds between the next two fires of a cron ``schedule``, or ``None`` if it can't
+    be read. The idle backoff never stretches a job that already fires this rarely."""
+    try:
+        from datetime import UTC, datetime
+
+        from croniter import croniter
+
+        it = croniter(schedule, datetime.now(UTC))
+        first = it.get_next(datetime)
+        return (it.get_next(datetime) - first).total_seconds()
+    except Exception:  # noqa: BLE001 — unreadable schedule: no idle backoff
+        return None
 
 
 def backoff_until(job_id: str, generation: str) -> float | None:
@@ -142,6 +189,29 @@ def still_waiting(origin_session: str) -> bool | None:
     return fn(origin_session)
 
 
+# Job generations whose unchanged-run streak must restart, not yet seen by the delivery
+# side: the job was edited (``LocalScheduler.update_job``), or the wait it backed off for
+# ended (the gate saw the chat stop waiting). The gate's clear when the chat STARTS waiting
+# is not one of these — that streak holds, so the waiting card goes out at once.
+_RESTART: set[tuple[str, str]] = set()
+
+
+def mark_streak_restart(job_id: str, generation: str) -> None:
+    """Record that ``job_id``'s ``generation`` starts its quiet streak over, for
+    :func:`take_streak_restart`."""
+    with _lock:
+        _RESTART.add((job_id, generation))
+
+
+def take_streak_restart(job_id: str, generation: str) -> bool:
+    """Whether the streak must restart since the last call — and forget it (read once)."""
+    with _lock:
+        if (job_id, generation) in _RESTART:
+            _RESTART.discard((job_id, generation))
+            return True
+        return False
+
+
 def clear(job_id: str, generation: str | None = None) -> None:
     """Drop the backoff for a job. With ``generation`` given, drop only that generation;
     with ``None``, drop every generation of the id."""
@@ -150,8 +220,10 @@ def clear(job_id: str, generation: str | None = None) -> None:
         if generation is None:
             for key in [k for k in _BACKOFF if k[0] == job_id]:
                 del _BACKOFF[key]
+                _KIND.pop(key, None)
         else:
             _BACKOFF.pop((job_id, generation), None)
+            _KIND.pop((job_id, generation), None)
 
 
 def clear_all() -> None:
@@ -162,5 +234,7 @@ def clear_all() -> None:
     global _waiting_check
     with _lock:
         _BACKOFF.clear()
+        _KIND.clear()
+        _RESTART.clear()
         _stores.clear()
         _waiting_check = None

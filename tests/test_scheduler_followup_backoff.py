@@ -126,14 +126,136 @@ def test_pending_decision_also_counts_as_waiting(monkeypatch, _events):
     assert followup_backoff.backoff_until("job-1", "") is not None
 
 
-def test_unchanged_runs_without_waiting_never_back_off(monkeypatch, _events):
-    # r2: nothing new, but the chat is NOT waiting on the operator → no backoff, no card,
-    # however many times it runs quiet.
-    _setup(monkeypatch, tasks=_FakeTasks(), decisions=_FakeDecisions())
-    for _ in range(4):
+def test_a_few_unchanged_runs_without_waiting_do_not_back_off(monkeypatch, _events):
+    # Nothing new, the chat isn't waiting on the operator → below the idle threshold there
+    # is no backoff and no card.
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER - 1):
         _run(text="NO_UPDATE")
     assert _cards(_events) == []
     assert followup_backoff.backoff_until("job-1", "") is None
+
+
+def _hours_left(job_id="job-1"):
+    return (followup_backoff.backoff_until(job_id, "") - datetime.now(UTC).timestamp()) / 3600
+
+
+def test_a_job_that_only_idles_backs_off_silently_and_doubles_to_a_day(monkeypatch, _events):
+    # #5859: a 30-minute check-in whose work was done (nothing waits in the app) ran every
+    # slot for 14 hours. From the idle threshold it backs off to hourly, doubling per further
+    # quiet run, capped at a day, and never posts a card about it.
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER):
+        _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_kind("job-1", "") == "idle"
+    assert 0.9 < _hours_left() <= 1.0
+    _run(text="NO_UPDATE")
+    assert 1.9 < _hours_left() <= 2.0
+    for _ in range(10):
+        _run(text="NO_UPDATE")
+    assert 23.9 < _hours_left() <= 24.0
+    assert _cards(_events) == []
+
+
+def test_idle_backoff_never_stretches_a_job_that_already_fires_rarely(monkeypatch, _events):
+    # A daily job (interval >= the backoff) keeps its own cadence however long it idles.
+    _setup(monkeypatch, job=_Job(schedule="0 9 * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER + 4):
+        _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is None
+
+
+def test_news_clears_an_idle_backoff(monkeypatch, _events):
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER):
+        _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is not None
+    _run(text="merged #12")
+    assert followup_backoff.backoff_until("job-1", "") is None
+    assert a2a._SCHEDULED_UNCHANGED_RUNS.get("job-1") is None
+
+
+def test_an_idle_job_whose_chat_starts_waiting_still_gets_the_waiting_card(monkeypatch, _events):
+    tasks = _FakeTasks()
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=tasks, decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER):
+        _run(text="NO_UPDATE")
+    tasks._waiting_for = "chat-42"
+    _run(text="NO_UPDATE")
+    assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
+    assert followup_backoff.backoff_kind("job-1", "") == "waiting"
+
+
+def test_editing_an_idle_job_restarts_its_quiet_streak(monkeypatch, _events):
+    # Review r1: an edit clears the backoff (update_job) but the streak lived on, so the
+    # first quiet run after the edit re-armed up to a day. It now starts over.
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=_FakeTasks(), decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER + 5):
+        _run(text="NO_UPDATE")
+    assert _hours_left() > 23
+    followup_backoff.clear("job-1", "")  # what update_job does
+    followup_backoff.mark_streak_restart("job-1", "")
+    _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is None
+    assert a2a._SCHEDULED_UNCHANGED_RUNS["job-1"] == ("", 1)
+
+
+def test_the_gate_clearing_an_idle_backoff_keeps_the_streak(monkeypatch, _events):
+    # Review r2: the gate clears an idle backoff when the chat starts waiting. That is not an
+    # edit, so the streak holds and the next quiet run posts the waiting card at once.
+    tasks = _FakeTasks()
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=tasks, decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER):
+        _run(text="NO_UPDATE")
+    followup_backoff.clear("job-1", "")  # what the gate does when the chat starts waiting
+    tasks._waiting_for = "chat-42"
+    _run(text="NO_UPDATE")
+    assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
+
+
+def test_idle_backoff_gate_clears_when_the_chat_starts_waiting(tmp_path):
+    # Review r1: an idle backoff must not hold back the "still waiting" card for up to a
+    # day — once the chat starts waiting the gate clears it and the job fires.
+    from scheduler.local import LocalScheduler
+
+    scheduler = LocalScheduler("idle-wait", invoke_url="http://test", db_dir=tmp_path)
+    cron = scheduler.add_job("check in", "*/30 * * * *", origin_session="chat-42")
+    now = datetime.now(UTC)
+    followup_backoff.set_backoff(cron.id, cron.created_at, (now + timedelta(hours=24)).timestamp(), kind="idle")
+    waiting = {"on": False}
+    followup_backoff.set_waiting_check(lambda sid: waiting["on"])
+    assert scheduler._followup_backed_off(cron, now) is True
+    waiting["on"] = True
+    assert scheduler._followup_backed_off(cron, now) is False
+    assert followup_backoff.backoff_until(cron.id, cron.created_at) is None
+
+
+def test_idle_backoff_gate_holds_although_nothing_waits(tmp_path):
+    # The waiting re-test would clear any backoff whose chat isn't waiting; an idle backoff
+    # holds on its deadline instead.
+    from scheduler.local import LocalScheduler
+
+    scheduler = LocalScheduler("idle", invoke_url="http://test", db_dir=tmp_path)
+    cron = scheduler.add_job("check in", "*/30 * * * *", origin_session="chat-42")
+    now = datetime.now(UTC)
+    followup_backoff.set_backoff(cron.id, cron.created_at, (now + timedelta(hours=1)).timestamp(), kind="idle")
+    followup_backoff.set_waiting_check(lambda sid: False)
+    assert scheduler._followup_backed_off(cron, now) is True
+    assert followup_backoff.backoff_until(cron.id, cron.created_at) is not None
+
+
+def test_idle_backoff_kind_survives_a_restart(tmp_path):
+    from scheduler.local import LocalScheduler
+
+    scheduler = LocalScheduler("idle-restart", invoke_url="http://test", db_dir=tmp_path)
+    cron = scheduler.add_job("check in", "*/30 * * * *", origin_session="chat-42")
+    now = datetime.now(UTC)
+    followup_backoff.set_backoff(cron.id, cron.created_at, (now + timedelta(hours=1)).timestamp(), kind="idle")
+    followup_backoff.clear_all()  # process restart: in-memory state gone
+    restarted = LocalScheduler("idle-restart", invoke_url="http://test", db_dir=tmp_path)
+    followup_backoff.set_waiting_check(lambda sid: False)
+    assert followup_backoff.backoff_kind(cron.id, cron.created_at) == "idle"
+    assert restarted._followup_backed_off(restarted.get_job(cron.id), now) is True
 
 
 def test_new_content_clears_the_backoff(monkeypatch, _events):
@@ -276,6 +398,7 @@ def test_backed_off_gate_clears_when_chat_stops_waiting(tmp_path):
     waiting["on"] = False
     assert scheduler._followup_backed_off(cron, now) is False
     assert followup_backoff.backoff_until(cron.id, cron.created_at) is None
+    assert followup_backoff.take_streak_restart(cron.id, cron.created_at)  # r3: the wait ended
 
 
 def test_backed_off_gate_without_a_predicate_holds_on_the_deadline(tmp_path):
@@ -478,3 +601,16 @@ def test_elapsed_backoff_does_not_repeat_waiting_card(tmp_path, monkeypatch, _ev
         scheduler = LocalScheduler("cards", invoke_url="http://test", db_dir=tmp_path)
     _run(text="NO_UPDATE")
     assert [c["summary"] for c in _cards(_events)] == [a2a._FOLLOWUP_WAITING_SUMMARY]
+
+
+def test_a_wait_that_ends_restarts_the_quiet_streak(monkeypatch, _events):
+    # Review r3: quiet runs counted during a wait carried over, so the first quiet run after
+    # the operator answered could arm a long idle backoff. The streak now starts over.
+    tasks = _FakeTasks(waiting_for="chat-42")
+    _setup(monkeypatch, job=_Job(schedule="*/30 * * * *"), tasks=tasks, decisions=_FakeDecisions())
+    for _ in range(a2a._IDLE_BACKOFF_AFTER + 4):
+        _run(text="NO_UPDATE")
+    tasks._waiting_for = None  # the operator answered
+    _run(text="NO_UPDATE")
+    assert followup_backoff.backoff_until("job-1", "") is None
+    assert a2a._SCHEDULED_UNCHANGED_RUNS.get("job-1") is None
