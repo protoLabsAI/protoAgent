@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from graph.config import LangGraphConfig
@@ -123,8 +125,8 @@ def test_inflight_limiter_fields_surfaced_in_model_runtime():
     assert by_key["model.inflight_interactive_reserve"]["default"] == 1
 
     # The descriptions carry the two contract points the ADR requires operators to see.
-    assert "per-process" in by_key["model.max_inflight"]["description"].lower()
-    assert "request_timeout" in by_key["model.inflight_queue_timeout"]["description"]
+    assert "in this agent's process" in by_key["model.max_inflight"]["description"]
+    assert "request_timeout" in by_key["model.inflight_queue_timeout"]["info"]
 
     # 0 is a valid value on each (limiter off / no wait / no reserve); negatives are not.
     assert validate_flat({"model.max_inflight": 0})[0] is True
@@ -203,6 +205,7 @@ def test_egress_allowlist_surfaced_in_box_network():
     assert e["default"] == []
     section_cat = {g["section"]: g["category"] for g in groups}
     assert section_cat["Network"] == "Box"
+    assert section_cat["Runtime"] == "Box"
 
 
 def test_knowledge_split_into_subsections():
@@ -481,17 +484,20 @@ def test_restart_keys_includes_plugin_fields(monkeypatch):
 
 
 def test_knowledge_help_names_memory_and_document_tools():
-    """Settings distinguish durable memory from ingested document search."""
+    """Settings distinguish durable memory from imported document search. Since
+    readability 3c the tool names live in the Info text, not the visible description."""
     groups = build_schema(LangGraphConfig())
-    descriptions = {f["key"]: f["description"] for g in groups for f in g["fields"]}
+    fields = {f["key"]: f for g in groups for f in g["fields"]}
     for key in ("knowledge.inject_namespaces", "knowledge.inject_min_trust"):
-        description = descriptions[key]
-        assert "memory_search for memories" in description
-        assert "knowledge_search for ingested documents" in description
-        assert "memory_recall" not in description
-    hot_write = descriptions["knowledge.hot_write_confirm"]
-    assert "memory_save and knowledge_ingest" in hot_write
-    assert "memory_ingest" not in hot_write
+        description, info = fields[key]["description"], fields[key]["info"]
+        assert "memories" in description and "documents" in description
+        assert "memory_search and knowledge_search" in info
+        assert "_search" not in description
+        assert "memory_recall" not in description + info
+    hot_write = fields["knowledge.hot_write_confirm"]
+    assert "memory_save" in hot_write["info"] and "knowledge_ingest" in hot_write["info"]
+    assert "memory_save" not in hot_write["description"]
+    assert "memory_ingest" not in hot_write["description"] + hot_write["info"]
 
 
 ROLE_FIELDS = [
@@ -592,3 +598,963 @@ def test_mcp_sharing_field_reads_in_plain_words():
     # A select without labels keeps the wire shape it always had.
     skills = next(f for g in build_schema(LangGraphConfig()) for f in g["fields"] if f["key"] == "skills.scope")
     assert "option_labels" not in skills
+
+
+def test_core_field_info_emitted_only_when_set(monkeypatch):
+    """Settings readability 1a — a core Field's `info` (technical detail for the
+    console's Info button) is emitted only when non-empty; otherwise no key at all."""
+    from graph.settings_schema import Field
+
+    with_info = Field(
+        "demo.with_info", "compaction_keep_messages", "With info", "number", "Demo",
+        description="Plain words.", info="Sets compaction.keep_messages (ADR 0001).",
+    )
+    without_info = Field("demo.without_info", "compaction_keep_messages", "Without", "number", "Demo")
+    monkeypatch.setattr("graph.settings_schema.FIELDS", [with_info, without_info])
+    fields = {e["key"]: e for g in build_schema(LangGraphConfig()) for e in g["fields"]}
+    assert fields["demo.with_info"]["info"] == "Sets compaction.keep_messages (ADR 0001)."
+    assert fields["demo.with_info"]["description"] == "Plain words."
+    assert "info" not in fields["demo.without_info"]
+
+
+def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
+    """Settings readability 1a — a plugin spec's `info` is emitted when set; a spec
+    without it (or with an empty one) emits no `info` key."""
+    _fake_plugin_specs(
+        monkeypatch,
+        [
+            {"key": "with_info", "label": "With", "type": "string", "info": "Stored at artifact.with_info."},
+            {"key": "without_info", "label": "Without", "type": "string"},
+            {"key": "empty_info", "label": "Empty", "type": "string", "info": ""},
+        ],
+    )
+    fields = {f["key"]: f for g in build_schema(LangGraphConfig()) for f in g["fields"]}
+    assert fields["artifact.with_info"]["info"] == "Stored at artifact.with_info."
+    assert "info" not in fields["artifact.without_info"]
+    assert "info" not in fields["artifact.empty_info"]
+
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("key, label, description, info", [
+    (
+        "subagents", "Helper agent overrides",
+        "Change selected settings for registered helper agents, including their working and final-response "
+        "generation profiles. Other settings stay unchanged.",
+        "The override keys include profile and final_profile. See ADR 0128.",
+    ),
+    (
+        "model.turn_stall_timeout_seconds", "Turn stall timeout (s)",
+        "Stop a turn after this many seconds without any output, rather than leave chat waiting forever. This "
+        "does not limit the total time: a turn that keeps sending output can run as long as needed. Increase "
+        "this if a working but silent step stops too soon. Set 0 to turn this off. Otherwise use at least 15 "
+        "seconds. Workflows and helper agents report progress every 5 seconds, so a shorter timeout could "
+        "stop working tasks. Lower saved values are raised to 15 seconds with a warning.",
+        "The saved setting is in config.yaml. Progress comes from /workflow and /<subagent> runs.",
+    ),
+    (
+        "model.round_hard_cap", "Round hard cap",
+        "End the turn and report progress after this many model rounds. Set 0, the default, to turn this "
+        "limit off. The maximum tool iterations still prevent runaway turns. Goal-driven turns also use Goal "
+        "mode → Max rounds per goal turn. If both round limits are set, the smaller applies.",
+        "The tool-iteration backstop is model.max_iterations.",
+    ),
+    (
+        "model.empty_retry_lead", "Retry empty lead turns",
+        "Give the main agent one extra try, with thinking off, when a turn ends with no tool call and almost "
+        "no text because it reached the output limit or used its output for thinking. Every helper agent "
+        "already retries this way. The main agent retries only when this is on. Off by default.",
+        "",
+    ),
+    (
+        "model.max_inflight", "Max in-flight model calls",
+        "Limit simultaneous calls to each model connection in this agent's process. Set 0, the default, for "
+        "no limit. This is not a combined limit for this computer. Set each agent's limit so the total stays "
+        "within the gateway's capacity.",
+        "A lane is a resolved endpoint and model pair. Each process has its own budget.",
+    ),
+    (
+        "model.inflight_queue_timeout", "In-flight queue timeout (s)",
+        "How long a model call may wait when all its connection's slots are busy. This is separate from the "
+        "request timeout, which starts after a slot becomes available. The wait is kept shorter than the turn "
+        "stall timeout, so a queued turn reports a queue error rather than a stall. Applies only when the "
+        "simultaneous-call limit is above 0.",
+        "The request timeout is request_timeout; the simultaneous-call limit is model.max_inflight.",
+    ),
+    (
+        "model.inflight_interactive_reserve", "Interactive reserved slots",
+        "Reserve model-call slots for work you are watching, so background work cannot take the last one. The "
+        "reserve cannot exceed the simultaneous-call limit minus one, leaving at least one slot for "
+        "background work. Each agent process has its own reserve. Applies only when the limit is on.",
+        "The limit is model.max_inflight.",
+    ),
+    (
+        "model_passthrough.allow_remote", "Allow remote callers",
+        "Let callers outside this computer use the direct model connection. They still need an access token.",
+        "",
+    ),
+    (
+        "prompt_cache.ttl", "Cache lifetime",
+        "",
+        "",
+    ),
+    (
+        "model.strip_prior_turn_thinking", "Drop earlier turns' thinking",
+        "For a Claude subscription: send each request without the thinking from completed earlier turns. "
+        "Otherwise, Claude 5.5 models resend, and charge for, every earlier turn's thinking as input. The "
+        "current turn keeps its thinking. Earlier turns keep their text and tool calls.",
+        "Provider: anthropic-oauth.",
+    ),
+    (
+        "model.favorites", "Favorites",
+        "Models offered, in this order, when you switch models in chat with /model, instead of the gateway's "
+        "full list. Add, remove and reorder them here. Leave empty to show every gateway model. To pin a "
+        "model from another connection, put the connection name first, such as "
+        "anthropic-oauth:claude-sonnet-5.",
+        "",
+    ),
+    (
+        "model.name", "Main",
+        "Models to try in order.",
+        "",
+    ),
+    (
+        "routing.aux_model", "Fast model",
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+    (
+        "compaction.model", "Compaction",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: compaction → aux → main.",
+    ),
+    (
+        "memory.harvest_model", "Harvest",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: harvest → aux → main.",
+    ),
+    (
+        "memory.facts_model", "Facts",
+        "One model, or a list to try in order. Leave blank to use the memory harvest model, then the fast "
+        "model, then the main model.",
+        "Inheritance: facts → harvest → aux → main.",
+    ),
+    (
+        "memory.select_model", "Memory selection",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_select → aux → main.",
+    ),
+    (
+        "memory.gist_model", "Chat gist",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_gist → aux → main.",
+    ),
+    (
+        "goal.eval_model", "Goal verification",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: goal_eval → aux → main.",
+    ),
+    (
+        "soul.drift.judge.model", "Drift judge",
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: soul_drift_judge → aux → main.",
+    ),
+    (
+        "knowledge.image_describe_model", "Image describe",
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+    (
+        "compaction.trigger", "Trigger",
+        "Choose a share of the model's context window, a token count, or a message count. A share requires a "
+        "known context-window size.",
+        "Value formats: fraction:0.8, tokens:120000, or messages:80.",
+    ),
+    (
+        "compaction.max_tokens", "Token ceiling",
+        "Summarize history when it reaches this token count or the chosen trigger, whichever comes first. "
+        "This prevents a model with a one-million-token window from waiting until 800,000 tokens. Set 0 for "
+        "no separate ceiling.",
+        "",
+    ),
+    (
+        "compaction.system_thread_max_tokens", "System-thread token ceiling",
+        "Use a lower token ceiling for background system conversations, such as scheduled activity checks. "
+        "Summarize when this ceiling or the chosen trigger is reached, whichever comes first, to keep their "
+        "context small. Chat conversations are unaffected. Set 0 for no separate background ceiling.",
+        "Applies only to system:* threads, including system:activity.",
+    ),
+    (
+        "watches.enabled", "Enable watches",
+        "Let the agent create, list, update and clear watches to monitor several outside conditions at once. "
+        "Turning this off does not delete saved watches. Watches created by you or a plugin are still "
+        "checked.",
+        "Enables create_watch, list_watches, update_watch and clear_watch.",
+    ),
+    (
+        "watches.interval", "Poll cadence (seconds)",
+        "How often the background check verifies active watches. Each watch's own interval sets its minimum "
+        "time between checks. Values below 5 seconds are raised to 5 seconds.",
+        "Per-watch interval key: interval_s.",
+    ),
+    (
+        "watches.keep_terminal_h", "Keep finished watches (hours)",
+        "How long a completed or expired watch stays listed before a background check deletes it. Set 0 to "
+        "keep it forever. Earlier versions kept every watch forever, so lists could grow without limit during "
+        "repeated monitoring.",
+        "",
+    ),
+    (
+        "self_improvement.enabled", "Enable self-improvement reviews",
+        "After a goal or tracked task finishes, review the conversation for lasting improvements to "
+        "Personality and skills. Requires the scheduler; runtime status warns if it is unavailable. Off by "
+        "default. Automatic modes let the agent make lasting changes to itself. Proposal mode restricts the "
+        "tools it can use.",
+        "Requires middleware.scheduler.",
+    ),
+    (
+        "self_improvement.soul_md", "Personality changes",
+        "How a self-improvement review handles worthwhile changes to Personality.",
+        "Personality is stored in SOUL.md.",
+    ),
+    (
+        "self_improvement.skills", "Skill changes",
+        "How a self-improvement review handles creating, updating and deleting skills. Automatic writes are "
+        "blocked for shared stores without separate layers, because their change history would stay private "
+        "to one agent and could not support shared rollback.",
+        "",
+    ),
+    (
+        "self_improvement.distillation", "Post-goal review",
+        "After a goal finishes, choose whether reviews are off, only propose changes, or apply changes "
+        "allowed by the settings above.",
+        "",
+    ),
+    (
+        "middleware.knowledge", "Use knowledge in replies",
+        "",
+        "",
+    ),
+    (
+        "middleware.memory", "Use memory in replies",
+        "",
+        "",
+    ),
+    (
+        "middleware.audit", "Record an activity log",
+        "",
+        "",
+    ),
+    (
+        "quiet_hours.enabled", "Enable quiet hours",
+        "Hold routine notifications for one digest. Urgent notifications and questions still arrive "
+        "immediately.",
+        "",
+    ),
+    (
+        "push.all_notices", "Push every notification",
+        "Off: only questions and urgent notifications reach your devices. On: every notification does.",
+        "",
+    ),
+    (
+        "web.search_provider", "Search provider",
+        "Where the agent sends web searches. Tavily and Firecrawl use API keys from environment variables. If "
+        "the chosen provider fails, DuckDuckGo answers instead.",
+        "Tool: web_search. Environment variables: TAVILY_API_KEY and FIRECRAWL_API_KEY.",
+    ),
+    (
+        "web.searxng_url", "SearXNG URL",
+        "Base URL of the SearXNG service you run.",
+        "For basic auth, set both SEARXNG_BASIC_AUTH_USER and SEARXNG_BASIC_AUTH_PASS as environment "
+        "variables. Never put the login in the config file.",
+    ),
+    (
+        "web.extract_provider", "Extract provider",
+        "Where fetch_url sends pages to read their rendered text. If the chosen provider fails, the plain "
+        "fetch answers instead. Keys come from the FIRECRAWL_API_KEY or TAVILY_API_KEY environment "
+        "variable.",
+        "",
+    ),
+    (
+        "spend_cap.daily_cost_soft_limit", "Daily cost soft limit (USD)",
+        "Send one notification a day when unattended cost passes this amount, before the hard limit pauses "
+        "work. Set 0 for no notification.",
+        "",
+    ),
+    (
+        "spend_cap.daily_token_soft_limit", "Daily token soft limit",
+        "Send one notification a day when unattended token use passes this count, before the hard limit "
+        "pauses work. Set 0 for no notification.",
+        "",
+    ),
+    (
+        "background.auto_resume", "Push-resume on completion",
+        "When a background job finishes, immediately start a turn in its original conversation so the agent "
+        "reviews the report and briefs you. Off: the report waits until you start the next turn in that "
+        "conversation.",
+        "Design reference: ADR 0070.",
+    ),
+    (
+        "devices.idle_ttl_days", "Paired device idle expiry (days)",
+        "A paired phone or tablet with Limited access expires after this many days without use. It shows "
+        "Expired in Paired devices. Pair it again to use it. Set 0 to never expire. Full-access devices never "
+        "expire.",
+        "",
+    ),
+    # Settings readability 3c: Knowledge and memory field text.
+    (
+        "knowledge.top_k", "Knowledge results per reply",
+        "",
+        "",
+    ),
+    (
+        "knowledge.inject_namespaces", "Knowledge groups used in replies",
+        "Limit knowledge automatically added to replies to these groups. Separate entries with commas or "
+        "new lines. Enter two double quotation marks to include knowledge without a group; a blank line is "
+        "ignored. Leave the list empty to allow all knowledge, as before. Searches the agent requests for "
+        "memories or imported documents are not affected.",
+        'Groups are namespaces. Enter "" for an empty namespace. Search tools: memory_search and '
+        "knowledge_search.",
+    ),
+    (
+        "knowledge.inject_min_trust", "Minimum trust for knowledge in replies",
+        "Minimum trust level for knowledge automatically added to a reply. Choose 1 to include everything, "
+        "ranking lower-trust results below higher-trust results. Choose 2 to exclude imported or outside "
+        "content, including web pages, YouTube, PDFs and media. Choose 3 to include only knowledge you "
+        "wrote. The agent can still search excluded memories and documents when needed, with their trust "
+        "level shown.",
+        "On-demand memory_search and knowledge_search are not filtered by this setting.",
+    ),
+    (
+        "context.prior_sessions", "Prior-session digest",
+        'Choose which past conversations to summarize for each turn. "newest", the default, adds one '
+        'attributed line for each recent conversation, as before. "relevant" includes only conversations '
+        'matching the current question, best matches first. It uses "newest" if the question is empty or '
+        'the search index is unavailable. "off" adds no automatic digest, but the agent can still search '
+        "and read past conversations when needed. The current conversation's summary is never included as a"
+        " past conversation.",
+        "Relevant matching uses full-text session search. On-demand tools: session_search and recall_session.",
+    ),
+    (
+        "knowledge.hot_write_confirm", "Require approval for always-on memory",
+        "Prevent the agent from saving always-on memory and tell it to ask you instead. Only you can add "
+        "facts used in every turn, through the knowledge browser or memory inspector. Every always-on write"
+        " records an event whether this setting is on or off.",
+        'Blocks memory_save with delivery "always" and knowledge_ingest with domain "hot". Each write emits'
+        " memory.hot_written.",
+    ),
+    (
+        "knowledge.scope", "Knowledge sharing",
+        'Choose how this agent uses knowledge. "scoped" uses private knowledge only. "shared" uses the '
+        'shared knowledge store on this computer. "layered" reads shared and private knowledge, saves '
+        "privately, and shares proven facts. Leave blank for private knowledge only. Agents using shared or"
+        " layered knowledge must use the same embedding model.",
+        "",
+    ),
+    (
+        "knowledge.embeddings", "Semantic recall (embeddings)",
+        "Search by meaning as well as keywords, then combine the results. Requires the gateway to provide "
+        "the embedding model. Off, or if that model is unavailable, search uses keywords only.",
+        "Combines FTS5 and vector search with reciprocal rank fusion (RRF).",
+    ),
+    (
+        "knowledge.transcribe_model", "Transcription model",
+        "Gateway speech-to-text model for importing audio and video, such as whisper-1. Leave blank to turn"
+        " off audio and video import. Importing video requires ffmpeg on this computer to extract its "
+        "audio.",
+        "Uses the OpenAI-compatible /audio/transcriptions endpoint.",
+    ),
+    (
+        "knowledge.vector_k", "Search candidates to combine",
+        "How many keyword and meaning-based search candidates to combine before selecting the final "
+        "results. A larger pool can find more relevant knowledge but is slightly slower.",
+        "FTS5 and vector candidates are combined with reciprocal rank fusion (RRF), before the top-k cut.",
+    ),
+    (
+        "knowledge.rrf_k", "Search rank balance",
+        "Control how much a result's rank affects its combined search score. Higher values reduce the "
+        "difference between ranks. The standard default is 60.",
+        "Reciprocal rank fusion constant, k.",
+    ),
+    (
+        "knowledge.min_score", "Recall relevance floor",
+        "Exclude combined search results below this score, so weak matches are not added to unrelated "
+        "replies. Set 0 to keep all results. Scores do not use a fixed scale, so adjust this by checking "
+        "the results.",
+        "RRF scores are not normalized.",
+    ),
+    (
+        "knowledge.contextual_enrichment", "Contextual enrichment",
+        "Before indexing a split document, ask the fast model to add one line explaining how each piece "
+        "fits the whole document. This improves meaning-based and keyword search. It costs one fast-model "
+        "call per piece during import, not during searches. Off by default.",
+        "Uses Anthropic's Contextual Retrieval approach.",
+    ),
+    (
+        "checkpoint.db_path", "Conversation history database",
+        "SQLite path for per-session chat history (survives restarts). Blank = in-memory.",
+        "",
+    ),
+    (
+        "checkpoint.vacuum", "History: reclaim disk after prune",
+        "Reclaim disk space after deleting old history by shrinking the write log and database. Older "
+        "databases reuse freed space but cannot shrink while the server runs, because that would block "
+        "writes. A one-time migration with the server stopped enables shrinking. The next startup can do "
+        "this using the setting below, or you can run the history migration command.",
+        "Truncates the WAL and uses incremental vacuum. Legacy databases have auto_vacuum=NONE. Migration "
+        "runs PRAGMA auto_vacuum=INCREMENTAL; VACUUM;. Manual command: protoagent checkpoint migrate.",
+    ),
+    (
+        "checkpoint.vacuum_legacy_on_start", "History: migrate older database at startup",
+        "At startup, before opening history, migrate an older database so it can return freed space to "
+        "disk. This happens once, only when at least half the file or 256 MB is free space and the disk has"
+        " enough room. That startup takes a few extra seconds. Off: the database keeps reusing freed space "
+        "but does not shrink.",
+        "Converts auto_vacuum=NONE using PRAGMA auto_vacuum=INCREMENTAL; VACUUM;.",
+    ),
+    (
+        "checkpoint.prune_on_write", "History: prune on every write",
+        "Apply the per-conversation history limit after every save, not only during scheduled cleanup. This"
+        " keeps one long turn from growing history without limit. Keep the latest saved states needed to "
+        "resume, including those needed by a running helper agent. Off: only scheduled cleanup trims "
+        "history.",
+        "",
+    ),
+    (
+        "checkpoint.alert_db_mb", "History: alert when database exceeds (MB)",
+        "Show a warning banner when the history database and its write log exceed this size. The managing "
+        "agent also checks each local agent's history. Set 0 for no alert.",
+        "Size includes checkpoints.db and its WAL.",
+    ),
+    (
+        "knowledge.facts", "Extract semantic facts",
+        "When a conversation is retired, also use the fast model to extract lasting facts and combine them "
+        "with stored knowledge. This runs as part of the conversation summary process.",
+        "",
+    ),
+    (
+        "memory.whole_store_weak_score", "Weak similarity threshold",
+        "Select memories from the whole store only when the best result from the usual search scores below "
+        "this value.",
+        "The score is top-k cosine similarity.",
+    ),
+    (
+        "memory.session_gist", "Conversation summaries",
+        "Generate a short gist after a chat goes quiet and has four new messages.",
+        "",
+    ),
+    (
+        "memory.gist_idle_seconds", "Quiet time before a summary (seconds)",
+        "Quiet time before generating a session gist.",
+        "",
+    ),
+    # Settings readability 3d: Tracing and Plugins field text.
+    (
+        "tracing.enabled", "Send traces to Langfuse",
+        "Send each turn's tool calls, model calls and helper agent activity to Langfuse. Usage records "
+        "can then link to their detailed trace. Requires the key pair below. Keys set through "
+        "environment variables take priority and enable tracing even when this is off.",
+        "Environment overrides: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY.",
+    ),
+    (
+        "tracing.host", "Langfuse URL",
+        "Langfuse service URL, such as https://cloud.langfuse.com. Leave blank to use the URL from the "
+        "environment first, then the bundled Docker address. That default works only inside the bundled "
+        "Docker setup. An agent started from the desktop needs a reachable URL here or in the "
+        "environment. This setting applies only to the keys below. Keys supplied through the "
+        "environment always use the environment's URL, never this setting.",
+        "Blank fallback: LANGFUSE_HOST, then http://host.docker.internal:3001. Credentials from "
+        "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY use LANGFUSE_HOST exclusively. See issue #3039.",
+    ),
+    (
+        "tracing.public_key", "Langfuse public key",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        "Stored in secrets.yaml.",
+    ),
+    (
+        "tracing.secret_key", "Langfuse secret key",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        "Stored in secrets.yaml.",
+    ),
+    (
+        "media.public", "Serve media without auth",
+        "Let anyone open images, audio and video created by tools, without signing in. Off, the "
+        "default: each file opens only through its signed link or with an access token. Turn this on "
+        "only if every saved media file should be public.",
+        "Path: /media/<file>.",
+    ),
+    (
+        "media.remote_link_ttl_s", "Remote file-link lifetime (seconds)",
+        "How long a file link given to outside agents or model clients stays valid. The default is "
+        "604,800 seconds (7 days). The maximum is 31,536,000 seconds (1 year). Set 0 to never expire. "
+        "Links shown in the console never expire.",
+        "Applies to A2A peers and /v1 clients.",
+    ),
+    (
+        "plugins.allow_unbundled_deps", "Install unbundled plugin deps (desktop)",
+        "Let the desktop app install the Python packages a plugin needs, instead of refusing them. "
+        "Packages are installed in a folder for this agent. Off by default, because installed packages "
+        "can run code. Has no effect outside the packaged desktop app.",
+        "Installs declared pip dependencies as pure-Python wheels into a per-instance folder. See ADR "
+        "0093.",
+    ),
+    (
+        "commons.path", "Shared skills location",
+        "Shared skill library read by every agent on this computer. Leave blank to use the default location.",
+        "",
+    ),
+    (
+        "mcp.scope", "Connector sharing",
+        "Choose which connectors this agent uses: only those added to this agent, or those plus connectors "
+        "shared with every agent on this computer. Leave unset to use only this agent's connectors. A shared "
+        "connector runs on every agent with its saved secrets. Share only connectors you trust.",
+        "",
+    ),
+    (
+        "filesystem.enabled", "Filesystem tools",
+        "Let the agent list, read, search, write and edit files, and run commands within its allowed projects. "
+        "Off: none of these tools are available. If no projects are configured, a default project with read "
+        "and write access is provided.",
+        "The command tool is run_command. The default project is named workspace.",
+    ),
+    (
+        "filesystem.allow_run", "Allow shell commands",
+        "Let the agent run arbitrary shell commands in a project folder, using the server user's permissions. "
+        "Off: the command tool is not created, so the model cannot see or call it. File reading and writing "
+        "tools remain available. This fully turns off shell access.",
+        "Controls run_command.",
+    ),
+    (
+        "filesystem.run_requires_approval", "Require approval per command",
+        "Ask for your approval before running each shell command. Turn this off only in a hardened container "
+        "or a trusted autonomous deployment.",
+        "Applies to run_command; approval is human-in-the-loop (HITL).",
+    ),
+    (
+        "filesystem.compact_command_output", "Compact command output",
+        "Shorten long output from successful shell commands. Remove formatting codes, collapse repeated lines, "
+        "and keep the beginning and end. Failed commands are never shortened. Full output is saved to a "
+        "separate file whose name appears in the result.",
+        "Applies to run_command output; removes ANSI codes.",
+    ),
+    (
+        "filesystem.editor_command", "Open-in-editor command",
+        "Your desktop editor's command, such as `zed`, `code -g` or `cursor -g`. When set, the agent can open "
+        "a file at a chosen line in that editor on this computer. Access stays limited to managed projects, "
+        "like other file tools. Leave empty to make this unavailable. Useful only when the agent runs on your "
+        "own desktop.",
+        "Enables open_in_editor.",
+    ),
+    (
+        "filesystem.shell_first", "Shell-first file browsing",
+        "Let the main agent browse folders and search files with shell commands instead of separate browsing "
+        "tools. Remove those tools and their descriptions from its prompt. Applies only when shell commands "
+        "run without approval and the computer is not running Windows; otherwise each read would need "
+        "approval. File reading, editing and writing tools remain. Helper agents keep all read tools.",
+        "Hides list_dir, find_files and search_files; uses ls, find and rg through run_command. Keeps "
+        "read_file, edit_file and write_file.",
+    ),
+    (
+        "filesystem.code_pane", "Code pane",
+        "Show a read-only file and change viewer beside chat. When on, the agent can show a file at a chosen "
+        "line with a note. File paths in tool output open in the Code pane, and Settings → Chat → Open files "
+        "in offers protoAgent. Off, the default: the tool and pane are unavailable, and file links open in "
+        "your external editor.",
+        "Enables show_code. Design reference: ADR 0112.",
+    ),
+    (
+        "filesystem.editor_handoff", "Continue chat in the editor",
+        "When the agent opens a file in your editor, also hand over this chat. A new agent conversation "
+        "started in Zed for that project within 2 minutes continues this conversation instead of starting "
+        "fresh. Off: only open the file.",
+        "Trigger: open_in_editor. Zed integration: protoagent-acp.",
+    ),
+    (
+        "tools.fleet_diagnostics.enabled", "Let the model inspect your agents",
+        "Let the model use limited, read-only diagnostics about your agents. Off by default. Diagnostics still "
+        "require operator authentication.",
+        "Enables fleet_diagnostics.",
+    ),
+    (
+        "tools.fleet_demo.enabled", "Expose demo-agent tools to the model",
+        "Let the managing agent create temporary demo agents. These tools can act only on demo agents they "
+        "created, never on regular agents. Off by default.",
+        "Enables fleet_demo_* tools. Created agents are stamped `demo: true`.",
+    ),
+    (
+        "tools.fleet_demo.max_live", "Demo agents: live cap",
+        "Maximum demo agents running at once. Another cannot be created until one is deleted or expires.",
+        "",
+    ),
+    (
+        "tools.fleet_demo.ttl_hours", "Demo agents: lifetime (hours)",
+        "How many hours a demo agent can exist before deletion. Expired demo agents are deleted before each "
+        "new one is created.",
+        "",
+    ),
+    (
+        "onboarding.allow", "Allowed sources",
+        "Repository source patterns, written as website/owner/repository, for any Git service. For example, "
+        "github.com/protoLabsAI/* or gitlab.com/acme/*. Only repositories matching a pattern can be cloned. "
+        "Registering a local folder only needs the onboarding root.",
+        "Uses the same pattern matching as plugins.sources.allow.",
+    ),
+    (
+        "tools.disabled", "Turned-off tools",
+        "Tools this agent cannot use, one per line. This covers built-in tools, plugin tools, Connector tools, "
+        "file tools and tools for helper agents and outside agents. Changes apply when you save.",
+        "Enter exact tool names, such as run_command. The agent graph rebuilds on save.",
+    ),
+    (
+        "tools.subagent_only", "Tools only helper agents can use",
+        "Tools the main agent cannot use directly, one per line. A helper agent can still use them if its "
+        "allowed list includes them. The main agent reaches them only by giving work to that helper agent. "
+        "Changes apply when you save.",
+        "Enter exact tool names. The lead delegates with `task`.",
+    ),
+    (
+        "filesystem.run_command_env_passthrough", "Environment variables for commands",
+        "Shell commands run project code, such as tests, builds and scripts, without this agent's identity and "
+        "without values that look like credentials. This stops a test suite from acting as this agent or "
+        "writing into its data. List exact variable names, one per line, to keep anyway. For example, a GitHub "
+        "token for a project that uses the GitHub command-line tool.",
+        "Applies to run_command. Removed: A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*, *_API_KEY, *_TOKEN, "
+        "*_SECRET and similar. Example entry: GH_TOKEN for gh.",
+    ),
+    (
+        "filesystem.run_auto_approve", "Commands that skip approval",
+        "Command beginnings, one per line, such as git status, git diff or npx vitest run, that run without "
+        "asking. Matching is word by word from the start, so git diff also covers git diff --stat, but not git "
+        "difftool. Commands with special shell characters always ask. List commands that mostly read. A test "
+        "runner runs project code the agent can edit. Entries that are too broad, such as npx, sh or git "
+        "alone, are ignored.",
+        "Shell metacharacters that always ask: ; & | $ ` ( ) < > * ? ~ and similar.",
+    ),
+    # Settings readability 5a — Owner & access and Secrets manager.
+    (
+        "identity.operator", "Operator",
+        "Your name. Every agent on this computer is told it works for you.",
+        "",
+    ),
+    (
+        "auth.token", "Access token",
+        "Access token for agent connections. Saved in local secret storage. Changes apply immediately.",
+        "A2A bearer token; stored in secrets.yaml. This is also the operator credential.",
+    ),
+    (
+        "auth.federation_token", "Token for other agents",
+        "Optional separate token for other agents. It allows agent communication and model requests, but not "
+        "operator controls; your access token still allows those controls. Give outside agents this token "
+        "instead of your access token. Saved in local secret storage. Changes apply immediately.",
+        "A2A credential scoped to /a2a and /v1, denied /api. Stored in secrets.yaml.",
+    ),
+    (
+        "secrets_manager.enabled", "Pull secrets from a manager",
+        "Get secrets from Infisical at startup, when settings reload and at each refresh interval, and make "
+        "them available as environment variables. An environment variable you set yourself still takes "
+        "priority. Secrets saved in local secret storage take priority over everything.",
+        "Values fill the environment fallback tier. Local secret storage is secrets.yaml.",
+    ),
+    (
+        "secrets_manager.environment", "Environment",
+        "The Infisical environment to use, such as dev, staging or prod. The development test agent can use "
+        "a different environment from your main agent.",
+        "Value is the environment slug.",
+    ),
+    (
+        "secrets_manager.client_id", "Machine identity client ID",
+        "Infisical sign-in ID for this computer. Saved in local secret storage and never shown back. You can "
+        "set it as an environment variable instead.",
+        "Universal-auth machine identity. Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_ID.",
+    ),
+    (
+        "secrets_manager.client_secret", "Machine identity client secret",
+        "Saved in local secret storage and never shown back. You can set it as an environment variable "
+        "instead. This ID and secret are the only secrets that must stay on this computer. Everything else "
+        "can live in Infisical.",
+        "Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.",
+    ),
+    (
+        "secrets_manager.override_env", "Prefer the manager's values",
+        "By default, a key already set on this computer is used instead of the manager's value. Turn this on "
+        "to use the manager's value, so rotated keys take effect.",
+        "Pre-existing environment variables shadow manager values unless this is on.",
+    ),
+    (
+        "secrets_manager.refresh_seconds", "Refresh interval (seconds)",
+        "Check the manager again on this interval, so rotated keys take effect without a restart. Set 0 to "
+        "check only at startup and when settings reload.",
+        "",
+    ),
+    (
+        "secrets_manager.required", "Required at startup",
+        "Don't start if the manager can't be reached. By default the agent warns and starts with the keys it "
+        "already has.",
+        "",
+    ),
+    # Settings readability 6a — Runtime and Network.
+    (
+        "runtime.memory_ceiling_mb", "Memory limit (MB)",
+        "Warn when this agent's memory use passes this amount. Set 0 to turn this off. The operating "
+        "system provides no memory limit for this process, and macOS does not allow one. Without this "
+        "warning, a memory leak may continue until this computer runs out of memory.",
+        "Measures resident memory (RSS).",
+    ),
+    (
+        "runtime.memory_ceiling_exit", "Stop when memory passes the limit",
+        "Off by default: passing the memory limit only shows a warning. Turn this on only if another "
+        "program monitors and restarts the server. The server then stops when it passes the limit. "
+        "Stopping during a turn loses that turn, so this is your decision.",
+        "Exits with code 75 (EX_TEMPFAIL).",
+    ),
+    (
+        "runtime.autostart_on_boot", "Start this agent when you sign in",
+        (
+            "Start this agent when you sign in to this computer."
+            if sys.platform == "darwin"
+            else "Start this agent when you sign in to this computer. Not available on this system yet; "
+            "the switch says so instead of failing silently."
+        ),
+        "Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else "",
+    ),
+    (
+        "network.bind", "Listening address",
+        "Network address the server listens on. 127.0.0.1 accepts connections from this computer only, "
+        "the safe default. 0.0.0.0 accepts connections from every network; set an access token first. An "
+        "address given when the server starts takes priority.",
+        "Startup flag: --host. Environment fallback: PROTOAGENT_HOST. The access token protects the A2A "
+        "endpoint.",
+    ),
+    (
+        "network.trusted_proxies", "Trusted reverse proxies",
+        "IP addresses or address ranges of reverse proxies in front of this server, one per line. Only "
+        "these proxies, and this computer, may report a visitor's original address. Leave empty unless a "
+        "proxy at another address, such as a Docker network or another computer, forwards traffic here. "
+        "Without it, every visitor behind that proxy looks like the proxy and they share one limit on "
+        "pairing attempts.",
+        "Accepts IPs or CIDRs. Controls X-Forwarded-For and X-Forwarded-Proto; loopback is always "
+        "trusted. Environment fallback: FORWARDED_ALLOW_IPS.",
+    ),
+    (
+        "network.public_console_url", "Public console URL",
+        "Your own HTTPS address for this agent's console, such as https://agent.example.com, served by a "
+        "proxy you run (Cloudflare Tunnel, nginx or Caddy). When set, Paired devices can pair a phone "
+        "without Tailscale. Use https and the site address only, with no path. This requires an access "
+        "token: anyone on the internet can reach the sign-in page, so put Cloudflare Access or another "
+        "sign-in proxy in front of it. Leave empty to keep the console private.",
+        "Environment fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
+    ),
+    (
+        "network.public_url", "Public URL",
+        "The address other agents and your other devices use to reach this agent, such as "
+        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent's public "
+        "profile shows it. Links in answers, such as images, files and console links, use it instead of "
+        "127.0.0.1, so they open on a phone. Other Agents on this computer advertise addresses based on "
+        "it. Leave empty if this computer is reached only locally. An environment variable takes priority "
+        "when set.",
+        "Advertised on the agent card. Agents advertise <this>/agents/<id>. A2A_PUBLIC_URL takes "
+        "priority.",
+    ),
+    (
+        "egress.allowed_hosts", "Websites the agent may reach",
+        "Websites the agent may open, one per line. Start an entry with *. to include subdomains, such as "
+        "*.github.com. Leave empty to allow any public website; a built-in guard still blocks private, "
+        "local and cloud-metadata addresses. When set, only listed websites are allowed. Your configured "
+        "model gateway is always allowed, so you do not need to list it. This list also sets the "
+        "OpenShell sandbox network policy.",
+        "Applies to fetch_url. The guard blocks SSRF targets. The model gateway is set in Connections.",
+    ),
+    # Settings readability 6b: managing-agent, discovery and keep-warm rows.
+    (
+        "fleet.member_restart_enabled", "Let the managing agent restart Agents",
+        "Let the managing agent ask for approval to start or restart one local agent while it is idle. "
+        "Agents you stopped stay stopped.",
+        "The managing agent is the fleet hub.",
+    ),
+    (
+        "fleet.health.enabled", "Monitor Agents' health",
+        "Notify the managing agent's inbox when an agent exits, stops responding, gets stuck or recovers. "
+        "Automatic recovery requires the separate restart setting.",
+        None,
+    ),
+    (
+        "fleet.health.interval_seconds", "Health check interval (seconds)",
+        "Seconds between the managing agent's health checks of Agents.",
+        None,
+    ),
+    (
+        "fleet.health.failure_threshold", "Failed checks before notification",
+        "Failed checks in a row before you are notified that an agent is not responding.",
+        None,
+    ),
+    (
+        "fleet.health.restart_dead", "Restart crashed Agents",
+        "Restart local agents that are set to start automatically, within the limits below. Agents you "
+        "stopped stay stopped.",
+        None,
+    ),
+    (
+        "fleet.health.max_attempts", "Restart attempt limit",
+        "Maximum restart attempts within the restart window. After that, you are notified and restarts stop.",
+        None,
+    ),
+    (
+        "fleet.health.window_seconds", "Restart window (seconds)",
+        "Recent period used to count restart attempts. Starts that succeed but do not last are counted too.",
+        "Rolling window.",
+    ),
+    (
+        "fleet.health.backoff_seconds", "Wait between restarts (seconds)",
+        "Minimum wait between restart attempts. A retry runs at the first health check after the wait.",
+        None,
+    ),
+    (
+        "fleet.port_base", "First agent port",
+        "Starting network port for Agents on this computer. Each agent uses the next port up, unless it "
+        "has its own port.",
+        "TCP. Agents get port_base+1, +2, …",
+    ),
+    (
+        "fleet.discovery.port_min", "Discovery scan: min port",
+        "Lowest port, included, that agent discovery checks on your local network or tailnet.",
+        None,
+    ),
+    (
+        "fleet.discovery.mdns", "Local network discovery",
+        "Announce this agent on your local network and find other agents there automatically. Off by "
+        "default, for privacy and security: the agent stays quiet on the network unless you turn this on. "
+        "Tailnet discovery and manual registration work either way. The Agents list for this computer is "
+        "unaffected, because it reads agents from disk.",
+        "Uses the mDNS/Bonjour service _protoagent._tcp. Default set in #1802.",
+    ),
+    (
+        "fleet.warm.max", "Running agents limit",
+        "Maximum Agents kept running at once. Beyond this, the least recently active agents are stopped. "
+        "Set 0 for no limit.",
+        "Least-recently-used (LRU) eviction. Environment fallback: PROTOAGENT_FLEET_MAX_WARM.",
+    ),
+    (
+        "fleet.warm.grace_seconds", "Recent-use protection (seconds)",
+        "Do not stop an agent used within this many seconds, because it may be in the middle of a turn. "
+        "Set 0 to always stop the least recently used agent.",
+        "Environment fallback: PROTOAGENT_FLEET_WARM_GRACE.",
+    ),
+    (
+        "fleet.autostart", "Agents to start automatically",
+        "Agents, by ID or display name, that the managing agent starts or restarts when it starts. After a "
+        "container is recreated or this computer restarts, these Agents come back automatically instead of "
+        "waiting for you to start them. One per line.",
+        "Environment fallback: PROTOAGENT_FLEET_AUTOSTART, comma-separated.",
+    ),
+])
+def test_settings_pane_field_copy(key, label, description, info):
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    field = fields[key]
+    assert field["label"] == label
+    assert field["description"] == description
+    if info:
+        assert field["info"] == info
+    else:
+        assert "info" not in field
+
+
+_SLICE_6B_KEYS = [
+    "fleet.member_restart_enabled", "fleet.health.enabled", "fleet.health.interval_seconds",
+    "fleet.health.failure_threshold", "fleet.health.restart_dead", "fleet.health.max_attempts",
+    "fleet.health.window_seconds", "fleet.health.backoff_seconds", "fleet.port_base",
+    "fleet.discovery.port_min", "fleet.discovery.mdns", "fleet.warm.max", "fleet.warm.grace_seconds",
+    "fleet.autostart",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_6B_KEYS)
+def test_slice_6b_visible_text_has_no_jargon(key):
+    """Settings readability 6b — the visible label and description carry no hub/fleet/member,
+    LRU, env-var or mDNS jargon; that detail lives in `info` only."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    visible = fields[key]["label"] + " " + fields[key]["description"]
+    for term in ("hub", "fleet", "member", "LRU", "PROTOAGENT_", "mDNS"):
+        assert term.lower() not in visible.lower(), (key, term)
+
+
+_SLICE_4A_KEYS = [
+    "commons.path", "mcp.scope", "filesystem.enabled", "filesystem.allow_run",
+    "filesystem.run_requires_approval", "filesystem.compact_command_output", "filesystem.editor_command",
+    "filesystem.shell_first", "filesystem.code_pane", "filesystem.editor_handoff",
+    "tools.fleet_diagnostics.enabled", "tools.fleet_demo.enabled", "tools.fleet_demo.max_live",
+    "tools.fleet_demo.ttl_hours", "onboarding.allow", "tools.disabled", "tools.subagent_only",
+    "filesystem.run_command_env_passthrough", "filesystem.run_auto_approve",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_4A_KEYS)
+def test_tools_and_file_access_visible_text_has_no_tool_names(key):
+    """Settings readability 4a — tool names stay in Info, never in the visible label or description."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    shown = f'{fields[key]["label"]} {fields[key]["description"]}'
+    for banned in ("run_command", "fleet_", "open_in_editor", "show_code", "this machine"):
+        assert banned not in shown, (key, banned)
+
+
+def test_technical_value_fields_keep_their_input_type():
+    """Settings readability 4a reworded these fields; their list editors must not change."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    for key in ("tools.disabled", "tools.subagent_only", "filesystem.run_command_env_passthrough",
+                "filesystem.run_auto_approve"):
+        assert fields[key]["type"] == "string_list", key
+
+
+_SLICE_5A_KEYS = [
+    "identity.operator", "auth.token", "auth.federation_token", "secrets_manager.enabled",
+    "secrets_manager.environment", "secrets_manager.client_id", "secrets_manager.client_secret",
+    "secrets_manager.override_env", "secrets_manager.refresh_seconds", "secrets_manager.required",
+]
+
+
+@pytest.mark.parametrize("key", _SLICE_5A_KEYS)
+def test_owner_access_and_secrets_visible_text_has_no_jargon(key):
+    """Settings readability 5a — file names, env vars and endpoints stay in Info, never in the
+    visible label or description."""
+    fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
+    for banned in ("secrets.yaml", "INFISICAL_", "A2A", "/api", "boot", "this machine"):
+        assert banned not in fields[key]["description"], (key, banned)
+        assert banned not in fields[key]["label"], (key, banned)
+
+
+def test_owner_access_and_secrets_keep_their_shape():
+    """Settings readability 5a changed copy only — types, scopes, dependencies and the
+    credential plane stay as they were."""
+    fields = {f.key: f for f in FIELDS}
+    for key in ("auth.token", "auth.federation_token"):
+        assert fields[key].type == "secret" and fields[key].credential_plane, key
+    assert fields["identity.operator"].scope == "host"
+    for key in _SLICE_5A_KEYS[3:]:
+        expected = None if key == "secrets_manager.enabled" else {"key": "secrets_manager.enabled"}
+        assert fields[key].depends_on == expected, key
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_autostart_copy_matches_platform(monkeypatch, platform):
+    import runpy
+
+    import graph.settings_schema as settings_schema
+
+    # Evaluate the import-time platform check without reloading the shared module.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        schema = runpy.run_path(settings_schema.__file__)
+    fields = {
+        f["key"]: f for group in schema["build_schema"](LangGraphConfig()) for f in group["fields"]
+    }
+    field = fields["runtime.autostart_on_boot"]
+    assert field["label"] == "Start this agent when you sign in"
+    if platform == "darwin":
+        assert field["description"] == "Start this agent when you sign in to this computer."
+        assert field["info"] == "Installs or removes a macOS LaunchAgent."
+    else:
+        assert field["description"] == (
+            "Start this agent when you sign in to this computer. Not available on this system yet; "
+            "the switch says so instead of failing silently."
+        )
+        assert "info" not in field

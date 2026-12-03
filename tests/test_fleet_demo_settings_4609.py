@@ -141,7 +141,7 @@ def test_all_three_keys_are_in_the_settings_schema():
 def test_enabled_help_names_the_demo_only_guard():
     enabled = _field("tools.fleet_demo.enabled")
     help_text = enabled.description.lower()
-    # The help must make the safety story explicit: created-only, demo-stamped, never a real agent.
-    assert "created" in help_text
-    assert "demo: true" in help_text
-    assert "never a real" in help_text
+    # Visible help explains the guard; Info carries the technical demo stamp.
+    assert "only on demo agents they created" in help_text
+    assert "never on regular agents" in help_text
+    assert "demo: true" in enabled.info

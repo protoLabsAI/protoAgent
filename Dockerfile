@@ -24,6 +24,9 @@ RUN npm install -g npm@11 && npm ci
 # `prebuild` (check-css-comments + copy-plugin-kit) + `build` (tsc typecheck +
 # vite build) — emits apps/web/dist/, including dist/_ds/ from the plugin-kit.
 COPY apps/web/ apps/web/
+# The typecheck covers test files too, and themePreset.test.ts imports the set_theme preset
+# list from the Python tools package (it is the drift check against the design system).
+COPY src/tools/theme_families.json src/tools/theme_families.json
 RUN npm run build --workspace @protoagent/web
 
 # ---------------------------------------------------------------------------

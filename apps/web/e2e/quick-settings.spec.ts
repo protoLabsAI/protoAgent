@@ -20,7 +20,7 @@ test("the header hamburger opens the app drawer → Settings dialog", async ({ p
   await expect(drawer).toBeVisible();
   await expect(drawer.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   // The drawer is a single Settings door now (ADR 0048) — no separate Telemetry shortcut.
-  await expect(drawer.getByRole("button", { name: "Telemetry", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: "Usage & cost", exact: true })).toHaveCount(0);
   await expect(drawer.getByRole("link", { name: "Docs" })).toBeVisible();
   const changelog = drawer.getByRole("link", { name: "Changelog" });
   await expect(changelog).toBeVisible();
@@ -81,10 +81,10 @@ test("Tools panel: the Filesystem group's shell/fs dialog disables run_command",
   const dialog = page.getByRole("dialog", { name: "Shell & filesystem tools" });
   await expect(dialog).toBeVisible();
   // All four gates render while their chain is satisfied (every parent is on).
-  await expect(dialog.getByText("Allow run_command")).toBeVisible();
+  await expect(dialog.getByText("Allow shell commands")).toBeVisible();
   await expect(dialog.getByText("Require approval per command")).toBeVisible();
   // The safe-command allowlist renders in the same dialog, under the approval gate it relaxes.
-  await expect(dialog.getByText("Auto-approve commands")).toBeVisible();
+  await expect(dialog.getByText("Commands that skip approval")).toBeVisible();
 
   const saved = page.waitForRequest(
     (r) => r.url().endsWith("/api/settings") && ["POST", "PUT"].includes(r.method()),
@@ -97,7 +97,7 @@ test("Tools panel: the Filesystem group's shell/fs dialog disables run_command",
   // run_requires_approval — whose value is still true — so it stays.
   await expect(dialog.getByText("Allow /bypass")).toBeVisible();
   // The switch we flipped is still there — its own parent (filesystem.enabled) is still on.
-  await expect(dialog.getByText("Allow run_command")).toBeVisible();
+  await expect(dialog.getByText("Allow shell commands")).toBeVisible();
 
   await dialog.getByRole("button", { name: "Save" }).click();
   const req = await saved;

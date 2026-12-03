@@ -16,6 +16,7 @@ import {
 } from "../lib/agentPairing";
 import { api } from "../lib/api";
 import { errMsg } from "../lib/format";
+import { InfoButton } from "./InfoButton";
 
 /** What the dialog is pairing with. `repair` keeps the URL fixed: the hub re-tokens the
  *  member registered at that exact URL, so editing it would silently add a second member. */
@@ -113,7 +114,7 @@ export function PairRemoteDialog({
         toast({
           tone: "success",
           title: res.action === "retokened" ? `Re-paired ${who}` : `Paired ${who}`,
-          message: res.action === "retokened" ? "Its new token is stored on this hub." : `${who} joined the fleet.`,
+          message: res.action === "retokened" ? "Its new access token is saved on this computer." : `${who} is now one of your agents.`,
         });
       }
       onPaired(res, { addDelegate: offerDelegate && alsoDelegate });
@@ -157,8 +158,9 @@ export function PairRemoteDialog({
         }}
       >
         <p className="setting-desc" id={hintId}>
-          On {target?.mode === "repair" ? target.label : (target?.name ?? "the other agent")}, open <strong>Settings ▸ Devices ▸ Pair an agent</strong>{" "}
-          (or run <code>protoagent pair</code> there) and type the code it shows. It expires in 5 minutes.
+          On {target?.mode === "repair" ? target.label : (target?.name ?? "the other agent")}, open <strong>Settings ▸ Paired devices ▸ Pair an agent</strong>{" "}
+          and type the code it shows. It expires in 5 minutes.
+          <InfoButton label="pairing an agent">Or run <code>protoagent pair</code> on that computer.</InfoButton>
         </p>
         <label className="field">
           <span>URL</span>

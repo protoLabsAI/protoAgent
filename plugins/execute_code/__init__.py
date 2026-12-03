@@ -30,7 +30,14 @@ import secrets
 import sys
 
 from . import kernel
-from .engine import _DEFAULT_BRIDGE_TOOLS, build_execute_code_tool, run_code
+from .engine import (
+    _DEFAULT_BRIDGE_TOOLS,
+    _bridge_tool_map,
+    _build_enforcement_gate,
+    _invoke_bridged,
+    build_execute_code_tool,
+    run_code,
+)
 
 log = logging.getLogger("protoagent.plugins.execute_code")
 
@@ -321,6 +328,55 @@ def _build_run_service(registry):
     return run
 
 
+# The latest late-tools build, written by register()'s factory on every graph (re)build:
+# ``all_tools`` (the full toolset), ``config`` (the graph config), ``tools`` (the
+# effective bridge allowlist passed to build_execute_code_tool) and ``gate`` (the
+# enforcement gate built from that config). Empty until the first
+# build. Module-level so the call_tool service sees the newest build after a reload.
+_LATEST_BUILD: dict = {}
+
+
+def _build_call_tool_service():
+    """The ``execute_code.call_tool`` service (ADR 0116) — run ONE allowed agent tool.
+
+    Workflow tool steps (ADR 0136 D7) call this instead of reaching tools directly, so
+    the call goes through the same policy as a bridged script call: the execute_code
+    allowlist, the enforcement gate (denylist + rate limits) and the audited
+    ``_invoke_bridged`` path that writes the ``ptc:`` row."""
+
+    async def call_tool(name: str, args: dict | None = None, *, session_id: str = "") -> dict:
+        """Call the agent tool ``name`` with ``args``; return ``{ok, output, error}``.
+
+        Async. Only tools on execute_code's bridge allowlist are callable (the ``tools``
+        setting, else the curated default, plus ``extra_tools``); ``execute_code`` itself
+        never is. The enforcement denylist and rate limits apply and every call writes a
+        ``ptc:`` audit row. A tool that isn't loaded yet, isn't allowed, is blocked by
+        policy or raises returns ``ok=False`` with the reason in ``error``."""
+        if "all_tools" not in _LATEST_BUILD:
+            return {"ok": False, "output": "", "error": "execute_code has not loaded its tools yet"}
+        tool_map = _bridge_tool_map(_LATEST_BUILD["all_tools"], _LATEST_BUILD.get("tools"))
+        if name not in tool_map:
+            return {
+                "ok": False,
+                "output": "",
+                "error": (
+                    f"tool '{name}' is not on execute_code's tool allowlist; add it to "
+                    "execute_code's `extra_tools` setting to make it callable."
+                ),
+            }
+        ok, payload = await _invoke_bridged(
+            name,
+            args or {},
+            tool_map,
+            session_id=session_id,
+            gate=_LATEST_BUILD.get("gate"),
+            fence=None,
+        )
+        return {"ok": ok, "output": payload if ok else "", "error": "" if ok else payload}
+
+    return call_tool
+
+
 def register(registry) -> None:
     """Wire execute_code as a late tool (ADR 0001 + the late-tools seam)."""
     if getattr(sys, "frozen", False):
@@ -352,9 +408,17 @@ def register(registry) -> None:
             idle_ttl=max(1.0, float(cfg.get("kernel_idle_ttl", 600.0))),
             max_kernels=max(1, int(cfg.get("max_kernels", 4))),
         )
+        allowlist = _effective_tools(cfg.get("tools") or None, cfg.get("extra_tools") or [], all_tools)
+        # The `execute_code.call_tool` service reads the toolset, allowlist and graph
+        # config of the LATEST build, so it follows each reload just like the tool does.
+        _LATEST_BUILD["all_tools"] = list(all_tools)
+        _LATEST_BUILD["config"] = config
+        _LATEST_BUILD["tools"] = allowlist
+        # Built once per build (not per call) so the rate limiter's window spans calls.
+        _LATEST_BUILD["gate"] = _build_enforcement_gate(config)
         return build_execute_code_tool(
             all_tools,
-            tools=_effective_tools(cfg.get("tools") or None, cfg.get("extra_tools") or [], all_tools),
+            tools=allowlist,
             timeout=float(cfg.get("timeout", 30.0)),
             truncate=int(cfg.get("output_truncate", 6000)),
             graph_config=config,
@@ -391,5 +455,13 @@ def register(registry) -> None:
             description=(
                 "Run a Python script in an isolated subprocess with JSON `inputs`; returns "
                 "{ok, stdout, result, error}. No agent tools are bridged."
+            ),
+        )
+        register_service(
+            "call_tool",
+            _build_call_tool_service(),
+            description=(
+                "Call one agent tool on execute_code's allowlist under the bridge policy "
+                "(enforcement denylist + rate limits, ptc: audit row); returns {ok, output, error}."
             ),
         )

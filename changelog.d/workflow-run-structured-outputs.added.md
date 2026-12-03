@@ -1,1 +1,0 @@
-- **Workflow run records retain named output values.** Completed and paused runs now expose optional `step_structured_outputs` for inspection, and seeded steps preserve matching source-run values without changing raw step outputs.

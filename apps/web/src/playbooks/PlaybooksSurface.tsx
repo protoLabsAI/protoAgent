@@ -425,13 +425,13 @@ function PlaybooksBody() {
                       <div className="playbook-title">
                         <SourceBadge p={p} />
                         {p.tier === "commons" ? (
-                          <span title="Shared — readable by every agent on this box">
+                          <span title="Shared — every agent on this computer can read it">
                             <Badge status="neutral">
                               <Library size={12} /> Shared
                             </Badge>
                           </span>
                         ) : p.tier === "private" ? (
-                          <span title="Private to this agent — promote to share it with the fleet">
+                          <span title="Private to this agent — share it with every agent on this computer">
                             <Badge status="neutral">private</Badge>
                           </span>
                         ) : null}
@@ -464,7 +464,7 @@ function PlaybooksBody() {
                           type="button"
                           icon
                           variant="ghost"
-                          title="Share with every agent on this box"
+                          title="Share with every agent on this computer"
                           onClick={() => promote.mutate(p)}
                           loading={promotingId === p.id}
                           data-testid={`playbook-promote-${p.id}`}
@@ -500,7 +500,7 @@ function PlaybooksBody() {
                           type="button"
                           icon
                           variant="ghost"
-                          title="Unshare — other agents on this box will no longer read it"
+                          title="Stop sharing — other agents on this computer won't read it"
                           onClick={() => setForgetPending(p)}
                           data-testid={`playbook-forget-${p.id}`}
                         >
@@ -547,7 +547,7 @@ function PlaybooksBody() {
         onClose={() => setForgetPending(null)}
       >
         {forgetPending
-          ? `"${forgetPending.name}" will no longer be shared — no other agent on this box will read it. A private copy (if any) is untouched.`
+          ? `"${forgetPending.name}" will no longer be shared — no other agent on this computer will read it. A private copy (if any) is kept.`
           : undefined}
       </ConfirmDialog>
 

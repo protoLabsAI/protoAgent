@@ -11,7 +11,7 @@ async function openTelemetry(page: import("@playwright/test").Page) {
   await expect(page.locator(".settings-overlay")).toBeVisible();
   await page
     .locator(".settings-overlay .pl-sidenav")
-    .getByRole("tab", { name: "Telemetry", exact: true })
+    .getByRole("tab", { name: "Usage & cost", exact: true })
     .click();
   const surface = page.getByTestId("telemetry-surface");
   await expect(surface).toBeVisible();
@@ -111,7 +111,7 @@ test("a hub with its own store switched OFF still shows the fleet rollup", async
   await page.getByTestId("settings-widget").click();
   await page
     .locator(".settings-overlay .pl-sidenav")
-    .getByRole("tab", { name: "Telemetry", exact: true })
+    .getByRole("tab", { name: "Usage & cost", exact: true })
     .click();
 
   const surface = page.getByTestId("telemetry-surface");

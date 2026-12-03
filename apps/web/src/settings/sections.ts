@@ -23,20 +23,10 @@ import type { GatedSection } from "./sectionGate";
 // SettingsSurface.tsx COMPOSES this table with the halves that genuinely need React: the
 // `render: () => …` per id and the name → lucide component map.
 //
-// Settings IA (ADR 0048, ratified 2026-06-28). ONE surface, organized by DOMAIN — what a
-// setting *does* — not by scope. Scope (host vs agent) is a per-field inheritance badge
-// (ADR 0047), never a nav axis. The sidenav splits into labeled groups:
-//
-//   Agent        — what defines the focused agent: Identity · Model · Behavior · Knowledge ·
-//                  Tracing · Plugins. Schema-driven domains carry the ADR 0047 badge.
-//   Capabilities — what the agent is wired to: Tools · MCP · Skills · Subagents · Delegates.
-//                  Each manager owns its sharing/tier knob via a contextual chip (no extra panel).
-//   Box          — box-wide ops: Overview · Fleet · Telemetry. Overview + Telemetry are host
-//                  console only; Fleet renders in every sister agent's window too (it names
-//                  the hub's fleet from anywhere). Box-runtime + telemetry knobs are chips on
-//                  Fleet / Telemetry, not a separate empty panel.
-//   This console — device-local prefs (NOT agent config, no cascade): Theme · Chat · Keyboard ·
-//                  Storage.
+// Settings readability: one surface grouped by the operator's question. This agent includes
+// Theme and Tracing; What it can use holds managers; Access holds ownership and credentials.
+// This computer holds the hub roster and host-only diagnostics; This device holds preferences.
+// Copy & move sits last without a heading. Grouping changes neither config scope nor saved ids.
 
 export type SectionMeta = GatedSection & {
   /** Nav label. Stable — the persisted `settingsSection` in uiStore keys off `id`, not this. */
@@ -57,79 +47,53 @@ export type SectionMeta = GatedSection & {
   icon: string;
 };
 
-// AGENT — what defines the focused agent (schema domains + the bespoke Identity panel).
+// THIS AGENT — definition, tracing and appearance. Tracing stays reachable in member windows.
 export const AGENT_SECTIONS = [
-  // Identity is the bespoke panel ONLY (name + persona/SOUL via /api/config) so the SOUL editor
-  // fills the panel. The operator/org/access schema fields are their own one-click section (a
-  // chip-in-a-dialog was unnecessary extra clicking).
-  { id: "identity", label: "Identity", icon: "Sparkles" },
-  { id: "access", label: "Operator & access", icon: "KeyRound" },
-  // Paired devices (ADR 0087) — sits next to access because it IS access: each device holds
-  // its own revocable token rather than sharing the operator bearer.
-  // Ungated since ADR 0113 D8: the `settings.devices` flag (ADR 0068) came off once the whole
-  // "Allow devices on my network" → pair → revoke → back-to-loopback path passed in the
-  // desktop app itself, which is where each of its four earlier start-up failures landed.
-  { id: "devices", label: "Devices", icon: "Smartphone" },
-  // id stays "model" (the former "settings"/"Model & Routing"). It now renders ONLY the Model
-  // domain (model · routing · caching) instead of the whole Agent category (ADR 0048 C4).
-  // Connections is the first, default-open accordion group. The OAuth account lifecycle
-  // (#2460) lives there beside gateway connections instead of outside the accordion.
   { id: "model", label: "Model", icon: "Cpu" },
+  { id: "identity", label: "Personality", icon: "Sparkles" },
   { id: "behavior", label: "Behavior", icon: "Brain" },
   { id: "knowledge", label: "Knowledge", icon: "Database" },
-  // Langfuse tracing (#3017) — ADR 0006's deep-trace half. It sits in the AGENT group rather
-  // than beside Box ▸ Telemetry because its four fields are AGENT-scoped credentials and Box ▸
-  // Telemetry is `hostOnly`: a fleet member launched by the desktop app (`--ui none`) serves no
-  // console of its own and is only ever seen through a member window, which is precisely where
-  // tracing had no reachable switch. Telemetry keeps a QuickSetting chip on the same four keys
-  // for the host console, so both halves of ADR 0006 still meet in one place there.
   { id: "tracing", label: "Tracing", icon: "Activity" },
-  // External secrets manager (ADR 0080) — schema fields + the status/test/sync card.
-  // Behind `secrets-panel` (ADR 0068), dev channel only — see the flag in runtime/flags.py.
-  // Flag-off: `shown()` drops it from the nav AND from id resolution, so a persisted "secrets"
-  // id falls back to the first visible section instead of a blank pane.
-  { id: "secrets", label: "Secrets", icon: "Lock", flag: "secrets-panel" },
   { id: "plugins", label: "Plugins", icon: "Puzzle" },
-  // Last in the group on purpose: a snapshot exports what every section above configures
-  // (identity, model, behavior, plugins) — it IS this agent's definition (ADR 0091).
-  { id: "snapshot", label: "Snapshot", icon: "Package" },
+  { id: "theme", label: "Theme", icon: "Palette" },
 ] as const satisfies readonly SectionMeta[];
 
-// CAPABILITIES — what the agent is wired to (rich bespoke managers). Each manager owns its own
-// sharing/tier knob via a contextual "…sharing" chip in its header (Skills/MCP) — not a separate
-// schema-only panel (ADR 0048 §2.2: a chip is a shortcut to the canonical field, same save path).
+// WHAT IT CAN USE — managers retain their contextual sharing/tier chips.
 export const CAPABILITY_SECTIONS = [
   { id: "tools", label: "Tools", icon: "Wrench" },
-  { id: "mcp", label: "MCP", icon: "Plug" },
   { id: "skills", label: "Skills", icon: "BookMarked" },
-  { id: "subagents", label: "Subagents", icon: "Bot" },
-  { id: "delegates", label: "Delegates", icon: "Network" },
+  { id: "mcp", label: "Connectors", icon: "Plug" },
+  { id: "subagents", label: "Helper agents", icon: "Bot" },
+  { id: "delegates", label: "Outside agents", icon: "Network" },
 ] as const satisfies readonly SectionMeta[];
 
-// BOX — box-wide operations. Overview + Telemetry read the FOCUSED agent's endpoints
-// (/api/runtime, /api/telemetry), so they'd mean something different in a sister agent's
-// window and stay host-console-only. Fleet is the exception: `/api/fleet` is a hub path
-// (never slug-scoped), so it names the SAME fleet from every window — every sister agent
-// manages the roster its hub does. The host box-runtime + telemetry knobs are reached via
-// chips on Fleet ("Box runtime") and Telemetry, not a separate empty schema panel.
+// ACCESS — ownership, ungated pairing, and feature-flagged external secrets.
+export const ACCESS_SECTIONS = [
+  { id: "access", label: "Owner & access", icon: "KeyRound" },
+  { id: "devices", label: "Paired devices", icon: "Smartphone" },
+  { id: "secrets", label: "Secrets", icon: "Lock", flag: "secrets-panel" },
+] as const satisfies readonly SectionMeta[];
+
+// THIS COMPUTER — hub roster everywhere; Status and Usage & cost remain host-only.
 export const BOX_SECTIONS = [
-  { id: "overview", label: "Overview", icon: "Gauge", hostOnly: true },
-  { id: "fleet", label: "Fleet", icon: "Server" },
-  { id: "telemetry", label: "Telemetry", icon: "ChartColumn", hostOnly: true },
+  { id: "fleet", label: "Agents", icon: "Server" },
+  { id: "overview", label: "Status", icon: "Gauge", hostOnly: true },
+  { id: "telemetry", label: "Usage & cost", icon: "ChartColumn", hostOnly: true },
 ] as const satisfies readonly SectionMeta[];
 
-// THIS CONSOLE — device-local preferences. These don't cascade and use their own backends
-// (Theme → /api/theme; Chat/Keyboard → the persisted UI store). Kept visibly separate from
-// agent config so the "this device vs this agent" line is obvious (ADR 0048 §2.4).
+// THIS DEVICE — preferences keep their existing backends and storage scope.
 export const CONSOLE_SECTIONS = [
-  { id: "theme", label: "Theme", icon: "Palette" },
   { id: "chat", label: "Chat", icon: "MessageSquare" },
-  { id: "keybindings", label: "Keyboard", icon: "Keyboard" },
-  // What this browser keeps for this console, and clearing it (docs/design/settings-storage.md).
+  { id: "keybindings", label: "Keyboard shortcuts", icon: "Keyboard" },
   { id: "storage", label: "Storage", icon: "HardDrive" },
 ] as const satisfies readonly SectionMeta[];
 
-// The Developer panel (ADR 0068) joins "This console" only off prod — a dev build, a
+// No heading — Copy & move exports/imports the agent definition after all other groups.
+export const TRANSFER_SECTIONS = [
+  { id: "snapshot", label: "Copy & move", icon: "Package" },
+] as const satisfies readonly SectionMeta[];
+
+// The Developer panel (ADR 0068) joins "This device" only off prod — a dev build, a
 // non-prod channel, or an explicit ?dev/?flag: reveal — so production operators never see it.
 // It is appended at render time rather than carrying a `flag:` because its visibility is a
 // CHANNEL decision (developerPanelVisible), not a per-flag one.
@@ -140,22 +104,25 @@ export const DEVELOPER_SECTION = {
 } as const satisfies SectionMeta;
 
 export const GROUP_LABELS = {
-  agent: "Agent",
-  capabilities: "Capabilities",
-  box: "Box",
-  console: "This console",
+  agent: "This agent",
+  capabilities: "What it can use",
+  access: "Access",
+  box: "This computer",
+  console: "This device",
 } as const;
 
-/** The four nav headings, as a literal union — a `.label ===` match can't be fat-fingered. */
+/** The named nav headings, as a literal union — a `.label ===` match can't be fat-fingered. */
 export type SettingsGroupLabel = (typeof GROUP_LABELS)[keyof typeof GROUP_LABELS];
 
 /** Every declared section, gates ignored — the domain of the id/icon unions below. */
 export const ALL_SECTIONS = [
   ...AGENT_SECTIONS,
   ...CAPABILITY_SECTIONS,
+  ...ACCESS_SECTIONS,
   ...BOX_SECTIONS,
   ...CONSOLE_SECTIONS,
   DEVELOPER_SECTION,
+  ...TRANSFER_SECTIONS,
 ] as const;
 
 /** The persisted `settingsSection` ids (uiStore). Changing one is a migration, not a rename. */
@@ -172,7 +139,13 @@ export type SettingsSectionIcon = (typeof ALL_SECTIONS)[number]["icon"];
  */
 export type SettingsSection = (typeof ALL_SECTIONS)[number];
 
-export type SectionGroup = { label: SettingsGroupLabel; sections: SettingsSection[] };
+/**
+ * A nav group. `label` is OPTIONAL: the unnamed "Copy & move" group at the bottom
+ * renders no heading in the rail — DS SideNav skips a null label — and gives its
+ * palette rows no hint. Consumers must treat a missing label as "no heading", never as a
+ * placeholder such as "Other".
+ */
+export type SectionGroup = { label?: SettingsGroupLabel; sections: SettingsSection[] };
 
 export type SectionVisibility = {
   /** ADR 0068 flag predicate — useFlagPredicate() in the console. */
@@ -181,24 +154,24 @@ export type SectionVisibility = {
    * isHostConsole(); false in a sister agent's window. REQUIRED, unlike `developerVisible`:
    * there is no safe default for it. Defaulting it to `true` (as this once did) hands a
    * consumer that forgot it the host console's answer, so a member window would offer
-   * Overview/Telemetry deep links that then resolve to the first section instead — the exact
+   * Status/Usage & cost deep links that then resolve to the first section instead — the exact
    * silent fallback quirk 2 below exists to prevent. Omitting `developerVisible` only ever
    * offers LESS, so that one keeps its default.
    */
   onHost: boolean;
-  /** developerPanelVisible(channel) — appends the Developer section to "This console". */
+  /** developerPanelVisible(channel) — appends the Developer section to "This device". */
   developerVisible?: boolean;
 };
 
 /**
  * The nav groups, in render order, with both quirks the surface has always had:
  *
- *  1. "This console" is NOT run through the gate. Its sections are device-local prefs with no
+ *  1. "This device" is NOT run through the gate. Its sections are device-local prefs with no
  *     flag and no host axis; instead the Developer section is APPENDED here when the channel
  *     allows it. A consumer that ran this group through `visibleSections` too would be
  *     mirroring a rule that does not exist.
- *  2. The Box group is omitted only when it is EMPTY. Off the host console it NARROWS to
- *     Fleet rather than disappearing — that is what keeps openGlobalSettings("fleet")
+ *  2. The "This computer" group is omitted only when it is EMPTY. Off the host console it NARROWS to
+ *     Agents rather than disappearing — that is what keeps openGlobalSettings("fleet")
  *     resolving in a member window instead of falling back to the first section.
  */
 export function settingsSectionGroups({
@@ -211,6 +184,7 @@ export function settingsSectionGroups({
   const shown = <T extends SectionMeta>(list: readonly T[]) => visibleSections(list, flagOn, onHost);
   const agentSections = shown(AGENT_SECTIONS);
   const capabilitySections = shown(CAPABILITY_SECTIONS);
+  const accessSections = shown(ACCESS_SECTIONS);
   const boxSections = shown(BOX_SECTIONS);
   const consoleSections: SettingsSection[] = developerVisible
     ? [...CONSOLE_SECTIONS, DEVELOPER_SECTION]
@@ -218,8 +192,10 @@ export function settingsSectionGroups({
   return [
     { label: GROUP_LABELS.agent, sections: agentSections },
     { label: GROUP_LABELS.capabilities, sections: capabilitySections },
+    { label: GROUP_LABELS.access, sections: accessSections },
     ...(boxSections.length ? [{ label: GROUP_LABELS.box, sections: boxSections }] : []),
     { label: GROUP_LABELS.console, sections: consoleSections },
+    { sections: [...TRANSFER_SECTIONS] },
   ];
 }
 

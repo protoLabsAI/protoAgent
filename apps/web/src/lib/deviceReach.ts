@@ -15,7 +15,7 @@ export const PUBLIC_CONSOLE_DOCS = "https://protolabsai.github.io/protoAgent/gui
 
 /** The persistent Devices-panel warning while `network.public_console_url` is set (ADR 0121 D6). */
 export const PUBLIC_CONSOLE_WARNING =
-  "Anyone on the internet can reach this console's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.";
+  "Anyone on the internet can reach this agent's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.";
 
 /** The declared public console URL from a server answer: a trimmed string, or "" (unset, or
  *  an older server that doesn't report it). */
@@ -25,11 +25,16 @@ export function publicConsoleUrl(value: unknown): string {
 
 /** What the address picker shows. */
 export function reachLabel(h: Pick<PairHost, "kind" | "via" | "host">): string {
-  if (h.kind === "public") return `Phone without Tailscale · ${h.host}`;
-  if (h.kind === "lan") return `Wi-Fi · ${h.host}`;
-  if (h.via === "serve") return `Tailnet HTTPS · ${h.host}`;
-  if (h.via === "magicdns") return `Tailnet name · ${h.host}`;
-  return `Tailnet · ${h.host}`;
+  return `${reachKindLabel(h)} · ${h.host}`;
+}
+
+/** The option's kind alone, with no address — for when the address is still hidden. */
+export function reachKindLabel(h: Pick<PairHost, "kind" | "via">): string {
+  if (h.kind === "public") return "Phone without Tailscale";
+  if (h.kind === "lan") return "Wi-Fi";
+  if (h.via === "serve") return "Tailscale HTTPS";
+  if (h.via === "magicdns") return "Tailscale name";
+  return "Tailscale";
 }
 
 /** The honest one-liner under the QR: what the PHONE needs for this address to work. */
@@ -41,7 +46,7 @@ export function reachRequirement(h: Pick<PairHost, "kind" | "via" | "secure" | "
   if (h.funnel) {
     return "Also public on the internet through Tailscale Funnel — anyone with the link reaches the sign-in. Turn Funnel off unless you meant that.";
   }
-  const need = "the phone needs the Tailscale app, signed in to the same tailnet";
+  const need = "the phone needs the Tailscale app, signed in to the same Tailscale account";
   if (h.secure) return `Works from any network over HTTPS — ${need}.`;
   return `Works from any network — ${need}.`;
 }

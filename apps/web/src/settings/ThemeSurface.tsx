@@ -9,6 +9,7 @@ import { ThemePanel } from "@protolabsai/ui/theming";
 import { api } from "../lib/api";
 import { applyAgentTheme, currentThemeBlob } from "../lib/agentTheme";
 import { normalizeThemeBlob } from "../lib/themeMerge";
+import { expandThemePreset, splitThemeRev } from "../lib/themePreset";
 import { themeQueryRetry } from "../lib/useActiveTheme";
 
 // Settings → Theme (ADR 0042). The DS ThemePanel edits the look live (it persists to its own
@@ -24,7 +25,7 @@ export function ThemeSurface() {
   const [currentTheme, setCurrentTheme] = useState(currentThemeBlob);
   const saved = useQuery({ queryKey: ["theme"], queryFn: () => api.getTheme(), retry: themeQueryRetry, staleTime: 2_000 });
   const unsaved = saved.data !== undefined &&
-    hashKey([normalizeThemeBlob(currentTheme)]) !== hashKey([normalizeThemeBlob(saved.data.theme)]);
+    hashKey([normalizeThemeBlob(currentTheme)]) !== hashKey([normalizeThemeBlob(expandThemePreset(splitThemeRev(saved.data.theme).theme))]);
 
   const save = useMutation({
     mutationFn: (theme: unknown) => api.saveTheme(theme),
@@ -53,7 +54,7 @@ export function ThemeSurface() {
     <section className="panel stage-panel">
       <PanelHeader
         title="Theme"
-        kicker="How this agent's console looks."
+        kicker="Choose how this agent looks."
         actions={
           <>
             <Button variant="ghost" onClick={() => reset.mutate()} disabled={reset.isPending}>

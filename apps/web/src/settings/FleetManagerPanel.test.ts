@@ -5,11 +5,12 @@ import { ToastProvider } from "@protolabsai/ui/overlays";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "../lib/api";
-import type { FleetAgent, FleetStatus } from "../lib/types";
+import type { FleetAgent, FleetStatus, SettingsField } from "../lib/types";
 import fleetCss from "../fleet/fleet.css?raw";
 import fleetPanelSrc from "./FleetManagerPanel.tsx?raw";
 import {
   BOX_RUNTIME_KEYS,
+  COMPUTER_SETTINGS_KEYS,
   canAddRemote,
   canMove,
   defaultGroupName,
@@ -247,7 +248,7 @@ describe("slugOf — the row link's destination (#2240)", () => {
 });
 
 describe("BOX_RUNTIME_KEYS — the Box runtime chip's field set (#2880)", () => {
-  it("keeps the keep-warm fields but leaves per-member autostart on each row", () => {
+  it("keeps the keep-warm fields separate from per-member autostart", () => {
     expect(BOX_RUNTIME_KEYS).not.toContain("fleet.autostart");
     expect(BOX_RUNTIME_KEYS).toContain("fleet.warm.max");
     expect(BOX_RUNTIME_KEYS).toContain("fleet.warm.grace_seconds");
@@ -265,6 +266,30 @@ describe("BOX_RUNTIME_KEYS — the Box runtime chip's field set (#2880)", () => 
       "fleet.warm.max",
       "fleet.warm.grace_seconds",
     ]);
+  });
+});
+
+describe("COMPUTER_SETTINGS_KEYS — the Computer settings button's field set (slice 6c)", () => {
+  it("pins the four runtime fields, then the eight health and restart fields, in order", () => {
+    // QuickSetting renders keys in this order and silently skips misses — golden-pin it.
+    expect(COMPUTER_SETTINGS_KEYS).toEqual([
+      "runtime.autostart_on_boot",
+      "runtime.stay_awake",
+      "runtime.memory_ceiling_mb",
+      "runtime.memory_ceiling_exit",
+      "fleet.health.enabled",
+      "fleet.health.interval_seconds",
+      "fleet.health.failure_threshold",
+      "fleet.health.restart_dead",
+      "fleet.health.max_attempts",
+      "fleet.health.window_seconds",
+      "fleet.health.backoff_seconds",
+      "fleet.member_restart_enabled",
+    ]);
+  });
+
+  it("shares no key with the Network & ports set", () => {
+    expect(COMPUTER_SETTINGS_KEYS.filter((k) => BOX_RUNTIME_KEYS.includes(k))).toEqual([]);
   });
 });
 
@@ -287,6 +312,67 @@ describe("fleet member autostart rows", () => {
   it("writes stable ids and preserves unrelated or currently missing members", () => {
     expect(updateAutostartRoster(["reviewer"], member, true)).toEqual(["reviewer", "agent-17"]);
     expect(updateAutostartRoster(["reviewer", "protoEngineer"], member, false)).toEqual(["reviewer"]);
+  });
+});
+
+describe("Computer settings autostart children", () => {
+  async function openComputer(available = true, locals = true) {
+    let savedRoster = ["n1", "missing-agent"];
+    const fields = COMPUTER_SETTINGS_KEYS.map((key): SettingsField => ({
+      key, label: key, type: "number", section: "Runtime", restart: false,
+      options: [], value: 1, scope: "host", source: "host",
+    }));
+    vi.spyOn(api, "settingsSchema").mockImplementation(async () => ({ groups: [{
+      section: "Runtime", category: "Computer", fields: [
+        ...fields,
+        ...(available ? [{ ...fields[0], key: "fleet.autostart", value: savedRoster }] : []),
+      ],
+    }] }));
+    const save = vi.spyOn(api, "saveSettings").mockImplementation(async (updates) => {
+      savedRoster = updates["fleet.autostart"] as string[];
+      return { ok: true, messages: [], restart_required: [] };
+    });
+    if (!locals) vi.mocked(api.fleet).mockResolvedValue(roster({ agents: roster().agents.filter((a) => a.host || a.remote) }));
+    vi.spyOn(api, "delegates").mockResolvedValue({ delegates: [] } as unknown as Awaited<ReturnType<typeof api.delegates>>);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    act(() => root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(FleetManagerPanel, {})))));
+    await settle();
+    expect(container.querySelector(".fleet-autostart-toggle")).toBeNull();
+    clickEl(byText("Computer settings")!);
+    await settle();
+    return save;
+  }
+
+  it("renders labelled local switches after the fields and saves immediately, preserving missing members", async () => {
+    const save = await openComputer();
+    const dialog = document.querySelector(".quick-setting-dialog")!;
+    const body = dialog.querySelector(".quick-setting-body")!;
+    const group = body.querySelector('[role="group"][aria-labelledby="computer-autostart-heading"]')!;
+    expect(group.querySelector("h3")?.textContent).toBe("Start when this computer starts");
+    expect(group.textContent).toContain("The managing agent starts these agents each time it starts. Changes save right away.");
+    expect([...body.querySelectorAll(".setting-row")].map((el) => el.getAttribute("data-key"))).toEqual(COMPUTER_SETTINGS_KEYS);
+    expect(body.lastElementChild).toBe(group);
+    const switches = [...group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(switches.map((el) => el.labels?.[0].textContent)).toEqual(["nova", "orion", "vega"]);
+    expect(switches[0].checked).toBe(true);
+    clickEl(switches[0]);
+    await settle();
+    expect(save).toHaveBeenCalledWith({ "fleet.autostart": ["missing-agent"] }, "host", true);
+    expect(switches[0].checked).toBe(false);
+    expect(byText("Save")?.disabled).toBe(true);
+    save.mockRejectedValueOnce(new Error("offline"));
+    clickEl(switches[1]);
+    await settle();
+    expect(switches[1].checked).toBe(false);
+    expect(document.body.textContent).toContain("Couldn't update autostart");
+  });
+
+  it.each([true, false])("handles no local agents with availability %s", async (available) => {
+    await openComputer(available, false);
+    const dialog = document.querySelector(".quick-setting-dialog")!;
+    expect(Boolean(dialog.querySelector("#computer-autostart-heading"))).toBe(available);
+    expect(dialog.textContent?.includes("No other agents on this computer yet.")).toBe(available);
+    expect(dialog.querySelector(".fleet-autostart-toggle")).toBeNull();
   });
 });
 
@@ -511,9 +597,9 @@ describe("groupNameError — the spec's rename rules + error copy", () => {
     expect(groupNameError("   ", groups)).toBe("Give the group a name.");
   });
 
-  it("reserves 'Remote' (case-insensitive) for paired machines", () => {
-    expect(groupNameError("Remote", groups)).toBe('"Remote" is reserved for agents on paired machines.');
-    expect(groupNameError("remote", groups)).toBe('"Remote" is reserved for agents on paired machines.');
+  it("reserves 'Remote' (case-insensitive) for paired computers", () => {
+    expect(groupNameError("Remote", groups)).toBe('"Remote" is reserved for agents on paired computers.');
+    expect(groupNameError("remote", groups)).toBe('"Remote" is reserved for agents on paired computers.');
   });
 
   it("rejects a duplicate (case-insensitive) with the name echoed back", () => {
@@ -609,7 +695,7 @@ describe("FleetGroupsPanel — desktop group cards", () => {
     expect(pos.every((p) => p >= 0)).toBe(true);
     expect(pos).toEqual([...pos].sort((x, y) => x - y));
     // The read-only Remote card carries its automatic note and the machine name.
-    expect(text).toContain("Agents from paired machines are grouped automatically.");
+    expect(text).toContain("Agents from paired computers are grouped automatically.");
     expect(text).toContain("On mac-studio");
     // The No group card's heading note.
     expect(text).toContain("These sit near the top of the switcher, without a heading.");
@@ -654,7 +740,7 @@ describe("FleetGroupsPanel — desktop group cards", () => {
     setInput(input, "Remote");
     keydown(input, "Enter");
     await flush();
-    expect(err()).toBe('"Remote" is reserved for agents on paired machines.');
+    expect(err()).toBe('"Remote" is reserved for agents on paired computers.');
 
     setInput(input, "Personal");
     keydown(input, "Enter");
@@ -842,9 +928,34 @@ describe("FleetGroupsPanel — write behaviour (PR #4735 review)", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPanel(client);
     await settle();
-    expect(container.textContent).toContain("Couldn't load the fleet");
+    expect(container.textContent).toContain("Couldn't load your agents");
     expect(container.textContent).not.toContain("No groups yet"); // the empty editor is NOT shown
     expect(byText("Add group")).toBeFalsy(); // and there is nothing to add into
+  });
+
+  it("Try again refetches the agent list, disabled while it fetches", async () => {
+    let release: (v: FleetStatus) => void = () => {};
+    (api.fleet as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPanel(client);
+    await settle();
+    const retry = byText("Try again")!;
+    expect(retry).toBeTruthy();
+    expect(retry.disabled).toBe(false);
+    expect(retry.tagName).toBe("BUTTON"); // a real <button>: keyboard-operable, named by its text
+    (api.fleet as ReturnType<typeof vi.fn>).mockReturnValueOnce(new Promise<FleetStatus>((res) => (release = res)));
+    const calls = (api.fleet as ReturnType<typeof vi.fn>).mock.calls.length;
+    act(() => retry.click());
+    await flush();
+    expect((api.fleet as ReturnType<typeof vi.fn>).mock.calls.length).toBe(calls + 1);
+    // While the refetch is in flight there is no second Try again to press: a roster-less retry
+    // drops back to the loading line (and the button itself is disabled on isFetching).
+    expect(byText("Try again")?.disabled ?? true).toBe(true);
+    expect(container.textContent).toContain("Loading agents…");
+    release(roster());
+    await settle();
+    expect(container.textContent).not.toContain("Couldn't load your agents");
+    expect(container.textContent).toContain("Work"); // the editor renders once the read succeeds
   });
 });
 
@@ -944,7 +1055,11 @@ describe("FleetGroupsPanel — gated like the rest of Fleet settings", () => {
         ],
       }),
     );
-    expect(container.textContent).toContain("Fleet settings are managed from the host instance");
+    // One plain line — no empty-state card, no "host instance" wording.
+    const line = container.querySelector(".stage-body > p.muted");
+    expect(line?.textContent).toBe("Groups are managed on the main computer.");
+    expect(container.querySelector(".stage-body")?.children.length).toBe(1);
+    expect(container.textContent).not.toContain("host instance");
     expect(document.querySelector(".fleet-groups")).toBeFalsy(); // the editor body is not rendered
     expect(byText("Add group")).toBeFalsy();
   });
@@ -972,7 +1087,7 @@ describe("fleetRowBadges — at most two badges per row, in priority order", () 
   });
 
   it("badges a local delegate, and a plain local member not at all", () => {
-    expect(fleetRowBadges({}, true).map((b) => b.label)).toEqual(["Delegate"]);
+    expect(fleetRowBadges({}, true).map((b) => b.label)).toEqual(["Outside agent"]);
     expect(fleetRowBadges({}, false)).toEqual([]);
   });
 
@@ -1055,16 +1170,16 @@ describe("FleetManagerPanel — the roster's visible text", () => {
   const badges = (name: string) => [...row(name).querySelectorAll(".pl-badge")].map((b) => b.textContent);
   const button = (name: string, title: string) => row(name).querySelector(`button[title="${title}"]`);
 
-  it('titles the pane "Fleet", with the count in the kicker', async () => {
+  it('titles the pane "Agents", with the count in the kicker', async () => {
     await mountManager();
-    expect(container.querySelector("h1, h2, h3")?.textContent).toBe("Fleet");
+    expect(container.querySelector("h1, h2, h3")?.textContent).toBe("Agents");
     expect(container.textContent).toContain("Agents on this computer and the ones you've paired · 4");
   });
 
   it('shows at most two badges per row — "Main" on the host, status then Remote, Delegate', async () => {
     await mountManager();
     expect(badges("atlas")).toEqual(["Main"]); // the active host: no "active", no version badge
-    expect(badges("nova")).toEqual(["Delegate"]); // version skew is NOT a badge any more
+    expect(badges("nova")).toEqual(["Outside agent"]); // version skew is NOT a badge any more
     expect(badges("orion")).toEqual([]);
     expect(badges("pulsar")).toEqual(["paired", "Remote"]); // a remote delegate: still two
     for (const li of document.querySelectorAll(".fleet-row")) {
@@ -1108,8 +1223,8 @@ describe("FleetManagerPanel — the roster's visible text", () => {
     expect(button("nova", "Stop handing work to nova")).toBeTruthy();
     expect(button("pulsar", "Stop handing work to pulsar")).toBeTruthy();
     expect(button("pulsar", "Re-pair using a fresh code from the other agent")).toBeTruthy();
-    const chip = container.querySelector('button[aria-label="Network and port settings"]');
-    expect(chip?.getAttribute("title")).toBe("Network and port settings");
+    const chip = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Network & ports");
+    expect(chip).toBeTruthy();
   });
 
   it("words the mid-flow copy in plain language (a discovered agent, the add form, an unpaired remote)", async () => {
@@ -1143,6 +1258,33 @@ describe("FleetManagerPanel — the roster's visible text", () => {
     } finally {
       fleetStatus.agents.pop();
     }
+  });
+
+  it("an empty discovery result offers Search again, which scans again (disabled while scanning)", async () => {
+    const discover = vi.spyOn(api, "discoverAgents").mockResolvedValue({
+      discovered: [],
+    } as unknown as Awaited<ReturnType<typeof api.discoverAgents>>);
+    await mountManager();
+    const named = (text: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent || "").trim() === text);
+    clickEl(named("Discover agents on the network")!);
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("No other agents found on your network.");
+    expect(container.textContent).not.toContain("protoAgents");
+    const again = named("Search again")!;
+    expect(again).toBeTruthy();
+    expect(again.disabled).toBe(false);
+
+    let release: (v: Awaited<ReturnType<typeof api.discoverAgents>>) => void = () => {};
+    discover.mockReturnValueOnce(new Promise((res) => (release = res)));
+    act(() => again.click());
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(named("Search again")!.disabled).toBe(true); // disabled while the scan runs
+    release({ discovered: [] } as unknown as Awaited<ReturnType<typeof api.discoverAgents>>);
+    await flush();
+    expect(named("Search again")!.disabled).toBe(false);
   });
 });
 

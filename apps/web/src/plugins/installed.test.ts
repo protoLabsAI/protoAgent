@@ -229,21 +229,18 @@ describe("Install deps while an install is running (one pip per environment)", (
 describe("PLUGIN_RESTART_HINT", () => {
   // Every lifecycle action hot-mounts / re-mounts / unmounts views and routes and swaps
   // surfaces — proven against a real server (tests/test_plugin_lifecycle_real_process.py).
-  // The hint once claimed a view or surface needed a restart, which was stale (ADR 0096).
-  it("says every plugin lifecycle action applies live, views and surfaces included", () => {
-    expect(PLUGIN_RESTART_HINT).toMatch(
-      /^Installing, updating, enabling, disabling or uninstalling a plugin applies live/,
+  // The hint says that in plain words; the rare restart case is flagged on its toast.
+  it("reads exactly the approved plain-words copy", () => {
+    expect(PLUGIN_RESTART_HINT).toBe(
+      "Plugin changes apply right away. A few need a restart; when one does, we'll tell you.",
     );
-    expect(PLUGIN_RESTART_HINT).toContain("console view");
-    expect(PLUGIN_RESTART_HINT).toContain("background surface");
-    expect(PLUGIN_RESTART_HINT).toContain("no restart");
   });
 
-  it("names only env / launch flags and a surface that can't be swapped as restart cases", () => {
-    expect(PLUGIN_RESTART_HINT).toContain("env / launch-flag changes");
-    expect(PLUGIN_RESTART_HINT).toContain("background surface can't be swapped live; its toast says so");
-    expect(PLUGIN_RESTART_HINT).not.toMatch(/console view[^.]*need a\s+(server )?restart/);
-    expect(PLUGIN_RESTART_HINT).not.toContain("whose toast asks for one");
+  it("names no file and no env / launch-flag jargon", () => {
+    expect(PLUGIN_RESTART_HINT).not.toMatch(/\b[\w-]+\.(lock|ya?ml|json|py|toml|env)\b/i);
+    expect(PLUGIN_RESTART_HINT).not.toMatch(/\benv\b/i);
+    expect(PLUGIN_RESTART_HINT).not.toMatch(/launch[- ]flag/i);
+    expect(PLUGIN_RESTART_HINT).not.toMatch(/on disk/i);
   });
 });
 

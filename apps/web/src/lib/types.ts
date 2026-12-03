@@ -539,6 +539,9 @@ export type SettingsField = {
   multiple?: boolean;
   section: string;
   description?: string;
+  // Technical detail (config keys, file names, ADR numbers) shown behind an Info button,
+  // not as visible text. Absent when the field has none (and from older cores).
+  info?: string;
   restart: boolean;
   options: string[];
   // Plain-language text for a "select" field's options ({stored value: visible text}).
@@ -1620,7 +1623,7 @@ export type AgentConfig = {
   };
   // Empty-chat starter chips (#4570). `show_starter_prompts` toggles them for this agent;
   // `starter_prompts` is the operator's list ({label, prompt, note?}) — absent/null keeps
-  // the built-in defaults, `[]` shows none. Edited in Settings ▸ Chat ▸ "Starter prompts".
+  // the built-in defaults, `[]` shows none. Edited in Settings ▸ Behavior ▸ "Starter prompts".
   chat?: {
     show_starter_prompts?: boolean;
     starter_prompts?: { label: string; prompt: string; note?: string }[] | null;

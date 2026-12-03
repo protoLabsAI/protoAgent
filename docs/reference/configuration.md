@@ -422,8 +422,7 @@ Every tool remains **executable** even while deferred — `create_agent` registe
 ## `web`
 
 Provider selections are available in Settings under **Behavior → Web** and persist in YAML.
-This release adds settings only; `web_search` and `fetch_url` continue using their
-existing behavior until provider integration ships.
+`web_search` and `fetch_url` read them on every call.
 
 ```yaml
 web:
@@ -434,14 +433,27 @@ web:
 
 | Setting | Default | Values / meaning |
 | --- | --- | --- |
-| `web.search_provider` | `duckduckgo` | `duckduckgo`, `tavily`, `firecrawl`, or `searxng` |
-| `web.searxng_url` | `""` | Base URL of a self-hosted SearXNG instance, e.g. `http://localhost:8888` |
-| `web.extract_provider` | `none` | `none`, `firecrawl`, or `tavily`; `none` keeps plain HTTP fetching |
+| `web.search_provider` | `duckduckgo` | `duckduckgo`, `tavily`, `firecrawl`, or `searxng`. The chosen provider answers `web_search`. If it fails, DuckDuckGo answers instead and the result says so. |
+| `web.searxng_url` | `""` | Base URL of a self-hosted SearXNG instance, e.g. `http://localhost:8888`. Required when `search_provider` is `searxng`. |
+| `web.extract_provider` | `none` | `none`, `firecrawl`, or `tavily`. `fetch_url` sends pages to Firecrawl or Tavily to read their rendered text. If that fails, the plain HTTP fetch answers instead. `none` keeps plain HTTP fetching. |
 
 Unknown provider values log a warning and fall back to the defaults above.
 Set `TAVILY_API_KEY` and `FIRECRAWL_API_KEY` in the runtime environment for the
-respective providers; later tool integrations will read them there. **Never put
+respective providers; `web_search` and `fetch_url` read them there. **Never put
 keys in the config file.** There are no web API key settings.
+
+If your SearXNG instance requires basic auth, set both `SEARXNG_BASIC_AUTH_USER`
+and `SEARXNG_BASIC_AUTH_PASS` in the runtime environment. These credentials are
+environment-only: **never put them in YAML**, including in `web.searxng_url`.
+Leave both unset for an instance without basic auth.
+
+**If DuckDuckGo throttles.** DuckDuckGo needs no key, but it rate-limits often, so a
+busy agent can see repeated `web_search` failures. Change one setting to fix it:
+
+- `search_provider: tavily` — set `TAVILY_API_KEY`. The free tier needs a Tavily account.
+- `search_provider: searxng` — run your own SearXNG instance (no key) and set `searxng_url`.
+
+DuckDuckGo stays the automatic fallback either way.
 
 ## `settings`
 

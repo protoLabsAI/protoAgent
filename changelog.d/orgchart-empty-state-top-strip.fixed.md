@@ -1,0 +1,1 @@
+- **Org chart empty state no longer covers your own agent's node.** The "Nothing working right now" / "Nothing delegated yet" / "Everything is filtered out" message is now a compact strip at the top of the chart instead of a centered overlay, so the self node's name and role stay readable underneath it.

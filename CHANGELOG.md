@@ -15,6 +15,151 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.265.1] - 2026-12-02
+
+### Fixed
+- **The Docker image builds again (#5903).** The console typecheck in the image build could not find the theme preset list that `set_theme` added, which stopped the v0.265.0 image and GitHub release. The build now copies that file in.
+
+## [0.265.0] - 2026-12-02
+
+### Added
+- **An agent can change its own console theme (#5894).** The new `set_theme` tool picks a built-in preset (Dracula, Nord, Synthwave and the rest), sets custom colors, or both, in dark or light mode, and the console repaints right away. Settings → Theme still saves and resets the look as before.
+
+- **Settings fields can carry hidden technical detail (#5871).** The settings schema gains an optional `info` property on core fields and plugin setting specs, emitted only when set, holding the technical detail (config keys, file names, ADR numbers) the console will show behind an Info button instead of in the visible description. No field sets it yet, and the console doesn't render it yet.
+
+- **Shared Settings Info button (#5872).** Add an accessible, icon-only popover component for on-demand technical details, ready for use by settings fields in a later slice.
+
+- **Starter prompts support a parent-controlled settings form (#5879).** The editor can share a parent Save & apply flow, report draft validity, and accept discarded or saved values without fetching or saving config itself. The existing standalone Chat editor remains available.
+
+### Changed
+- **Clearer Behavior settings (#5891).** Explain the affected settings in plain language, use Personality and Paired devices consistently, and move technical details into Info text.
+
+- **Knowledge pane settings in plain words (#5892).** Settings ▸ Knowledge now describes each memory, search and conversation-history setting without tool names, database terms or algorithm names; that technical detail moved behind each field's Info button.
+
+- **Model roles and helper agents use plain names in Settings (#5898).** A blank model role now reads "Uses the main model", "Uses the fast model" or "Uses the memory harvest model" in place of raw role ids like `aux` or `harvest`. Its popover, its "Use the … instead" button and the Facts two-step line use the same names. The first section heading reads "Main and fast models", and the Subagents section is now "Helper agents", with plain summary, error, locked and inherited-label text. Settings readability slice 4b.
+
+- **Settings pane titles match their menu labels (#5883).** Helper agents, Connectors, Outside agents (including its load-error state), and Usage & cost now use the same names as the Settings menu.
+
+- **End-to-end checks guard the regrouped Settings (#5886).** Browser tests now pin the five named Settings groups and their order, Copy & move last with no heading, pane titles that match their menu labels, the five form panes' purpose lines, the save-state status beside Save & apply, the mobile section picker, ⌘K rows landing on the right panes by their unchanged section ids, and the Secrets, Developer and other-agent-window visibility rules (settings readability, slice 2d).
+
+- **Settings use consistent Personality and Theme names (#5888).** Personality saves now confirm “Personality saved”; the Theme subtitle reads “Choose how this agent looks.” and the quick button and dialog use “Theme”.
+
+- **Save starter prompts with Behavior (#5884).** Settings ▸ Behavior ▸ Starter prompts now shares Save & apply, Discard, validation, and save feedback with the agent’s other Behavior settings.
+
+- **Helper agents are easier to scan (#5895).** Show On or Off for each helper, keep tools and turn limits in an Info button, and offer a direct path to Model settings from each row and the empty list.
+
+- **Model settings explain roles and limits in plain language (#5890).** Clarify model inheritance, rename Fast model, Memory selection and Goal verification, and move technical details behind Info buttons.
+
+- **Outside agent actions and settings read plainly (#5900).** Each outside agent's Test, Edit and Delete buttons now show text labels that name the agent for screen readers, and the add/edit form uses plain wording with install commands and variable examples moved into Info buttons.
+
+- **Outside agents are easier to identify and reload (#5897).** Settings now uses plain type badges with technical details in Info buttons, clearer shared-agent labels, and a Retry action when the list fails to load.
+
+- **Command-palette Settings rows handle a pane with no group heading (#5878).** A Settings pane in an unnamed nav group now shows no hint in ⌘K (never "undefined" or a placeholder), while panes in named groups keep their exact heading as the hint; command ids and navigation are unchanged. Prepares the Settings regroup (settings readability, slice 2a0).
+
+- **Settings panes have clearer titles and purpose lines (#5881).** Owner & access, Model, Personality, Agents, and Paired devices match their menu labels. Form panes explain their purpose separately from save status.
+
+- **More Settings pane titles match their menu labels (#5882).** Secrets, Status, Copy & move, and Keyboard shortcuts now use the same name in the pane title as in the Settings menu, so you can tell you opened the right pane.
+
+- **Plugins pane explains restarts and missing plugins in plain words (#5887).** The hint beside "Restart server" now reads "Plugin changes apply right away. A few need a restart; when one does, we'll tell you.", the missing-plugins alert says a plugin is "installed but missing from this computer" instead of naming `plugins.lock` and "on disk", and the restart confirmation reads "Work in progress finishes first, then this device reconnects on its own." Buttons, toasts and behavior are unchanged. Settings readability slice 3f.
+
+- **Settings panes separate context from save status (#5874).** Optional pane subtitles describe their purpose, save status sits beside Save & apply, and fields can reveal additional detail through an Info button.
+
+- **Settings field-origin badges say "this computer", not "machine" (#5877).** The badges, notes and reset button that tell you where a setting's value comes from now read "From this computer", "Every agent on this computer", "This computer uses …" and "Use this computer's value", matching the wording used everywhere else in Settings. Refs the Settings readability spec (slice 1d).
+
+- **Clearer Settings navigation (#5880).** Group settings by plain-language names, separate Access, and place Copy & move last while preserving section links and visibility rules.
+
+- **Clearer tracing and plugin settings (#5893).** Explain tracing credentials and URLs, media access and link lifetimes, and desktop plugin dependencies in plain language, with technical details in Info.
+
+- **Clearer tool, connector and file-access settings (#5896).** Describe what shell commands, file tools, the Code pane, editor hand-off, demo agents, agent diagnostics, connector sharing and tool lists let the agent do in plain language, with tool names moved into Info.
+
+- **Connectors and Skills speak plain words (#5889).** Settings ▸ Connectors now says "connector" everywhere instead of "MCP server" (Add connector, Browse connectors, No connectors yet, and the add/remove/share notices), and the Skills sharing hints say "every agent on this computer" instead of "box" or "fleet". Copy only; no behavior changes.
+
+### Fixed
+- **A lead agent can now read a long background report in full (#5875).** A background subagent's
+  result longer than the notification excerpt was only readable through `recall_session`
+  up to its 6,000-character (history entry) or 12,500-character (`entry="final"`) cap, and
+  then ended in "… (truncated)" with no way to read further. `recall_session(entry=…)` now
+  takes an `offset`: a cut-off page ends with a marker naming the next call, so the lead can
+  page through the whole report (still reasoning-stripped and redacted, with the same
+  privacy checks) and save or pass it on without the operator opening the report card.
+  Refs #5867.
+
+- **`fleet_status` now shows how old each member's health answer is and marks cached results (#5899).**
+  During down alerts, `fleet_status` could show a member as recovered from a remote probe
+  reused out of its short cache, while `fleet_diagnostics` already got `502 agent is not
+  reachable`. The supervisor's health records now keep `last_ok_at` (the last passed check)
+  and `checked_at` (when the reported result was actually probed; a cached remote probe keeps
+  its original time), and each `fleet_status` row adds `last_ok_at`, `last_ok_age_s`,
+  `checked_age_s` and `health_cached`, so the hub agent can tell a fresh result from a stale
+  one. The failure threshold and existing fields are unchanged. Fixes #5868.
+
+- **A message starting with an npm scoped package name is no longer swallowed as a misaddressed @-mention (#5873).**
+  A leading token such as `@protolabsai/ui@0.77.0` was treated as an attempt to address a
+  delegate, so a request like "@protolabsai/ui@0.77.0 is published, please …" came back as
+  "Unknown or unreachable delegate" instead of being acted on. An `@` token containing `/`
+  is now never resolved as an address, and the console composer never offers such a name.
+  First of two slices for #5869.
+
+- **Failed mention routes now fail the delegated task (#5876).** Unknown or unreachable delegates keep the roster reply and end the sender's delegation or background job as failed. Leading slash-containing tokens such as npm scoped packages run as ordinary messages. Fixes #5869.
+
+- **Edit suggestions opens Behavior settings (#5885).** Empty chats now lead to the expanded starter-prompts editor, where suggestions share Save & apply with other Behavior settings.
+
+## [0.264.0] - 2026-12-01
+
+### Added
+- **Plugins can call one agent tool through execute_code's bridge policy (#5862).** The new `execute_code.call_tool` service (`sdk.service("execute_code.call_tool")`) runs a single tool on execute_code's allowlist (`tools` / curated default, plus `extra_tools`) under the enforcement denylist and rate limits, and writes the same `ptc:` audit row a bridged script call does; it returns `{ok, output, error}`. Workflow tool steps (ADR 0136 D7) use it instead of a separate path around tool policy.
+
+- **Other plugins can run Python through the execute_code plugin (#5844).** The plugin now offers an `execute_code.run` service (ADR 0116), so a workflow code step (ADR 0136 D3) can run a script with JSON `inputs` and get back `{ok, stdout, result, error}` without importing the plugin. The script gets no agent tools, and a reply too long for `output_truncate` comes back as `ok: false` rather than silently losing its result. Harness failures also return structured errors instead of raising to the calling plugin.
+
+- **Workflow recipes can run Python in `kind: code` steps (#5853).** A code step carries a `code` script and optional `inputs` templates; the workflows plugin runs it through the execute_code plugin's `execute_code.run` service (resolved at call time) and treats the script's `result` (or stdout) like any step output — typed `outputs`, timeouts, inline failures and `gate: human` pauses all apply. Whole-reference code inputs preserve native JSON types; literal and mixed-text templates remain strings. With execute_code disabled the step fails with a message saying to enable it. Implements ADR 0136 D3.
+
+- **Conditional workflow branches (#5848).** Add safe condition expressions, boolean branch guards, and persisted skipped step status, including across human-gate resumes. The run timeline labels skipped branches explicitly instead of showing them as completed.
+
+- **Agent tools for editing a workflow's steps (#5856).** The workflows plugin now gives the agent `get_workflow`, `add_workflow_step`, `update_workflow_step`, `remove_workflow_step`, `connect_workflow_steps` and `disconnect_workflow_steps` beside `save_workflow`, so it can change one step or edge of a saved recipe instead of rewriting the whole thing. Each edit is validated first and is not saved if it would leave an unknown dependency, a cycle or a dangling template/`when` reference; editing a bundled recipe saves a writable copy. Subagents do not receive these tools. Implements ADR 0136 D5.
+
+- **Workflow summaries expose recipe provenance and step kinds (#5845).** Gallery consumers can distinguish bundled and saved recipes, identify saved overrides of bundled recipes, and display sorted kind badges.
+
+- **Rerun a workflow from a selected step (#5857).** The Studio API can start a new run from a finished, failed, or cancelled run, rerunning the selected step and its dependents while preserving other recorded outputs and their provenance.
+
+- **Workflow run records retain named output values (#5850).** Completed and paused runs now expose optional `step_structured_outputs` for inspection, and seeded steps preserve matching source-run values without changing raw step outputs.
+
+- **Workflows: a reusable step library (#5858).** Saved steps are stored in `step-library.json` in the writable workflows dir (written atomically) with `GET`/`POST /api/plugins/workflows/library` and `DELETE /api/plugins/workflows/library/{name}`. Each entry keeps the step's body (kind, subagent, prompt/code, inputs, expr, outputs, gate, timeout, profile) and drops its id, `depends_on` and `when`; structurally invalid steps are rejected with a 400. Implements §6 of the Workflows Studio refresh spec.
+
+- **Workflows can call one agent tool as a step (#5863).** A `kind: tool` step names a `tool` and optional `args` templates; the engine renders the args (a lone `{{…}}` reference passes its value as-is, so an object stays an object) and runs the call through execute_code's `execute_code.call_tool` service, so the bridge allowlist, enforcement gate and audit row apply. Gates, timeouts, `when` and typed `outputs` work as for other steps; workflow-editing tools such as `run_workflow` are refused, and without execute_code the step fails inline naming the plugin. Implements ADR 0136 D7.
+
+- **Workflows can declare named outputs (#5842).** Steps can expose text and JSON fields for downstream templates, including resumed runs; invalid or missing fields produce inline step failures.
+
+- **Workflow builder step palette and list view (#5854).** Add code and condition steps, edit their inputs, outputs and branch conditions, and inspect connections in an accessible table with a canvas legend and responsive inspector. Selecting a branch condition also adds its required dependency so the saved recipe passes server validation. Build controls coexist with the saved recipe’s Run canvas, retaining draft steps and list-view selection when switching modes.
+
+- **Workflow Studio edge derivation (#5847).** Add pure helpers for data references, conditional branches and order-only dependencies, with screen-reader descriptions and optional typed recipe fields.
+
+- **Workflows Studio: Gallery, Import and Export (#5849).** The Gallery tab lists every recipe as a card (bundled first, then saved) with its step count and kind badges, plus "Open in Studio" and "Duplicate" (saves an editable `<name>-copy` and opens it; bundled recipes open read-only until duplicated). Import (header action or the Gallery drop zone) takes a JSON file or pasted text, shows `/validate` errors inline, enables Save only when valid, and confirms before overwriting an existing name. The console has no YAML parser, so YAML files are imported only when their text is JSON. Export in the Studio toolbar shows the recipe as YAML or JSON with Copy and Download. Part of the Workflows Studio refresh (§7, bd-rem.15).
+
+- **Workflows Studio Run mode paints live step status on the canvas (#5855).** Editing a saved workflow now offers a Build / Run switch: Run shows the recipe's latest run on the same canvas, read-only, with each step styled as running (live elapsed time, a pulse that stops under reduced motion), done, failed, gated, skipped (dashed, never error-styled) or queued. A step inspector beside it shows the status, time, when the step runs, its prompt / code / expression with `{{…}}` references highlighted, one block per structured output, and the Approve / Edit / Reject gate; it opens on the gated or failed step by itself. Design: docs/design/workflows-studio-refresh.md §5.
+
+- **Workflows gains Studio, Runs and Gallery tabs (#5846).** Paused gates and run history now live under Runs with a live paused-run count; opening history returns to Studio. Gallery shows a placeholder for the upcoming recipe gallery.
+
+### Changed
+- **Workflow canvas nodes and connections (#5852).** Studio uses design-system nodes with kind tags, human gates, typed output ports, and distinct data, ordering, and branch edges. Branch connections persist their conditions, reject cycles, and expose readable connection descriptions to assistive technology.
+
+### Fixed
+- **Chats stop falling back to browser storage once it fills up (#5851).** When the console starts, it moved every agent's saved chats from localStorage into IndexedDB before a 5-second deadline. With several MB of chats in the desktop app's slow localStorage, that move ran past the deadline, so the page stayed on localStorage, saved new messages there, and made the next start slower still, until localStorage filled and "New messages aren't being saved in this browser" appeared. The console now moves only the open agent's chats before the deadline and the other agents' after it has switched to IndexedDB, and it keeps any key that a tab still on localStorage changed during the move.
+
+- **Clicking a protoAgent pop-up on macOS opens the chat it is about (#5837).** The desktop app's macOS banners (for example "An agent needs a decision from you") now wait for their own click and raise the console at the notice's chat, instead of relying on an app re-activation that a menu-bar app often never receives. If the direct banner can't be sent, the app falls back to the previous banner and its activation-based routing. Banner text stays generic.
+
+- **Scheduled results no longer raise a desktop pop-up (#5836).** The desktop app's native notice receiver now keeps `review` notices (the one the server posts with every scheduled result card) off the native banner: it still moves its cursor past them and marks them seen, so a replay stays quiet too. The browser console likewise drops its OS notification for scheduled runs and keeps the in-app toast. The result is still in its chat card, Home and Work; decision (`question`) and `notify` banners are unchanged.
+
+- **Workflow step errors are accessible (#5855).** Build canvas nodes announce validation errors in their accessible names and show visible error text instead of relying on coloured dots.
+
+- **Run inspectors retain their original source (#5855).** Capture step source in durable run records instead of showing later recipe edits or unsaved editor changes. Older records omit source they did not capture.
+
+### Docs
+- **Workflow authoring overhaul recorded (#5841).** ADR 0136 documents optional step kinds, typed outputs, code execution through a plugin service, conditional skips and validated graph-editing tools, preserving existing recipes and separating Studio design from engine delivery.
+
+- **Workflow step kinds and typed outputs documented (#5864).** Add ADR 0136's tool-step decision and guide examples for subagent, code, condition and tool steps, including branch skipping, typed outputs and execute_code's tool policy.
+
+- **The approved Workflows Studio refresh spec is now in the repo (#5843).** `docs/design/workflows-studio-refresh.md` holds spec v1 (approved 2026-11-30, from designSystem preview `a-1796081387335-9101e4` v2): Studio / Runs / Gallery tabs, a shared Build / Run canvas on the new DS `FlowNode` + `FlowPort` component (designSystem card ds-tlz), the step library, Export / Import / Gallery, and the token and accessibility clean-up. Later Workflows UI cards build from its approved sections 1–9; sections 10 (engine / API gaps) and 11 (card split) are marked as unapproved drafts to check against the preview.
+
 ## [0.263.2] - 2026-11-29
 
 ### Removed

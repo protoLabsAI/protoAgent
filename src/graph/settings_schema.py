@@ -31,6 +31,9 @@ class Field:
     type: str  # string|text|number|bool|select|string_list|model_chain|secret|path
     section: str
     description: str = ""
+    # Technical detail (config keys, file names, ADR numbers) the console shows behind
+    # an Info button, NOT as visible text. Emitted as `info` only when set.
+    info: str = ""
     restart: bool = False  # True = needs a full process restart (not hot-reload)
     options: list[str] = field(default_factory=list)
     options_source: str = ""  # "models" → filled dynamically by the endpoint
@@ -288,10 +291,10 @@ FIELDS: list[Field] = [
         "Drop earlier turns' thinking",
         "bool",
         "Model & runtime",
-        "Claude subscription (anthropic-oauth): send each request without the thinking blocks "
-        "of completed earlier turns. Claude 5.5 models otherwise replay — and bill — every "
-        "earlier turn's reasoning as input. The current turn keeps its reasoning; earlier "
-        "turns keep their text and tool calls.",
+        "For a Claude subscription: send each request without the thinking from completed earlier turns. "
+        "Otherwise, Claude 5.5 models resend, and charge for, every earlier turn's thinking as input. The "
+        "current turn keeps its thinking. Earlier turns keep their text and tool calls.",
+        info="Provider: anthropic-oauth.",
     ),
     Field(
         "model.max_iterations",
@@ -308,13 +311,12 @@ FIELDS: list[Field] = [
         "Turn stall timeout (s)",
         "number",
         "Model & runtime",
-        "Fail a turn that goes this long without producing ANY output — a wedged step "
-        "that would otherwise leave the chat spinning forever. Not a limit on how long a "
-        "turn may take: a turn that keeps streaming is never cut off, however long it "
-        "runs. Raise it if a genuinely silent step is being killed; 0 disables. Otherwise "
-        f"at least {MIN_STALL_TIMEOUT_S:g}s: /workflow and /<subagent> runs report progress "
-        f"every {PROGRESS_MIN_INTERVAL_S:g}s, so a shorter window would stop them mid-work "
-        "(a lower value in config.yaml is raised to the floor, with a warning).",
+        "Stop a turn after this many seconds without any output, rather than leave chat waiting forever. This "
+        "does not limit the total time: a turn that keeps sending output can run as long as needed. Increase "
+        "this if a working but silent step stops too soon. Set 0 to turn this off. Otherwise use at least 15 "
+        "seconds. Workflows and helper agents report progress every 5 seconds, so a shorter timeout could "
+        "stop working tasks. Lower saved values are raised to 15 seconds with a warning.",
+        info="The saved setting is in config.yaml. Progress comes from /workflow and /<subagent> runs.",
         minimum=0,
     ),
     # Round governance (#2710, ADR 0101 D8) — sits with the other per-turn
@@ -335,9 +337,10 @@ FIELDS: list[Field] = [
         "Round hard cap",
         "number",
         "Model & runtime",
-        "End the turn with an honest hand-back at this many model rounds. 0 (default) = "
-        "off; max_iterations remains the runaway backstop. Goal-driven turns also have "
-        "their own cap (Goal mode ▸ Max rounds per goal turn) — the smaller wins.",
+        "End the turn and report progress after this many model rounds. Set 0, the default, to turn this "
+        "limit off. The maximum tool iterations still prevent runaway turns. Goal-driven turns also use Goal "
+        "mode → Max rounds per goal turn. If both round limits are set, the smaller applies.",
+        info="The tool-iteration backstop is model.max_iterations.",
         minimum=0,
     ),
     Field(
@@ -346,9 +349,9 @@ FIELDS: list[Field] = [
         "Retry empty lead turns",
         "bool",
         "Model & runtime",
-        "Give the chat lead one extra try (thinking off) when a turn ends with no tool call "
-        "and almost no text because it was cut at the output cap or spent itself thinking. "
-        "Every subagent already does this; the lead does it only when this is on. Off by default.",
+        "Give the main agent one extra try, with thinking off, when a turn ends with no tool call and almost "
+        "no text because it reached the output limit or used its output for thinking. Every helper agent "
+        "already retries this way. The main agent retries only when this is on. Off by default.",
     ),
     # ── In-flight limiter (ADR 0115 D2, #3760) ────────────────────────────────
     # Per-lane caps on concurrent model calls made IN THIS PROCESS. Off by default,
@@ -360,10 +363,10 @@ FIELDS: list[Field] = [
         "Max in-flight model calls",
         "number",
         "Model & runtime",
-        "Cap on concurrent model calls per lane (resolved endpoint + model) in THIS "
-        "process. 0 (default) disables the limiter entirely. The budget is per-process, "
-        "not box-wide: size the limits across your instances so they sum within the "
-        "gateway's parallel capacity.",
+        "Limit simultaneous calls to each model connection in this agent's process. Set 0, the default, for "
+        "no limit. This is not a combined limit for this computer. Set each agent's limit so the total stays "
+        "within the gateway's capacity.",
+        info="A lane is a resolved endpoint and model pair. Each process has its own budget.",
         minimum=0,
     ),
     Field(
@@ -372,10 +375,11 @@ FIELDS: list[Field] = [
         "In-flight queue timeout (s)",
         "number",
         "Model & runtime",
-        "Longest one caller may wait for a free slot when the lane is saturated. This "
-        "queue bound is SEPARATE from `request_timeout` (which times the HTTP call once a "
-        "slot is held), and is kept below the turn stall timeout so a queued turn fails "
-        "with a queue error rather than a stall. Only applies when max_inflight is non-zero.",
+        "How long a model call may wait when all its connection's slots are busy. This is separate from the "
+        "request timeout, which starts after a slot becomes available. The wait is kept shorter than the turn "
+        "stall timeout, so a queued turn reports a queue error rather than a stall. Applies only when the "
+        "simultaneous-call limit is above 0.",
+        info="The request timeout is request_timeout; the simultaneous-call limit is model.max_inflight.",
         minimum=0,
     ),
     Field(
@@ -384,10 +388,10 @@ FIELDS: list[Field] = [
         "Interactive reserved slots",
         "number",
         "Model & runtime",
-        "Slots reserved for interactive (operator-watched) callers, so a background fan-out "
-        "can't take the operator's last slot. Clamped to max_inflight − 1 at use, leaving "
-        "non-interactive work at least one slot. Per-process like max_inflight; only applies "
-        "when the limiter is on.",
+        "Reserve model-call slots for work you are watching, so background work cannot take the last one. The "
+        "reserve cannot exceed the simultaneous-call limit minus one, leaving at least one slot for "
+        "background work. Each agent process has its own reserve. Applies only when the limit is on.",
+        info="The limit is model.max_inflight.",
         minimum=0,
     ),
     # ── Favorite models (#1957) ──────────────────────────────────────────────
@@ -397,10 +401,10 @@ FIELDS: list[Field] = [
         "Favorites",
         "string_list",
         "Favorite models",
-        "Pinned go-to models for the chat `/model` quick-switch — the inline picker offers "
-        "these, in this order, instead of the gateway's full list. Add, remove, and reorder "
-        "here; empty = /model shows every gateway model. Prefix a provider to pin a model from "
-        "another lane — e.g. anthropic-oauth:claude-sonnet-5.",
+        "Models offered, in this order, when you switch models in chat with /model, instead of the gateway's "
+        "full list. Add, remove and reorder them here. Leave empty to show every gateway model. To pin a "
+        "model from another connection, put the connection name first, such as "
+        "anthropic-oauth:claude-sonnet-5.",
         options_source="slot_models",
     ),
     # ── Routing ──────────────────────────────────────────────────────────────
@@ -442,7 +446,9 @@ FIELDS: list[Field] = [
         "Trigger",
         "string",
         "Compaction",
-        "fraction:0.8 | tokens:120000 | messages:80 (fraction needs a known context window).",
+        "Choose a share of the model's context window, a token count, or a message count. A share requires a "
+        "known context-window size.",
+        info="Value formats: fraction:0.8, tokens:120000, or messages:80.",
     ),
     Field(
         "compaction.max_tokens",
@@ -450,8 +456,9 @@ FIELDS: list[Field] = [
         "Token ceiling",
         "number",
         "Compaction",
-        "Absolute ceiling OR-ed with the trigger: compaction fires at min(trigger, this) tokens, "
-        "so a 1M-window model doesn't wait for 800k. 0 = no ceiling.",
+        "Summarize history when it reaches this token count or the chosen trigger, whichever comes first. "
+        "This prevents a model with a one-million-token window from waiting until 800,000 tokens. Set 0 for "
+        "no separate ceiling.",
         minimum=0,
     ),
     Field(
@@ -460,9 +467,10 @@ FIELDS: list[Field] = [
         "System-thread token ceiling",
         "number",
         "Compaction",
-        "A much lower ceiling applied ONLY on background system:* threads (e.g. scheduled wakes "
-        "on system:activity), OR-ed with the trigger so they compact early and run at a small, "
-        "bounded context. Chat threads are unaffected. 0 = no separate system-thread ceiling.",
+        "Use a lower token ceiling for background system conversations, such as scheduled activity checks. "
+        "Summarize when this ceiling or the chosen trigger is reached, whichever comes first, to keep their "
+        "context small. Chat conversations are unaffected. Set 0 for no separate background ceiling.",
+        info="Applies only to system:* threads, including system:activity.",
         minimum=0,
     ),
     Field(
@@ -557,9 +565,10 @@ FIELDS: list[Field] = [
         "Enable watches",
         "bool",
         "Watches",
-        "Binds the `create_watch` / `list_watches` / `update_watch` / `clear_watch` tools so the agent can "
-        "supervise many external conditions at once. Turning this off never deletes a stored "
-        "watch, and watches created by an operator or a plugin keep being polled either way.",
+        "Let the agent create, list, update and clear watches to monitor several outside conditions at once. "
+        "Turning this off does not delete saved watches. Watches created by you or a plugin are still "
+        "checked.",
+        info="Enables create_watch, list_watches, update_watch and clear_watch.",
     ),
     Field(
         "watches.interval",
@@ -567,8 +576,9 @@ FIELDS: list[Field] = [
         "Poll cadence (seconds)",
         "number",
         "Watches",
-        "How often the out-of-band tick re-runs every active watch's verifier. A watch's own "
-        "`interval_s` overrides this as a floor. Values below 5s are clamped.",
+        "How often the background check verifies active watches. Each watch's own interval sets its minimum "
+        "time between checks. Values below 5 seconds are raised to 5 seconds.",
+        info="Per-watch interval key: interval_s.",
         minimum=5,
     ),
     Field(
@@ -577,9 +587,9 @@ FIELDS: list[Field] = [
         "Keep finished watches (hours)",
         "number",
         "Watches",
-        "How long a met or expired watch stays listed before the tick deletes it. 0 keeps them "
-        "forever — which is what every build before this one did, so watch lists grew without "
-        "bound on an instance that supervises anything on a cadence.",
+        "How long a completed or expired watch stays listed before a background check deletes it. Set 0 to "
+        "keep it forever. Earlier versions kept every watch forever, so lists could grow without limit during "
+        "repeated monitoring.",
         minimum=0,
     ),
     # ── Room (`@name` group chat) ────────────────────────────────────────────
@@ -699,17 +709,20 @@ FIELDS: list[Field] = [
         "Enable self-improvement reviews",
         "bool",
         "Self-improvement",
-        "After a goal or tracked task completes, review the session for durable persona and skill improvements. "
-        "Requires middleware.scheduler; runtime status warns if it is unavailable. Off by default. Auto modes "
-        "permit durable self-modification; proposal mode is tool-restricted.",
+        "After a goal or tracked task finishes, review the conversation for lasting improvements to "
+        "Personality and skills. Requires the scheduler; runtime status warns if it is unavailable. Off by "
+        "default. Automatic modes let the agent make lasting changes to itself. Proposal mode restricts the "
+        "tools it can use.",
+        info="Requires middleware.scheduler.",
     ),
     Field(
         "self_improvement.soul_md",
         "self_improvement_soul_md",
-        "Persona changes",
+        "Personality changes",
         "select",
         "Self-improvement",
-        "How a self-improvement review handles worthwhile SOUL.md persona changes.",
+        "How a self-improvement review handles worthwhile changes to Personality.",
+        info="Personality is stored in SOUL.md.",
         options=["off", "propose", "auto"],
     ),
     Field(
@@ -718,8 +731,9 @@ FIELDS: list[Field] = [
         "Skill changes",
         "select",
         "Self-improvement",
-        "How a self-improvement review handles skill creation, updates, and deletion. Auto writes are "
-        "blocked for flat shared stores because their rollback history would be instance-private.",
+        "How a self-improvement review handles creating, updating and deleting skills. Automatic writes are "
+        "blocked for shared stores without separate layers, because their change history would stay private "
+        "to one agent and could not support shared rollback.",
         options=["off", "propose", "auto"],
     ),
     Field(
@@ -728,7 +742,8 @@ FIELDS: list[Field] = [
         "Post-goal review",
         "select",
         "Self-improvement",
-        "Whether post-goal distillation is disabled, proposal-only, or allowed to apply enabled facets.",
+        "After a goal finishes, choose whether reviews are off, only propose changes, or apply changes "
+        "allowed by the settings above.",
         options=["off", "propose", "auto"],
     ),
     # ── Prompt caching ───────────────────────────────────────────────────────
@@ -744,7 +759,7 @@ FIELDS: list[Field] = [
         "input price.",
         scope="host",
     ),
-    Field("prompt_cache.ttl", "prompt_cache_ttl", "Cache TTL", "select", "Caching", options=["5m", "1h"], scope="host"),
+    Field("prompt_cache.ttl", "prompt_cache_ttl", "Cache lifetime", "select", "Caching", options=["5m", "1h"], scope="host"),
     Field(
         "prompt_cache.warm.enabled",
         "cache_warming_enabled",
@@ -764,33 +779,34 @@ FIELDS: list[Field] = [
         scope="host",
     ),
     # ── Knowledge / memory ───────────────────────────────────────────────────
-    Field("knowledge.top_k", "knowledge_top_k", "Knowledge recall top-k", "number", "Knowledge", minimum=1),
+    Field("knowledge.top_k", "knowledge_top_k", "Knowledge results per reply", "number", "Knowledge", minimum=1),
     # Scope filter for the auto-inject RAG search (ADR 0069 D3a).
     Field(
         "knowledge.inject_namespaces",
         "knowledge_inject_namespaces",
-        "Auto-inject namespaces",
+        "Knowledge groups used in replies",
         "string_list",
         "Knowledge",
-        "Restrict per-turn auto-injected knowledge (RAG) to chunks in these namespaces — "
-        'comma- or newline-separated; enter `""` (quoted) to match un-namespaced chunks '
-        "(a bare blank line is dropped as noise). Empty = no filter (everything is "
-        "eligible, today's behavior). Tool-driven search (memory_search for memories, "
-        "knowledge_search for ingested documents) is not affected.",
+        "Limit knowledge automatically added to replies to these groups. Separate entries with commas or "
+        "new lines. Enter two double quotation marks to include knowledge without a group; a blank line is "
+        "ignored. Leave the list empty to allow all knowledge, as before. Searches the agent requests for "
+        "memories or imported documents are not affected.",
+        info='Groups are namespaces. Enter "" for an empty namespace. Search tools: memory_search and '
+        "knowledge_search.",
     ),
     # Trust floor for the auto-inject RAG hits (ADR 0069 D8).
     Field(
         "knowledge.inject_min_trust",
         "knowledge_inject_min_trust",
-        "Auto-inject trust floor",
+        "Minimum trust for knowledge in replies",
         "number",
         "Knowledge",
-        "Minimum trust tier a knowledge chunk needs to be auto-injected into the prompt. "
-        "1 = everything (low-trust hits are only ranked below higher tiers); 2 = exclude "
-        "ingested/external content (web, YouTube, PDFs, media); 3 = operator-authored rows "
-        "only. Tool-driven search (memory_search for memories, knowledge_search for ingested documents) "
-        "is never gated — excluded content stays "
-        "reachable on demand, tier visible.",
+        "Minimum trust level for knowledge automatically added to a reply. Choose 1 to include everything, "
+        "ranking lower-trust results below higher-trust results. Choose 2 to exclude imported or outside "
+        "content, including web pages, YouTube, PDFs and media. Choose 3 to include only knowledge you "
+        "wrote. The agent can still search excluded memories and documents when needed, with their trust "
+        "level shown.",
+        info="On-demand memory_search and knowledge_search are not filtered by this setting.",
         minimum=1,
         maximum=3,
     ),
@@ -821,14 +837,13 @@ FIELDS: list[Field] = [
         "Prior-session digest",
         "select",
         "Knowledge",
-        'How the cross-session digest is chosen each turn. "newest" (default) injects '
-        "one attributed line for each of the newest sessions, exactly as before. "
-        '"relevant" injects only sessions whose content matches what was just asked '
-        '(session-search FTS, best match first), falling back to "newest" when the '
-        'query is empty or the index is unavailable. "off" injects no automatic digest '
-        "— the agent still reaches past sessions on demand via session_search / "
-        "recall_session. Whatever the policy, the current session's own summary is never "
-        'injected as a "prior" session.',
+        'Choose which past conversations to summarize for each turn. "newest", the default, adds one '
+        'attributed line for each recent conversation, as before. "relevant" includes only conversations '
+        'matching the current question, best matches first. It uses "newest" if the question is empty or '
+        'the search index is unavailable. "off" adds no automatic digest, but the agent can still search '
+        "and read past conversations when needed. The current conversation's summary is never included as a"
+        " past conversation.",
+        info="Relevant matching uses full-text session search. On-demand tools: session_search and recall_session.",
         options=["newest", "relevant", "off"],
     ),
     # Prior-session digest ceilings (ADR 0021; wired in #3308).
@@ -896,7 +911,9 @@ FIELDS: list[Field] = [
         "Weak similarity threshold",
         "number",
         "Memory",
-        "Select from the whole store only when the best top-k cosine similarity is below this value.",
+        "Select memories from the whole store only when the best result from the usual search scores below "
+        "this value.",
+        info="The score is top-k cosine similarity.",
         minimum=-1,
         maximum=1,
     ),
@@ -948,9 +965,9 @@ FIELDS: list[Field] = [
         options_source="slot_models",
         ui_hidden=True,
     ),
-    Field("memory.session_gist", "memory_session_gist", "Session gists", "bool", "Memory",
+    Field("memory.session_gist", "memory_session_gist", "Conversation summaries", "bool", "Memory",
           "Generate a short gist after a chat goes quiet and has four new messages."),
-    Field("memory.gist_idle_seconds", "memory_gist_idle_seconds", "Gist idle seconds", "number", "Memory",
+    Field("memory.gist_idle_seconds", "memory_gist_idle_seconds", "Quiet time before a summary (seconds)", "number", "Memory",
           "Quiet time before generating a session gist.", minimum=1),
     Field("memory.closed_session_days", "memory_closed_session_days", "Closed-chat digest days", "number", "Memory",
           "Keep a chat closed with “Save a summary” in the prior-sessions digest, marked closed, "
@@ -959,14 +976,14 @@ FIELDS: list[Field] = [
     Field(
         "knowledge.hot_write_confirm",
         "knowledge_hot_write_confirm",
-        "Confirm agent hot-memory writes",
+        "Require approval for always-on memory",
         "bool",
         "Knowledge",
-        "When on, the agent's memory_save and knowledge_ingest tools refuse to write "
-        'always-on memory (memory delivery "always" or knowledge domain "hot") and instruct the model '
-        "to ask you instead — only operator surfaces (the knowledge browser / memory "
-        "inspector) can put facts in front of the model every turn. Every hot write emits a "
-        "memory.hot_written event either way.",
+        "Prevent the agent from saving always-on memory and tell it to ask you instead. Only you can add "
+        "facts used in every turn, through the knowledge browser or memory inspector. Every always-on write"
+        " records an event whether this setting is on or off.",
+        info='Blocks memory_save with delivery "always" and knowledge_ingest with domain "hot". Each write emits'
+        " memory.hot_written.",
     ),
     # Tier (ADR 0041 / bd-2wu) — mirrors `skills.scope`; the commons lives at `commons.path`.
     Field(
@@ -975,9 +992,10 @@ FIELDS: list[Field] = [
         "Knowledge sharing",
         "select",
         "Knowledge",
-        "How this agent uses the knowledge base: scoped (private only) · shared (the one "
-        "box commons) · layered (read the commons ∪ private, write private, promote proven "
-        "facts up). Blank = scoped. A shared/layered fleet must share one embedding model.",
+        'Choose how this agent uses knowledge. "scoped" uses private knowledge only. "shared" uses the '
+        'shared knowledge store on this computer. "layered" reads shared and private knowledge, saves '
+        "privately, and shares proven facts. Leave blank for private knowledge only. Agents using shared or"
+        " layered knowledge must use the same embedding model.",
         options=["scoped", "shared", "layered"],
         restart=True,
     ),
@@ -987,9 +1005,9 @@ FIELDS: list[Field] = [
         "Semantic recall (embeddings)",
         "bool",
         "Knowledge",
-        "Hybrid FTS5 + vector search via the embedding model (RRF-fused). Off = "
-        "keyword-only. Needs the gateway to serve the embedding model; falls back "
-        "to keyword search on outage.",
+        "Search by meaning as well as keywords, then combine the results. Requires the gateway to provide "
+        "the embedding model. Off, or if that model is unavailable, search uses keywords only.",
+        info="Combines FTS5 and vector search with reciprocal rank fusion (RRF).",
         restart=True,
     ),
     Field(
@@ -1009,9 +1027,10 @@ FIELDS: list[Field] = [
         "Transcription model",
         "string",
         "Knowledge",
-        "Gateway speech-to-text model for audio/video ingestion (e.g. whisper-1), via the "
-        "OpenAI-compatible /audio/transcriptions endpoint. Blank disables audio/video import. "
-        "Video needs ffmpeg on the host to extract the audio track.",
+        "Gateway speech-to-text model for importing audio and video, such as whisper-1. Leave blank to turn"
+        " off audio and video import. Importing video requires ffmpeg on this computer to extract its "
+        "audio.",
+        info="Uses the OpenAI-compatible /audio/transcriptions endpoint.",
         options_source="models",
         restart=True,
     ),
@@ -1044,21 +1063,24 @@ FIELDS: list[Field] = [
     Field(
         "knowledge.vector_k",
         "knowledge_vector_k",
-        "Hybrid candidate pool",
+        "Search candidates to combine",
         "number",
         "Knowledge",
-        "How many FTS5 + vector candidates are fused (RRF) per query before the top-k cut. "
-        "Bigger = wider recall, slightly slower.",
+        "How many keyword and meaning-based search candidates to combine before selecting the final "
+        "results. A larger pool can find more relevant knowledge but is slightly slower.",
+        info="FTS5 and vector candidates are combined with reciprocal rank fusion (RRF), before the top-k cut.",
         minimum=1,
         restart=True,
     ),
     Field(
         "knowledge.rrf_k",
         "knowledge_rrf_k",
-        "RRF constant (k)",
+        "Search rank balance",
         "number",
         "Knowledge",
-        "Reciprocal-Rank-Fusion constant. Higher flattens the rank weighting (60 is the standard default).",
+        "Control how much a result's rank affects its combined search score. Higher values reduce the "
+        "difference between ranks. The standard default is 60.",
+        info="Reciprocal rank fusion constant, k.",
         minimum=1,
         restart=True,
     ),
@@ -1068,8 +1090,10 @@ FIELDS: list[Field] = [
         "Recall relevance floor",
         "number",
         "Knowledge",
-        "Drop fused hits below this score; 0 keeps all. A floor stops off-topic turns from "
-        "injecting weak chunks — RRF scores aren't normalized, so tune empirically.",
+        "Exclude combined search results below this score, so weak matches are not added to unrelated "
+        "replies. Set 0 to keep all results. Scores do not use a fixed scale, so adjust this by checking "
+        "the results.",
+        info="RRF scores are not normalized.",
         minimum=0,
         restart=True,
     ),
@@ -1102,10 +1126,10 @@ FIELDS: list[Field] = [
         "Contextual enrichment",
         "bool",
         "Knowledge",
-        "When a document splits, prepend a one-line aux-LLM context situating each chunk in the "
-        "whole document before embedding — lifts both semantic and keyword recall (Anthropic's "
-        "Contextual Retrieval). Costs one aux call per chunk at ingest (not on the query path). "
-        "Off by default.",
+        "Before indexing a split document, ask the fast model to add one line explaining how each piece "
+        "fits the whole document. This improves meaning-based and keyword search. It costs one fast-model "
+        "call per piece during import, not during searches. Off by default.",
+        info="Uses Anthropic's Contextual Retrieval approach.",
         restart=True,
     ),
     Field(
@@ -1145,7 +1169,7 @@ FIELDS: list[Field] = [
     Field(
         "checkpoint.db_path",
         "checkpoint_db_path",
-        "Conversation history DB",
+        "Conversation history database",
         "path",
         "Knowledge",
         "SQLite path for per-session chat history (survives restarts). Blank = in-memory.",
@@ -1194,22 +1218,24 @@ FIELDS: list[Field] = [
         "History: reclaim disk after prune",
         "bool",
         "Knowledge",
-        "After a prune frees rows, truncate the WAL and incrementally vacuum so the DB file shrinks instead of "
-        "holding the freed space. A DB created before incremental vacuum (auto_vacuum=NONE) isn't fully "
-        "VACUUMed while the server runs (it would lock out writes): its freed space is reused, and it shrinks "
-        "after a one-time `PRAGMA auto_vacuum=INCREMENTAL; VACUUM;` with the server stopped — which the next "
-        "start does for you (see the setting below), or `protoagent checkpoint migrate`.",
+        "Reclaim disk space after deleting old history by shrinking the write log and database. Older "
+        "databases reuse freed space but cannot shrink while the server runs, because that would block "
+        "writes. A one-time migration with the server stopped enables shrinking. The next startup can do "
+        "this using the setting below, or you can run the history migration command.",
+        info="Truncates the WAL and uses incremental vacuum. Legacy databases have auto_vacuum=NONE. Migration "
+        "runs PRAGMA auto_vacuum=INCREMENTAL; VACUUM;. Manual command: protoagent checkpoint migrate.",
     ),
     Field(
         "checkpoint.vacuum_legacy_on_start",
         "checkpoint_vacuum_legacy_on_start",
-        "History: migrate legacy DB on start",
+        "History: migrate older database at startup",
         "bool",
         "Knowledge",
-        "At startup, before the history DB opens, migrate a DB created before incremental vacuum "
-        "(auto_vacuum=NONE) with a one-time `PRAGMA auto_vacuum=INCREMENTAL; VACUUM;` so its freed space "
-        "goes back to the disk. Only when at least half the file (or 256 MB) is free space and the disk has "
-        "room; that start takes a few extra seconds. Off = leave it (it reuses freed space but never shrinks).",
+        "At startup, before opening history, migrate an older database so it can return freed space to "
+        "disk. This happens once, only when at least half the file or 256 MB is free space and the disk has"
+        " enough room. That startup takes a few extra seconds. Off: the database keeps reusing freed space "
+        "but does not shrink.",
+        info="Converts auto_vacuum=NONE using PRAGMA auto_vacuum=INCREMENTAL; VACUUM;.",
         restart=True,
     ),
     Field(
@@ -1218,9 +1244,10 @@ FIELDS: list[Field] = [
         "History: prune on every write",
         "bool",
         "Knowledge",
-        "Apply 'keep N per session' after every checkpoint write, not only on the periodic sweep, so one long "
-        "turn can't grow a session without bound. Keeps the latest checkpoints a resume needs (and an "
-        "in-flight subagent's). Off = only the periodic sweep trims.",
+        "Apply the per-conversation history limit after every save, not only during scheduled cleanup. This"
+        " keeps one long turn from growing history without limit. Keep the latest saved states needed to "
+        "resume, including those needed by a running helper agent. Off: only scheduled cleanup trims "
+        "history.",
     ),
     Field(
         "checkpoint.offload_media",
@@ -1235,11 +1262,12 @@ FIELDS: list[Field] = [
     Field(
         "checkpoint.alert_db_mb",
         "checkpoint_alert_db_mb",
-        "History: alert when DB exceeds (MB)",
+        "History: alert when database exceeds (MB)",
         "number",
         "Knowledge",
-        "Show a warning banner when the history DB (checkpoints.db + WAL) passes this size; on a fleet hub, "
-        "also for each local member's DB. 0 = no alert.",
+        "Show a warning banner when the history database and its write log exceed this size. The managing "
+        "agent also checks each local agent's history. Set 0 for no alert.",
+        info="Size includes checkpoints.db and its WAL.",
         minimum=0,
     ),
     Field(
@@ -1257,8 +1285,8 @@ FIELDS: list[Field] = [
         "Extract semantic facts",
         "bool",
         "Knowledge",
-        "On session retirement, also distil durable facts (aux model) and "
-        "consolidate them into the store. Rides the harvest pass.",
+        "When a conversation is retired, also use the fast model to extract lasting facts and combine them "
+        "with stored knowledge. This runs as part of the conversation summary process.",
     ),
     # ── Skills (ADR 0041 tiered stores) ──────────────────────────────────────
     # `skills.scope` is the agent's own choice of how it participates in the
@@ -1280,7 +1308,7 @@ FIELDS: list[Field] = [
         "Shared skills location",
         "path",
         "Skills",
-        "Shared skill library read by every agent on this machine. Leave blank to use the default location.",
+        "Shared skill library read by every agent on this computer. Leave blank to use the default location.",
         scope="host",
     ),
     # MCP server sharing tier (ADR 0041) — mirrors skills.scope. The commons of shared
@@ -1289,13 +1317,12 @@ FIELDS: list[Field] = [
     Field(
         "mcp.scope",
         "mcp_scope",
-        "MCP server sharing",
+        "Connector sharing",
         "select",
         "MCP",
-        "Which MCP servers this agent uses: only the ones added to this agent, or those "
-        "plus the servers shared with every agent on this computer. Unset = only this "
-        "agent's servers. A shared server runs on every agent with its saved secrets, so "
-        "share only servers you trust.",
+        "Choose which connectors this agent uses: only those added to this agent, or those plus connectors "
+        "shared with every agent on this computer. Leave unset to use only this agent's connectors. A shared "
+        "connector runs on every agent with its saved secrets. Share only connectors you trust.",
         options=["scoped", "layered"],
         option_labels={
             "scoped": "Only this agent's servers",
@@ -1312,19 +1339,21 @@ FIELDS: list[Field] = [
         "Filesystem tools",
         "bool",
         "Filesystem",
-        "The fenced multi-project filesystem toolset (list/read/search/write/edit + "
-        "run_command). Off = none of them are bound. With no explicit projects "
-        "configured, a default read-write `workspace` project is provided.",
+        "Let the agent list, read, search, write and edit files, and run commands within its allowed projects. "
+        "Off: none of these tools are available. If no projects are configured, a default project with read and "
+        "write access is provided.",
+        info="The command tool is run_command. The default project is named workspace.",
     ),
     Field(
         "filesystem.allow_run",
         "filesystem_allow_run",
-        "Allow run_command",
+        "Allow shell commands",
         "bool",
         "Filesystem",
-        "Bind the run_command shell tool (runs arbitrary commands in a project dir as "
-        "the server user). Off = the tool is never built — the model can't see or call "
-        "it; the read/write file tools stay. The full kill switch for shell access.",
+        "Let the agent run arbitrary shell commands in a project folder, using the server user's permissions. "
+        "Off: the command tool is not created, so the model cannot see or call it. File reading and writing "
+        "tools remain available. This fully turns off shell access.",
+        info="Controls run_command.",
         depends_on={"key": "filesystem.enabled"},
         credential_plane=True,
     ),
@@ -1334,9 +1363,9 @@ FIELDS: list[Field] = [
         "Require approval per command",
         "bool",
         "Filesystem",
-        "Pause every run_command invocation for operator approval (HITL) before it "
-        "executes. Turn off only inside a hardened container or for a trusted "
-        "autonomous deploy.",
+        "Ask for your approval before running each shell command. Turn this off only in a hardened container or "
+        "a trusted autonomous deployment.",
+        info="Applies to run_command; approval is human-in-the-loop (HITL).",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1352,15 +1381,15 @@ FIELDS: list[Field] = [
     Field(
         "filesystem.run_auto_approve",
         "filesystem_run_auto_approve",
-        "Auto-approve commands",
+        "Commands that skip approval",
         "string_list",
         "Filesystem",
-        "Command prefixes (one per line, e.g. `git status`, `git diff`, `npx vitest run`) that "
-        "run WITHOUT the approval prompt. Matched word-by-word from the start, so `git diff` "
-        "also covers `git diff --stat` but not `git difftool`. A command containing any shell "
-        "metacharacter (; & | $ ` ( ) < > * ? ~ …) always asks. List read-mostly commands only: "
-        "a test runner executes project code the agent can edit. Too-broad entries (`npx`, "
-        "`sh`, bare `git`) are ignored.",
+        "Command beginnings, one per line, such as git status, git diff or npx vitest run, that run without "
+        "asking. Matching is word by word from the start, so git diff also covers git diff --stat, but not git "
+        "difftool. Commands with special shell characters always ask. List commands that mostly read. A test "
+        "runner runs project code the agent can edit. Entries that are too broad, such as npx, sh or git alone, "
+        "are ignored.",
+        info="Shell metacharacters that always ask: ; & | $ ` ( ) < > * ? ~ and similar.",
         depends_on={"key": "filesystem.run_requires_approval"},
     ),
     # Unattended approval policy (ADR 0124 D5) — allow / ask / never for a turn nobody is
@@ -1401,14 +1430,15 @@ FIELDS: list[Field] = [
     Field(
         "filesystem.run_command_env_passthrough",
         "filesystem_run_command_env_passthrough",
-        "Env vars passed to commands",
+        "Environment variables for commands",
         "string_list",
         "Filesystem",
-        "run_command runs project code (tests, builds, scripts) with a scrubbed environment: "
-        "this agent's own identity and instance (A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*) and "
-        "credential-shaped variables (*_API_KEY, *_TOKEN, *_SECRET, …) are removed, so a test "
-        "suite can't act as this agent or write into its data. List variable names (one per "
-        "line, exact) to pass through anyway, e.g. GH_TOKEN for a project that calls gh.",
+        "Shell commands run project code, such as tests, builds and scripts, without this agent's identity and "
+        "without values that look like credentials. This stops a test suite from acting as this agent or "
+        "writing into its data. List exact variable names, one per line, to keep anyway. For example, a GitHub "
+        "token for a project that uses the GitHub command-line tool.",
+        info="Applies to run_command. Removed: A2A_AUTH_TOKEN, AGENT_NAME, PROTOAGENT_*, *_API_KEY, *_TOKEN, "
+        "*_SECRET and similar. Example entry: GH_TOKEN for gh.",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1417,9 +1447,10 @@ FIELDS: list[Field] = [
         "Compact command output",
         "bool",
         "Filesystem",
-        "Compact long successful run_command output: strip ANSI codes, collapse repeated "
-        "lines, and keep a head and tail. Failing commands are never compacted. "
-        "The full output is saved to a spill file named in the output.",
+        "Shorten long output from successful shell commands. Remove formatting codes, collapse repeated lines, "
+        "and keep the beginning and end. Failed commands are never shortened. Full output is saved to a "
+        "separate file whose name appears in the result.",
+        info="Applies to run_command output; removes ANSI codes.",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
@@ -1439,10 +1470,11 @@ FIELDS: list[Field] = [
         "Open-in-editor command",
         "string",
         "Filesystem",
-        "Your desktop editor's command line (e.g. `zed`, `code -g`, `cursor -g`). When set, "
-        "the agent gets an open_in_editor tool that pops a file (at a line) open in that "
-        "editor on THIS machine — fenced to the managed projects like every fs tool. Empty "
-        "= the tool is not bound. Only useful when the agent runs on your own desktop.",
+        "Your desktop editor's command, such as `zed`, `code -g` or `cursor -g`. When set, the agent can open a "
+        "file at a chosen line in that editor on this computer. Access stays limited to managed projects, like "
+        "other file tools. Leave empty to make this unavailable. Useful only when the agent runs on your own "
+        "desktop.",
+        info="Enables open_in_editor.",
         depends_on={"key": "filesystem.enabled"},
         credential_plane=True,
     ),
@@ -1452,11 +1484,12 @@ FIELDS: list[Field] = [
         "Shell-first file browsing",
         "bool",
         "Filesystem",
-        "Hide list_dir, find_files and search_files from the agent so it browses with "
-        "ls, find and rg through run_command instead, and their descriptions leave the "
-        "prompt. Applies only when run_command runs WITHOUT approval (otherwise every "
-        "read would ask you first) and not on Windows. read_file, edit_file and "
-        "write_file stay, and subagents keep all the read tools.",
+        "Let the main agent browse folders and search files with shell commands instead of separate browsing "
+        "tools. Remove those tools and their descriptions from its prompt. Applies only when shell commands run "
+        "without approval and the computer is not running Windows; otherwise each read would need approval. "
+        "File reading, editing and writing tools remain. Helper agents keep all read tools.",
+        info="Hides list_dir, find_files and search_files; uses ls, find and rg through run_command. Keeps "
+        "read_file, edit_file and write_file.",
         depends_on={"key": "filesystem.run_requires_approval", "equals": False},
     ),
     Field(
@@ -1465,11 +1498,11 @@ FIELDS: list[Field] = [
         "Code pane",
         "bool",
         "Filesystem",
-        "A read-only file + diff viewer beside chat (ADR 0112). On: the agent gets a "
-        "show_code tool that points you at a file:line with a note, file paths in tool "
-        "output open in the console's Code pane, and Settings ▸ Chat ▸ Open files in "
-        "offers protoAgent. Off (default): no tool, no pane — file links open your "
+        "Show a read-only file and change viewer beside chat. When on, the agent can show a file at a chosen "
+        "line with a note. File paths in tool output open in the Code pane, and Settings → Chat → Open files in "
+        "offers protoAgent. Off, the default: the tool and pane are unavailable, and file links open in your "
         "external editor.",
+        info="Enables show_code. Design reference: ADR 0112.",
         depends_on={"key": "filesystem.enabled"},
     ),
     Field(
@@ -1478,41 +1511,43 @@ FIELDS: list[Field] = [
         "Continue chat in the editor",
         "bool",
         "Filesystem",
-        "When open_in_editor opens a file, also hand this chat to the editor: a new agent "
-        "thread started in Zed (protoagent-acp) under that project within 2 minutes "
-        "continues this conversation instead of starting a fresh one. Off = just open the file.",
+        "When the agent opens a file in your editor, also hand over this chat. A new agent conversation started "
+        "in Zed for that project within 2 minutes continues this conversation instead of starting fresh. Off: "
+        "only open the file.",
+        info="Trigger: open_in_editor. Zed integration: protoagent-acp.",
         depends_on={"key": "filesystem.editor_command"},
     ),
     # ── Tools — the operator denylist over the assembled toolset ────────────────
     Field(
         "tools.disabled",
         "tools_disabled",
-        "Disabled tools",
+        "Turned-off tools",
         "string_list",
         "Tools",
-        "Tool names removed from this agent's toolset at graph build — one per line. "
-        "Covers every contributor: core, plugin, MCP, filesystem (e.g. run_command), "
-        "and delegation tools. Applies on save (the graph rebuilds).",
+        "Tools this agent cannot use, one per line. This covers built-in tools, plugin tools, Connector tools, "
+        "file tools and tools for helper agents and outside agents. Changes apply when you save.",
+        info="Enter exact tool names, such as run_command. The agent graph rebuilds on save.",
     ),
     Field(
         "tools.subagent_only",
         "tools_subagent_only",
-        "Subagent-only tools",
+        "Tools only helper agents can use",
         "string_list",
         "Tools",
-        "Tool names kept off the lead agent but still available to any subagent whose "
-        "allowlist names them — one per line. The lead reaches them only by delegating with "
-        "`task`, so a domain's tools stay inside the subagent that owns it. Applies on save "
-        "(the graph rebuilds).",
+        "Tools the main agent cannot use directly, one per line. A helper agent can still use them if its "
+        "allowed list includes them. The main agent reaches them only by giving work to that helper agent. "
+        "Changes apply when you save.",
+        info="Enter exact tool names. The lead delegates with `task`.",
     ),
     Field(
         "tools.fleet_diagnostics.enabled",
         "tools_fleet_diagnostics_enabled",
-        "Expose fleet diagnostics to the model",
+        "Let the model inspect your agents",
         "bool",
         "Tools",
-        "When on, exposes the bounded, read-only fleet_diagnostics tool to the model. "
-        "Off by default; fleet diagnostics remains operator-authenticated.",
+        "Let the model use limited, read-only diagnostics about your agents. Off by default. Diagnostics still "
+        "require operator authentication.",
+        info="Enables fleet_diagnostics.",
     ),
     Field(
         "tools.fleet_demo.enabled",
@@ -1520,9 +1555,9 @@ FIELDS: list[Field] = [
         "Expose demo-agent tools to the model",
         "bool",
         "Tools",
-        "When on, the managing agent gets the fleet_demo_* tools to spin up throwaway demo "
-        "members. The tools only ever touch members they created (stamped `demo: true`) and "
-        "never a real fleet agent. Off by default.",
+        "Let the managing agent create temporary demo agents. These tools can act only on demo agents they "
+        "created, never on regular agents. Off by default.",
+        info="Enables fleet_demo_* tools. Created agents are stamped `demo: true`.",
     ),
     Field(
         "tools.fleet_demo.max_live",
@@ -1530,16 +1565,17 @@ FIELDS: list[Field] = [
         "Demo agents: live cap",
         "number",
         "Tools",
-        "Most demo members allowed running at once; creating another is refused until one is deleted or aged out.",
+        "Maximum demo agents running at once. Another cannot be created until one is deleted or expires.",
         minimum=1,
     ),
     Field(
         "tools.fleet_demo.ttl_hours",
         "tools_fleet_demo_ttl_hours",
-        "Demo agents: TTL (hours)",
+        "Demo agents: lifetime (hours)",
         "number",
         "Tools",
-        "How many hours a demo member lives before it is reaped; the reap runs before each new demo is created.",
+        "How many hours a demo agent can exist before deletion. Expired demo agents are deleted before each new "
+        "one is created.",
         minimum=1,
     ),
     Field(
@@ -1548,33 +1584,39 @@ FIELDS: list[Field] = [
         "Allow remote callers",
         "bool",
         "Model passthrough",
-        "Let callers off this machine use the raw model passthrough. Bearer auth still applies.",
+        "Let callers outside this computer use the direct model connection. They still need an access token.",
     ),
     # ── Middleware toggles ───────────────────────────────────────────────────
-    Field("middleware.knowledge", "knowledge_middleware", "Knowledge middleware", "bool", "Middleware"),
-    Field("middleware.memory", "memory_middleware", "Memory middleware", "bool", "Middleware"),
-    Field("middleware.audit", "audit_middleware", "Audit middleware", "bool", "Middleware"),
+    Field("middleware.knowledge", "knowledge_middleware", "Use knowledge in replies", "bool", "Middleware"),
+    Field("middleware.memory", "memory_middleware", "Use memory in replies", "bool", "Middleware"),
+    Field("middleware.audit", "audit_middleware", "Record an activity log", "bool", "Middleware"),
     Field("quiet_hours.enabled", "quiet_hours_enabled", "Enable quiet hours", "bool", "Quiet hours",
-          description="Hold routine notices for one digest. Urgent notices and questions still arrive immediately."),
+          description="Hold routine notifications for one digest. Urgent notifications and questions still arrive "
+                      "immediately."),
     Field("quiet_hours.start", "quiet_hours_start", "Start (HH:MM)", "string", "Quiet hours"),
     Field("quiet_hours.end", "quiet_hours_end", "End (HH:MM)", "string", "Quiet hours"),
     Field("quiet_hours.timezone", "quiet_hours_timezone", "Timezone", "string", "Quiet hours",
           description="IANA timezone, for example America/Los_Angeles. Leave empty to use this computer's local time.",
           placeholder="This computer's timezone"),
-    Field("push.all_notices", "push_all_notices", "Push every notice", "bool", "Notifications",
-          description="Off: only questions and urgent notices reach your devices. On: every notice does."),
+    Field("push.all_notices", "push_all_notices", "Push every notification", "bool", "Notifications",
+          description="Off: only questions and urgent notifications reach your devices. On: every notification does."),
     Field("decisions.never_block", "decisions_never_block", "Ask decisions without pausing", "bool", "Decisions",
           description="No longer has an effect: a decision the agent asks is always saved and the turn ends, "
                       "so the chat stays free for any message."),
     Field("web.search_provider", "web_search_provider", "Search provider", "select", "Web",
           options=["duckduckgo", "tavily", "firecrawl", "searxng"],
-          description="Where web_search sends queries. Tavily and Firecrawl read TAVILY_API_KEY / FIRECRAWL_API_KEY "
-                      "from the environment; if the provider fails, DuckDuckGo answers instead."),
+          description="Where the agent sends web searches. Tavily and Firecrawl use API keys from environment variables. If "
+                      "the chosen provider fails, DuckDuckGo answers instead.",
+          info="Tool: web_search. Environment variables: TAVILY_API_KEY and FIRECRAWL_API_KEY."),
     Field("web.searxng_url", "web_searxng_url", "SearXNG URL", "string", "Web",
-          description="Base URL of your self-hosted SearXNG instance."),
+          description="Base URL of the SearXNG service you run.",
+          info="For basic auth, set both SEARXNG_BASIC_AUTH_USER and SEARXNG_BASIC_AUTH_PASS as environment "
+               "variables. Never put the login in the config file."),
     Field("web.extract_provider", "web_extract_provider", "Extract provider", "select", "Web",
           options=["none", "firecrawl", "tavily"],
-          description="Page extraction provider selection. Tool integration is pending. Keep API keys in environment variables."),
+          description="Where fetch_url sends pages to read their rendered text. If the chosen provider fails, the plain "
+                      "fetch answers instead. Keys come from the FIRECRAWL_API_KEY or TAVILY_API_KEY environment "
+                      "variable."),
     Field("spend_cap.enabled", "spend_cap_enabled", "Cap unattended spend", "bool", "Spend cap",
           description="Pause all unattended turns at either daily hard limit until an operator answers the decision."),
     Field("spend_cap.daily_cost_hard_limit", "spend_cap_daily_cost_hard_limit", "Daily cost hard limit (USD)",
@@ -1585,12 +1627,12 @@ FIELDS: list[Field] = [
           description="Autonomous tokens per UTC day, including subscription turns. Zero pauses immediately."),
     Field("spend_cap.daily_cost_soft_limit", "spend_cap_daily_cost_soft_limit", "Daily cost soft limit (USD)",
           "number", "Spend cap", minimum=0,
-          description="Sends one notice a day when unattended cost passes this, before the hard limit pauses "
-                      "work. Zero sends no notice."),
+          description="Send one notification a day when unattended cost passes this amount, before the hard limit pauses "
+                      "work. Set 0 for no notification."),
     Field("spend_cap.daily_token_soft_limit", "spend_cap_daily_token_soft_limit", "Daily token soft limit",
           "number", "Spend cap", minimum=0,
-          description="Sends one notice a day when unattended tokens pass this, before the hard limit pauses "
-                      "work. Zero sends no notice."),
+          description="Send one notification a day when unattended token use passes this count, before the hard limit "
+                      "pauses work. Set 0 for no notification."),
     Field("middleware.scheduler", "scheduler_enabled", "Scheduler", "bool", "Middleware"),
     # Enforcement is a code/YAML fork seam (deny-list + rate-limits + a pluggable
     # predicate), not a console feature: the bare on/off toggle is a no-op until a
@@ -1667,24 +1709,25 @@ FIELDS: list[Field] = [
         "Send traces to Langfuse",
         "bool",
         "Tracing",
-        "Emit the per-turn trace tree (tool calls, model calls, subagent spans) to Langfuse "
-        "so a telemetry row can deep-link to its trace. Needs the key pair below. "
-        "LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY in the environment still win — an "
-        "env-configured deploy traces whether or not this is on.",
+        "Send each turn's tool calls, model calls and helper agent activity to Langfuse. Usage records "
+        "can then link to their detailed trace. Requires the key pair below. Keys set through "
+        "environment variables take priority and enable tracing even when this is off.",
+        info="Environment overrides: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY.",
         restart=True,
     ),
     Field(
         "tracing.host",
         "tracing_host",
-        "Langfuse host",
+        "Langfuse URL",
         "string",
         "Tracing",
-        "Base URL of the Langfuse instance to send to, e.g. https://cloud.langfuse.com. "
-        "Blank falls back to http://host.docker.internal:3001, which only resolves inside the "
-        "bundled Docker compose — a desktop-launched agent needs a real URL here, or a "
-        "LANGFUSE_HOST in the environment, which blank falls back to first. Applies to the key "
-        "pair below; credentials from LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY use "
-        "LANGFUSE_HOST instead and never this (#3039).",
+        "Langfuse service URL, such as https://cloud.langfuse.com. Leave blank to use the URL from the "
+        "environment first, then the bundled Docker address. That default works only inside the bundled "
+        "Docker setup. An agent started from the desktop needs a reachable URL here or in the "
+        "environment. This setting applies only to the keys below. Keys supplied through the "
+        "environment always use the environment's URL, never this setting.",
+        info="Blank fallback: LANGFUSE_HOST, then http://host.docker.internal:3001. Credentials from "
+        "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY use LANGFUSE_HOST exclusively. See issue #3039.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
         # Where every trace (prompts, tool output) is sent — same reason as model.api_base.
@@ -1696,7 +1739,8 @@ FIELDS: list[Field] = [
         "Langfuse public key",
         "secret",
         "Tracing",
-        "Stored in secrets.yaml, never echoed back. Leave blank to keep the stored value.",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        info="Stored in secrets.yaml.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
     ),
@@ -1706,7 +1750,8 @@ FIELDS: list[Field] = [
         "Langfuse secret key",
         "secret",
         "Tracing",
-        "Stored in secrets.yaml, never echoed back. Leave blank to keep the stored value.",
+        "Saved in local secret storage and never shown back. Leave blank to keep the saved value.",
+        info="Stored in secrets.yaml.",
         restart=True,
         depends_on={"key": "tracing.enabled"},
     ),
@@ -1755,9 +1800,10 @@ FIELDS: list[Field] = [
         "Serve media without auth",
         "bool",
         "Media",
-        "Expose /media/<file> (tool-generated images/audio/video) without any credential. "
-        "Off (default) = each file is reachable only via its signed URL or a bearer — the "
-        "default-deny gate holds. Turn on only when the whole store should be public.",
+        "Let anyone open images, audio and video created by tools, without signing in. Off, the "
+        "default: each file opens only through its signed link or with an access token. Turn this on "
+        "only if every saved media file should be public.",
+        info="Path: /media/<file>.",
     ),
     Field(
         "media.retention_days",
@@ -1774,9 +1820,10 @@ FIELDS: list[Field] = [
         "Remote file-link lifetime (seconds)",
         "number",
         "Media",
-        "How long a file link handed to an A2A peer or /v1 client stays valid (default "
-        "604800 = 7 days, at most 31536000 = a year; 0 = never expire). The console's own "
-        "inline links never expire.",
+        "How long a file link given to outside agents or model clients stays valid. The default is "
+        "604,800 seconds (7 days). The maximum is 31,536,000 seconds (1 year). Set 0 to never expire. "
+        "Links shown in the console never expire.",
+        info="Applies to A2A peers and /v1 clients.",
         minimum=0,
         maximum=31536000,
     ),
@@ -1797,7 +1844,7 @@ FIELDS: list[Field] = [
         "Operator",
         "string",
         "Identity",
-        "Your name. Every agent on this machine is told it works for you.",
+        "Your name. Every agent on this computer is told it works for you.",
         scope="host",
         placeholder="Your name",
     ),
@@ -1842,11 +1889,12 @@ FIELDS: list[Field] = [
     Field(
         "auth.token",
         "auth_token",
-        "A2A auth token",
+        "Access token",
         "secret",
         "Identity",
-        "Bearer token for the A2A endpoint. Stored in secrets.yaml; applies live.",
+        "Access token for agent connections. Saved in local secret storage. Changes apply immediately.",
         credential_plane=True,
+        info="A2A bearer token; stored in secrets.yaml. This is also the operator credential.",
     ),
     # ADR 0066 — a second, narrower credential for cross-instance peers: valid on
     # /a2a + /v1 only, explicitly denied the /api operator surface auth.token can
@@ -1856,14 +1904,15 @@ FIELDS: list[Field] = [
     Field(
         "auth.federation_token",
         "federation_token",
-        "Federation token (peers)",
+        "Token for other agents",
         "secret",
         "Identity",
-        "A second A2A credential for cross-instance peers, scoped to /a2a + /v1 only — "
-        "it cannot reach the /api operator surface even though the console's operator "
-        "token still can. Optional; give it to remote peers instead of the operator "
-        "token. Stored in secrets.yaml; applies live.",
+        "Optional separate token for other agents. It allows agent communication and model "
+        "requests, but not operator controls; your access token still allows those controls. "
+        "Give outside agents this token instead of your access token. Saved in local secret "
+        "storage. Changes apply immediately.",
         credential_plane=True,
+        info="A2A credential scoped to /a2a and /v1, denied /api. Stored in secrets.yaml.",
     ),
     # A plugin's Settings group is declared by its manifest (ADR 0019) and rendered
     # via the plugin-fields path in build_schema — same for bundled or external
@@ -1875,9 +1924,10 @@ FIELDS: list[Field] = [
         "Push-resume on completion",
         "bool",
         "Background",
-        "When a background job finishes, immediately run a turn in the session that "
-        "spawned it so the agent reviews the report and briefs the operator (ADR 0070). "
-        "Off = the report waits for that session's next manual turn.",
+        "When a background job finishes, immediately start a turn in its original conversation so the agent "
+        "reviews the report and briefs you. Off: the report waits until you start the next turn in that "
+        "conversation.",
+        info="Design reference: ADR 0070.",
     ),
     Field(
         "background.retention_days",
@@ -1895,19 +1945,20 @@ FIELDS: list[Field] = [
     Field(
         "runtime.autostart_on_boot",
         "autostart_on_boot",
-        "Autostart on boot",
+        "Start this agent when you sign in",
         "bool",
         "Runtime",
         # Platform-aware (#2470): the mechanism is macOS-only today (infra/autostart);
         # naming a LaunchAgent on Windows/Linux gave the wrong mental model for a
         # toggle that reports unsupported there.
         (
-            "Launch the server on login (installs/removes the login LaunchAgent)."
+            "Start this agent when you sign in to this computer."
             if sys.platform == "darwin"
-            else "Launch the server on login. Not yet supported on this platform — "
-            "the toggle reports unsupported instead of silently failing."
+            else "Start this agent when you sign in to this computer. Not available on this system yet; the switch "
+            "says so instead of failing silently."
         ),
         restart=True,
+        info=("Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else ""),
     ),
     Field(
         "runtime.stay_awake",
@@ -1925,26 +1976,28 @@ FIELDS: list[Field] = [
     Field(
         "runtime.memory_ceiling_mb",
         "memory_ceiling_mb",
-        "Memory ceiling (MB)",
+        "Memory limit (MB)",
         "number",
         "Runtime",
-        "Warn when this process's resident memory crosses this (0 = off). There is no "
-        "OS-level RSS ceiling to fall back on — macOS refuses to set one at all — so a "
-        "leak otherwise has no backstop below the whole machine running out of memory.",
+        "Warn when this agent's memory use passes this amount. Set 0 to turn this off. The operating "
+        "system provides no memory limit for this process, and macOS does not allow one. Without this "
+        "warning, a memory leak may continue until this computer runs out of memory.",
         minimum=0,
         scope="host",
+        info="Measures resident memory (RSS).",
     ),
     Field(
         "runtime.memory_ceiling_exit",
         "memory_ceiling_exit",
-        "Exit when the memory ceiling is crossed",
+        "Stop when memory passes the limit",
         "bool",
         "Runtime",
-        "Off by default: crossing the ceiling only warns. Turn this on when something "
-        "supervises the process and will restart it — it exits 75 (EX_TEMPFAIL) on breach. "
-        "A server that exits mid-turn drops that turn, so this is deliberately your call.",
+        "Off by default: passing the memory limit only shows a warning. Turn this on only if another "
+        "program monitors and restarts the server. The server then stops when it passes the limit. "
+        "Stopping during a turn loses that turn, so this is your decision.",
         depends_on={"key": "runtime.memory_ceiling_mb"},
         scope="host",
+        info="Exits with code 75 (EX_TEMPFAIL).",
     ),
     # ── Host box-runtime knobs (Host layer, ADR 0047 D8) ─────────────────────
     # Box-wide runtime knobs promoted out of env/CLI into the Host cascade layer.
@@ -1956,15 +2009,17 @@ FIELDS: list[Field] = [
     Field(
         "network.bind",
         "bind_host",
-        "Bind interface",
+        "Listening address",
         "string",
         "Network",
-        "Network interface the server listens on. 127.0.0.1 = loopback only (safe "
-        "default); 0.0.0.0 = all interfaces (token-gate the A2A endpoint first). An "
-        "explicit --host flag still wins. Env fallback: PROTOAGENT_HOST.",
+        "Network address the server listens on. 127.0.0.1 accepts connections from this computer only, "
+        "the safe default. 0.0.0.0 accepts connections from every network; set an access token first. An "
+        "address given when the server starts takes priority.",
         restart=True,
         scope="host",
         credential_plane=True,
+        info="Startup flag: --host. Environment fallback: PROTOAGENT_HOST. The access token protects the A2A "
+        "endpoint.",
     ),
     # Which reverse proxies' X-Forwarded-* headers to believe (ADR 0121 D3). Passed to uvicorn
     # at boot, and it keys the pairing-claim throttle on the real client, not the proxy.
@@ -1974,13 +2029,15 @@ FIELDS: list[Field] = [
         "Trusted reverse proxies",
         "string_list",
         "Network",
-        "IPs or CIDRs of reverse proxies in front of this server, one per line. Only these "
-        "(plus loopback, always) may set X-Forwarded-For / X-Forwarded-Proto. Leave empty "
-        "unless a proxy on ANOTHER address (a Docker network, a separate box) forwards to "
-        "you: without it every client behind that proxy looks like the proxy, and they "
-        "share one pairing-attempt budget. Env fallback: FORWARDED_ALLOW_IPS.",
+        "IP addresses or address ranges of reverse proxies in front of this server, one per line. Only "
+        "these proxies, and this computer, may report a visitor's original address. Leave empty unless a "
+        "proxy at another address, such as a Docker network or another computer, forwards traffic here. "
+        "Without it, every visitor behind that proxy looks like the proxy and they share one limit on "
+        "pairing attempts.",
         restart=True,
         scope="host",
+        info="Accepts IPs or CIDRs. Controls X-Forwarded-For and X-Forwarded-Proto; loopback is always "
+        "trusted. Environment fallback: FORWARDED_ALLOW_IPS.",
     ),
     # The operator's own HTTPS origin for the console (ADR 0121 D2): how a phone WITHOUT
     # Tailscale pairs. Agent-scoped (each agent on a box has its own), hot-reloaded, and on the
@@ -1991,13 +2048,13 @@ FIELDS: list[Field] = [
         "Public console URL",
         "string",
         "Network",
-        "Your own HTTPS address for this agent's console, such as https://agent.example.com, "
-        "served by a proxy you run (Cloudflare Tunnel, nginx, Caddy). Set it and Devices can "
-        "pair a phone that has no Tailscale. It must be https and a bare origin (no path), and "
-        "it needs an auth token: anyone on the internet can reach the sign-in, so put "
-        "Cloudflare Access or another identity-aware proxy in front. Leave empty to keep the "
-        "console private. Env fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
+        "Your own HTTPS address for this agent's console, such as https://agent.example.com, served by a "
+        "proxy you run (Cloudflare Tunnel, nginx or Caddy). When set, Paired devices can pair a phone "
+        "without Tailscale. Use https and the site address only, with no path. This requires an access "
+        "token: anyone on the internet can reach the sign-in page, so put Cloudflare Access or another "
+        "sign-in proxy in front of it. Leave empty to keep the console private.",
         credential_plane=True,
+        info="Environment fallback: PROTOAGENT_PUBLIC_CONSOLE_URL.",
     ),
     # A2A_PUBLIC_URL as a setting (#4336): the desktop app has no way to set an env var for
     # its sidecar. Seeded at boot, so it needs a restart. On the credential plane: it is the
@@ -2008,25 +2065,28 @@ FIELDS: list[Field] = [
         "Public URL",
         "string",
         "Network",
-        "The address other agents and your other devices reach this agent at, such as "
-        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent card "
-        "advertises it, and links in answers (images, files, console links) use it instead of "
-        "127.0.0.1, so they open on a phone. Fleet members advertise <this>/agents/<id>. Leave "
-        "empty on a machine only reached locally. Env A2A_PUBLIC_URL wins when set.",
+        "The address other agents and your other devices use to reach this agent, such as "
+        "https://box.tailnet.ts.net (Tailscale HTTPS) or http://100.x.y.z:7870. The agent's public "
+        "profile shows it. Links in answers, such as images, files and console links, use it instead of "
+        "127.0.0.1, so they open on a phone. Other Agents on this computer advertise addresses based on "
+        "it. Leave empty if this computer is reached only locally. An environment variable takes priority "
+        "when set.",
         restart=True,
         credential_plane=True,
+        info="Advertised on the agent card. Agents advertise <this>/agents/<id>. A2A_PUBLIC_URL takes "
+        "priority.",
     ),
     # Idle expiry for paired phones (ADR 0121 D2/D5). On the credential plane by section
     # (``devices.*``), so a device-scope caller can't lengthen its own lifetime.
     Field(
         "devices.idle_ttl_days",
         "device_idle_ttl_days",
-        "Paired phone idle expiry (days)",
+        "Paired device idle expiry (days)",
         "number",
         "Security",
-        "A paired phone or tablet (Limited access) that hasn't been used for this many days "
-        "stops working and shows Expired in Devices; re-pair it to use it again. 0 = never "
-        "expire. Full-access devices never expire.",
+        "A paired phone or tablet with Limited access expires after this many days without use. It shows "
+        "Expired in Paired devices. Pair it again to use it. Set 0 to never expire. Full-access devices never "
+        "expire.",
         minimum=0,
     ),
     # Outbound counterpart to the inbound bind interface (ADR 0008). Host-scoped +
@@ -2035,106 +2095,116 @@ FIELDS: list[Field] = [
     Field(
         "egress.allowed_hosts",
         "egress_allowed_hosts",
-        "Outbound host allowlist",
+        "Websites the agent may reach",
         "string_list",
         "Network",
-        "Hosts the agent's fetch_url tool may reach — one per line; a leading `*.` matches "
-        "subdomains (e.g. `*.github.com`). Empty = off: any public host is reachable, with a "
-        "built-in SSRF guard still blocking private / loopback / cloud-metadata addresses. When "
-        "set it's deny-by-default (only these hosts) — your configured model gateway (Model ▸ API "
-        "base URL) is always permitted automatically, so you needn't list it. Also the source of "
-        "truth for the OpenShell sandbox network policy.",
+        "Websites the agent may open, one per line. Start an entry with *. to include subdomains, such as "
+        "*.github.com. Leave empty to allow any public website; a built-in guard still blocks private, "
+        "local and cloud-metadata addresses. When set, only listed websites are allowed. Your configured "
+        "model gateway is always allowed, so you do not need to list it. This list also sets the "
+        "OpenShell sandbox network policy.",
         scope="host",
         credential_plane=True,
+        info="Applies to fetch_url. The guard blocks SSRF targets. The model gateway is set in Connections.",
     ),
     Field(
         "fleet.member_restart_enabled",
         "fleet_member_restart_enabled",
-        "Fleet member restart tool",
+        "Let the managing agent restart Agents",
         "bool",
         "Network",
-        "Let the hub request approval to start or restart one local member when idle. Operator stops are respected.",
+        "Let the managing agent ask for approval to start or restart one local agent while it is "
+        "idle. Agents you stopped stay stopped.",
         scope="host",
+        info="The managing agent is the fleet hub.",
     ),
     Field(
         "fleet.health.enabled",
         "fleet_health_enabled",
-        "Monitor fleet health",
+        "Monitor Agents' health",
         "bool",
         "Network",
-        "Page the hub inbox when a member exits, goes down, wedges or recovers. Automatic recovery requires the separate restart toggle.",
+        "Notify the managing agent's inbox when an agent exits, stops responding, gets stuck or "
+        "recovers. Automatic recovery requires the separate restart setting.",
         scope="host",
     ),
     Field(
         "fleet.health.interval_seconds",
         "fleet_health_interval_seconds",
-        "Fleet health interval (seconds)",
+        "Health check interval (seconds)",
         "number",
         "Network",
-        "Seconds between fleet health sweeps on the hub.",
+        "Seconds between the managing agent's health checks of Agents.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.failure_threshold",
         "fleet_health_failure_threshold",
-        "Fleet health failure threshold",
+        "Failed checks before notification",
         "number",
         "Network",
-        "Consecutive failed probes before paging for an unresponsive member.",
+        "Failed checks in a row before you are notified that an agent is not responding.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.restart_dead",
         "fleet_health_restart_dead",
-        "Restart crashed fleet members",
+        "Restart crashed Agents",
         "bool",
         "Network",
-        "Opt in to bounded recovery of local autostart members. Operator stops are respected.",
+        "Restart local agents that are set to start automatically, within the limits below. Agents "
+        "you stopped stay stopped.",
         scope="host",
     ),
     Field(
         "fleet.health.max_attempts",
         "fleet_health_max_attempts",
-        "Fleet restart attempt limit",
+        "Restart attempt limit",
         "number",
         "Network",
-        "Maximum restart attempts within the restart window before paging and giving up.",
+        "Maximum restart attempts within the restart window. After that, you are notified and "
+        "restarts stop.",
         minimum=1,
         scope="host",
     ),
     Field(
         "fleet.health.window_seconds",
         "fleet_health_window_seconds",
-        "Fleet restart window (seconds)",
+        "Restart window (seconds)",
         "number",
         "Network",
-        "Rolling window for counting restart attempts, including short-lived successful boots.",
+        "Recent period used to count restart attempts. Starts that succeed but do not last are "
+        "counted too.",
         minimum=1,
         scope="host",
+        info="Rolling window.",
     ),
     Field(
         "fleet.health.backoff_seconds",
         "fleet_health_backoff_seconds",
-        "Fleet restart backoff (seconds)",
+        "Wait between restarts (seconds)",
         "number",
         "Network",
-        "Minimum delay between attempts; retries run on the next eligible health sweep.",
+        "Minimum wait between restart attempts. A retry runs at the first health check after the "
+        "wait.",
         minimum=0,
         scope="host",
     ),
     Field(
         "fleet.port_base",
         "fleet_port_base",
-        "Workspace port base",
+        "First agent port",
         "number",
         "Network",
-        "Base TCP port for fleet workspace agents — each gets port_base+1, +2, … unless given an explicit port.",
+        "Starting network port for Agents on this computer. Each agent uses the next port up, "
+        "unless it has its own port.",
         minimum=1,
         maximum=65535,
         restart=True,
         scope="host",
+        info="TCP. Agents get port_base+1, +2, …",
     ),
     Field(
         "fleet.discovery.port_min",
@@ -2142,7 +2212,7 @@ FIELDS: list[Field] = [
         "Discovery scan: min port",
         "number",
         "Discovery",
-        "Low end (inclusive) of the port window fleet discovery probes on the LAN / tailnet.",
+        "Lowest port, included, that agent discovery checks on your local network or tailnet.",
         minimum=1,
         maximum=65535,
         scope="host",
@@ -2161,50 +2231,52 @@ FIELDS: list[Field] = [
     Field(
         "fleet.discovery.mdns",
         "discovery_mdns",
-        "mDNS discovery",
+        "Local network discovery",
         "bool",
         "Discovery",
-        "Advertise + browse the _protoagent._tcp mDNS/Bonjour channel so LAN siblings "
-        "find each other automatically. Off by default (#1802) — an agent stays quiet on "
-        "the network unless you opt in (privacy/security). On = this agent announces itself "
-        "and discovers siblings on the LAN; tailnet + manual register work either way, and "
-        "the local fleet console is unaffected (it enumerates from disk, not mDNS).",
+        "Announce this agent on your local network and find other agents there automatically. Off "
+        "by default, for privacy and security: the agent stays quiet on the network unless you "
+        "turn this on. Tailnet discovery and manual registration work either way. The Agents list "
+        "for this computer is unaffected, because it reads agents from disk.",
         scope="host",
+        info="Uses the mDNS/Bonjour service _protoagent._tcp. Default set in #1802.",
     ),
     Field(
         "fleet.warm.max",
         "fleet_max_warm",
-        "Warm-agent cap",
+        "Running agents limit",
         "number",
         "Keep-warm",
-        "Max fleet agents kept running at once; the least-recently-active beyond this "
-        "are spun down (LRU). 0 = unlimited. Env fallback: PROTOAGENT_FLEET_MAX_WARM.",
+        "Maximum Agents kept running at once. Beyond this, the least recently active agents are "
+        "stopped. Set 0 for no limit.",
         minimum=0,
         scope="host",
+        info="Least-recently-used (LRU) eviction. Environment fallback: PROTOAGENT_FLEET_MAX_WARM.",
     ),
     Field(
         "fleet.warm.grace_seconds",
         "fleet_warm_grace_seconds",
-        "Warm eviction grace (s)",
+        "Recent-use protection (seconds)",
         "number",
         "Keep-warm",
-        "Spare an agent touched within this many seconds from LRU eviction (it may be "
-        "mid-turn). 0 = pure LRU. Env fallback: PROTOAGENT_FLEET_WARM_GRACE.",
+        "Do not stop an agent used within this many seconds, because it may be in the middle of a "
+        "turn. Set 0 to always stop the least recently used agent.",
         minimum=0,
         scope="host",
+        info="Environment fallback: PROTOAGENT_FLEET_WARM_GRACE.",
     ),
     Field(
         "fleet.autostart",
         "fleet_autostart",
-        "Autostart members",
+        "Agents to start automatically",
         "string_list",
         "Keep-warm",
-        "Fleet members (by id or display name) the hub (re)starts on boot — so a container "
-        "recreate or host restart brings your declared crew back up automatically instead of "
-        "leaving them down until re-activated by hand. One per line. Env fallback: "
-        "PROTOAGENT_FLEET_AUTOSTART (comma-separated).",
+        "Agents, by ID or display name, that the managing agent starts or restarts when it starts. "
+        "After a container is recreated or this computer restarts, these Agents come back "
+        "automatically instead of waiting for you to start them. One per line.",
         restart=True,
         scope="host",
+        info="Environment fallback: PROTOAGENT_FLEET_AUTOSTART, comma-separated.",
     ),
     Field(
         "developer.channel",
@@ -2224,10 +2296,11 @@ FIELDS: list[Field] = [
         "Pull secrets from a manager",
         "bool",
         "Secrets manager",
-        "Fetch secrets from an external manager (Infisical) at boot, on config reload, and "
-        "on the refresh interval, and export them as environment variables. Values fill the "
-        "documented env fallback tier — an env var you set yourself still wins, and "
-        "secrets.yaml still beats everything.",
+        "Get secrets from Infisical at startup, when settings reload and at each refresh "
+        "interval, and make them available as environment variables. An environment variable "
+        "you set yourself still takes priority. Secrets saved in local secret storage take "
+        "priority over everything.",
+        info="Values fill the environment fallback tier. Local secret storage is secrets.yaml.",
     ),
     Field(
         "secrets_manager.provider",
@@ -2261,8 +2334,9 @@ FIELDS: list[Field] = [
         "Environment",
         "string",
         "Secrets manager",
-        "Environment slug to pull from (e.g. dev / staging / prod). The dev sandbox "
-        "instance can point at a different environment than your default instance.",
+        "The Infisical environment to use, such as dev, staging or prod. The development "
+        "test agent can use a different environment from your main agent.",
+        info="Value is the environment slug.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2288,8 +2362,10 @@ FIELDS: list[Field] = [
         "Machine identity client ID",
         "secret",
         "Secrets manager",
-        "Universal-auth machine identity. Stored in secrets.yaml, never echoed back — or "
-        "set INFISICAL_CLIENT_ID in the environment instead.",
+        "Infisical sign-in ID for this computer. Saved in local secret storage and never "
+        "shown back. You can set it as an environment variable instead.",
+        info="Universal-auth machine identity. Stored in secrets.yaml. Environment variable: "
+        "INFISICAL_CLIENT_ID.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2298,9 +2374,10 @@ FIELDS: list[Field] = [
         "Machine identity client secret",
         "secret",
         "Secrets manager",
-        "Stored in secrets.yaml, never echoed back — or set INFISICAL_CLIENT_SECRET in the "
-        "environment instead. This bootstrap pair is the only secret that stays local; "
-        "everything else can live in the manager.",
+        "Saved in local secret storage and never shown back. You can set it as an environment "
+        "variable instead. This ID and secret are the only secrets that must stay on this "
+        "computer. Everything else can live in Infisical.",
+        info="Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2309,28 +2386,30 @@ FIELDS: list[Field] = [
         "Refresh interval (seconds)",
         "number",
         "Secrets manager",
-        "Re-pull on this interval so rotation lands without a restart. 0 = fetch only at boot and on config reload.",
+        "Check the manager again on this interval, so rotated keys take effect without a "
+        "restart. Set 0 to check only at startup and when settings reload.",
         minimum=0,
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
         "secrets_manager.required",
         "secrets_manager_required",
-        "Required at boot",
+        "Required at startup",
         "bool",
         "Secrets manager",
-        "Refuse to boot when the manager is unreachable, instead of the default "
-        "warn-and-continue with whatever the environment already has.",
+        "Don't start if the manager can't be reached. By default the agent warns and starts "
+        "with the keys it already has.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
         "secrets_manager.override_env",
         "secrets_manager_override_env",
-        "Manager beats existing env",
+        "Prefer the manager's values",
         "bool",
         "Secrets manager",
-        "By default a pre-existing environment variable shadows the manager's value. "
-        "Turn this on to prefer the manager (rotation-wins).",
+        "By default, a key already set on this computer is used instead of the manager's "
+        "value. Turn this on to use the manager's value, so rotated keys take effect.",
+        info="Pre-existing environment variables shadow manager values unless this is on.",
         depends_on={"key": "secrets_manager.enabled"},
     ),
     Field(
@@ -2362,9 +2441,11 @@ FIELDS: list[Field] = [
         "Install unbundled plugin deps (desktop)",
         "bool",
         "Plugins",
-        "Let the packaged desktop app install a plugin's declared pip deps as pure-Python "
-        "wheels into a writable per-instance dir (ADR 0093), instead of refusing them. Off by "
-        "default — installing packages runs code on import. No effect outside the frozen app.",
+        "Let the desktop app install the Python packages a plugin needs, instead of refusing them. "
+        "Packages are installed in a folder for this agent. Off by default, because installed packages "
+        "can run code. Has no effect outside the packaged desktop app.",
+        info="Installs declared pip dependencies as pure-Python wheels into a per-instance folder. See ADR "
+        "0093.",
     ),
     # ── Project onboarding (#2555) ───────────────────────────────────────────
     Field(
@@ -2394,10 +2475,10 @@ FIELDS: list[Field] = [
         "Allowed sources",
         "string_list",
         "Project onboarding",
-        "Clone source globs on host/owner/repo — same semantics as "
-        "plugins.sources.allow, any git host (e.g. github.com/protoLabsAI/*, "
-        "gitlab.com/acme/*). Only repos matching at least one pattern can be "
-        "cloned; registering a local directory needs only the root.",
+        "Repository source patterns, written as website/owner/repository, for any Git service. For example, "
+        "github.com/protoLabsAI/* or gitlab.com/acme/*. Only repositories matching a pattern can be cloned. "
+        "Registering a local folder only needs the onboarding root.",
+        info="Uses the same pattern matching as plugins.sources.allow.",
         depends_on={"key": "onboarding.enabled"},
     ),
     Field(
@@ -2480,21 +2561,65 @@ for _f in FIELDS:
 
 _MODEL_ROLES = (
     ("main", "model.name", "model_name", "Main", "Main and aux", ""),
-    ("aux", "routing.aux_model", "aux_model", "Auxiliary", "Main and aux", "main"),
+    ("aux", "routing.aux_model", "aux_model", "Fast model", "Main and aux", "main"),
     ("compaction", "compaction.model", "compaction_model", "Compaction", "Memory", "aux"),
     ("harvest", "memory.harvest_model", "memory_harvest_model", "Harvest", "Memory", "aux"),
     ("facts", "memory.facts_model", "memory_facts_model", "Facts", "Memory", "harvest"),
-    ("memory_select", "memory.select_model", "memory_select_model", "Memory select", "Memory", "aux"),
+    ("memory_select", "memory.select_model", "memory_select_model", "Memory selection", "Memory", "aux"),
     ("memory_gist", "memory.gist_model", "memory_gist_model", "Chat gist", "Memory", "aux"),
-    ("goal_eval", "goal.eval_model", "goal_eval_model", "Goal eval", "Checks", "aux"),
+    ("goal_eval", "goal.eval_model", "goal_eval_model", "Goal verification", "Checks", "aux"),
     ("soul_drift_judge", "soul.drift.judge.model", "soul_drift_judge_model", "Drift judge", "Checks", "aux"),
     ("image_describe", "knowledge.image_describe_model", "image_describe_model", "Image describe", "Media", "main"),
 )
+_MODEL_ROLE_COPY = {
+    "main": (
+        "Models to try in order.",
+        "",
+    ),
+    "aux": (
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+    "compaction": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: compaction → aux → main.",
+    ),
+    "harvest": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: harvest → aux → main.",
+    ),
+    "facts": (
+        "One model, or a list to try in order. Leave blank to use the memory harvest model, then the fast "
+        "model, then the main model.",
+        "Inheritance: facts → harvest → aux → main.",
+    ),
+    "memory_select": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_select → aux → main.",
+    ),
+    "memory_gist": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: memory_gist → aux → main.",
+    ),
+    "goal_eval": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: goal_eval → aux → main.",
+    ),
+    "soul_drift_judge": (
+        "One model, or a list to try in order. Leave blank to use the fast model, then the main model.",
+        "Inheritance: soul_drift_judge → aux → main.",
+    ),
+    "image_describe": (
+        "One model, or a list to try in order. Leave blank to use the main model.",
+        "Inherits the main role.",
+    ),
+}
 _legacy_fields = {f.key: f for f in FIELDS}
 FIELDS.extend(
     Field(
         key, attr, label, "model_chain", "Model roles",
-        "Models to try in order." if not parent else f"Models to try in order; blank inherits {parent}.",
+        _MODEL_ROLE_COPY[role][0],
+        info=_MODEL_ROLE_COPY[role][1],
         options_source="slot_models",
         scope=_legacy_fields[key].scope if key in _legacy_fields else "agent",
         role=role, subhead=subhead, inherits=parent,
@@ -2505,8 +2630,10 @@ FIELDS.extend(
 # Registry overrides are consumed only by the specialized Model roles editor.
 FIELDS.append(
     Field(
-        "subagents", "subagent_overrides", "Subagent overrides", "dict", "Model roles",
-        "Partial overrides for registered subagents, including profile and final_profile (ADR 0128).",
+        "subagents", "subagent_overrides", "Helper agent overrides", "dict", "Model roles",
+        "Change selected settings for registered helper agents, including their working and final-response "
+        "generation profiles. Other settings stay unchanged.",
+        info="The override keys include profile and final_profile. See ADR 0128.",
     )
 )
 
@@ -2739,7 +2866,7 @@ _SECTION_CATEGORY = {
     "Compaction": "Behavior",
     "Middleware": "Behavior",
     "Background": "Behavior",
-    "Runtime": "Behavior",
+    "Runtime": "Box",
     # Capabilities — the sharing/tier knobs for what the agent is wired to (the rich
     # Tools/MCP/Skills/Subagents/Delegates managers are bespoke console panels).
     "Skills": "Capabilities",
@@ -2943,6 +3070,8 @@ def build_schema(
             entry["maximum"] = f.maximum
         if f.option_labels:
             entry["option_labels"] = dict(f.option_labels)  # select: value → visible text
+        if f.info:
+            entry["info"] = f.info  # technical detail behind the console's Info button
         if f.depends_on:
             entry["depends_on"] = f.depends_on  # #963 — full dotted sibling key
         if is_credential_plane_key(f.key):
@@ -3005,6 +3134,8 @@ def build_schema(
             entry["is_set"] = bool(current)
         else:
             entry["value"] = _jsonable(current)
+        if spec.get("info"):
+            entry["info"] = str(spec["info"])  # technical detail behind the Info button
         if spec.get("minimum") is not None:
             entry["minimum"] = spec["minimum"]
         if spec.get("maximum") is not None:
@@ -3065,7 +3196,7 @@ def build_schema(
     for g in out:
         # A plugin's authored group label is presentation, not a core section id.
         # Generic names such as "Runtime" must remain under Plugins instead of
-        # accidentally inheriting the core Runtime → Behavior category mapping.
+        # accidentally inheriting the core Runtime → Box category mapping.
         g["category"] = "Plugins" if g.get("plugin_id") else _category_for(g["section"])
 
     def _sort_key(g: dict) -> tuple[int, int]:

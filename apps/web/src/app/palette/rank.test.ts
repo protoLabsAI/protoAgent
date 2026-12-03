@@ -73,8 +73,8 @@ describe("tiers", () => {
     expect(tierFor(c("Fleet Room", { hint: "talk to ava" }), "ava")).toBe(TIER.META);
   });
 
-  it("splits ids and punctuation into words, so 'fleet' word-prefixes 'Settings: Fleet'", () => {
-    expect(tierFor(c("Settings: Fleet"), "fleet")).toBe(TIER.WORD_PREFIX);
+  it("splits ids and punctuation into words, so 'agents' word-prefixes 'Settings: Agents'", () => {
+    expect(tierFor(c("Settings: Agents"), "agents")).toBe(TIER.WORD_PREFIX);
     expect(tierFor(c("plugin:notes:editor"), "notes")).toBe(TIER.WORD_PREFIX);
   });
 

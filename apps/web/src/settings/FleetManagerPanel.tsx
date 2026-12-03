@@ -1,7 +1,7 @@
 import "../fleet/fleet.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, ChevronUp, Folder, GripVertical, KeyRound, Link2, Pencil, Play, Plus, Radar, Server, Square, Star, Trash2, Unlink2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, Folder, GripVertical, KeyRound, Link2, Monitor, Pencil, Play, Plus, Radar, Server, Square, Star, Trash2, Unlink2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge, Button, Card, Empty } from "@protolabsai/ui/primitives";
@@ -59,6 +59,27 @@ export const BOX_RUNTIME_KEYS: string[] = [
   "fleet.discovery.mdns",
   "fleet.warm.max",
   "fleet.warm.grace_seconds",
+];
+
+/** The "Computer settings" button's field set (slice 6c): the settings that belong to this
+ * computer — start at sign-in, stay awake, the memory limit — then the agent health checks
+ * and restarts (shown nowhere else in the app). Order is the dialog's row order. Mixed
+ * scope: `runtime.autostart_on_boot` is agent-scoped, the other eleven host-scoped, so the
+ * QuickSetting splits its save per layer (ADR 0047, slice 6c0). Exported so the set is
+ * unit-tested without rendering the panel. */
+export const COMPUTER_SETTINGS_KEYS: string[] = [
+  "runtime.autostart_on_boot",
+  "runtime.stay_awake",
+  "runtime.memory_ceiling_mb",
+  "runtime.memory_ceiling_exit",
+  "fleet.health.enabled",
+  "fleet.health.interval_seconds",
+  "fleet.health.failure_threshold",
+  "fleet.health.restart_dead",
+  "fleet.health.max_attempts",
+  "fleet.health.window_seconds",
+  "fleet.health.backoff_seconds",
+  "fleet.member_restart_enabled",
 ];
 
 /** Resolve the host's durable autostart roster from the settings schema response. */
@@ -215,7 +236,7 @@ export function groupHomeKey(a: Pick<FleetAgent, "remote" | "group">, groupIds: 
 export function groupNameError(raw: string, groups: readonly { id: string; name: string }[], exceptId?: string): string | null {
   const name = raw.trim();
   if (!name) return "Give the group a name.";
-  if (name.toLowerCase() === "remote") return '"Remote" is reserved for agents on paired machines.';
+  if (name.toLowerCase() === "remote") return '"Remote" is reserved for agents on paired computers.';
   if (groups.some((g) => g.id !== exceptId && g.name.toLowerCase() === name.toLowerCase()))
     return `There's already a group called "${name}".`;
   return null;
@@ -244,7 +265,7 @@ export function fleetRowBadges(
   if (auth) badges.push({ key: "status", label: auth.label, status: auth.status, title: auth.title });
   if (a.host) badges.push({ key: "main", label: "Main", status: "neutral", title: "The main agent on this computer" });
   else if (a.remote) badges.push({ key: "remote", label: "Remote", status: "neutral", title: "An agent on another computer, paired with this one" });
-  else if (isDelegate) badges.push({ key: "delegate", label: "Delegate", status: "info", title: "This agent can hand work to it" });
+  else if (isDelegate) badges.push({ key: "delegate", label: "Outside agent", status: "info", title: "This agent can hand work to it" });
   return badges;
 }
 
@@ -339,6 +360,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
   });
 
   const agents = fleet.data?.agents ?? [];
+  const localAgents = agents.filter((a) => !a.host && !a.remote);
   const orderIds = fleetOrderIds(agents); // the complete immutable-id order (drag + move payload)
   const autostartRoster = fleetAutostartRoster(hostSettings.data?.groups);
   const autostartAvailable = Boolean(
@@ -512,7 +534,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
           title: `Added ${name}`,
           message: "Registered, but it isn't reachable yet — it'll connect when it comes online.",
         })
-      : toast({ tone: "success", title: `Added ${name}`, message: `${name} joined the fleet.` });
+      : toast({ tone: "success", title: `Added ${name}`, message: `${name} is now one of your agents.` });
 
   // …or join the fleet outright (ADR 0042 §I): the remote becomes a SWITCHABLE member —
   // a slug window, console + A2A reverse-proxied through this hub.
@@ -664,18 +686,34 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
   return (
     <section className="panel stage-panel">
       <PanelHeader
-        title="Fleet"
+        title="Agents"
         kicker={`Agents on this computer and the ones you've paired · ${agents.length}`}
         actions={
           <>
             {/* Box-runtime knobs — host-scoped box defaults, set right where you manage
-                the fleet (ADR 0047 D8 / 0048). */}
-            <QuickSetting
-              keys={BOX_RUNTIME_KEYS}
-              title="Network & ports"
-              label="Network and port settings"
-              icon={<Server size={15} />}
-            />
+                the fleet (ADR 0047 D8 / 0048). Visible labelled buttons (slice 6c): the
+                accessible name IS the visible text (WCAG 2.5.3). */}
+            <QuickSetting keys={BOX_RUNTIME_KEYS} title="Network & ports" icon={<Server size={15} />} showLabel />
+            {/* This computer's settings — sign-in start, stay awake, memory limit, agent
+                health checks and restarts — in one labelled place (slice 6c). */}
+            <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" icon={<Monitor size={15} />} showLabel>
+              {autostartAvailable ? (
+                <div role="group" aria-labelledby="computer-autostart-heading">
+                  <h3 id="computer-autostart-heading">Start when this computer starts</h3>
+                  <p className="muted">The managing agent starts these agents each time it starts. Changes save right away.</p>
+                  {localAgents.length ? localAgents.map((a) => (
+                    <Switch
+                      key={a.id}
+                      label={a.name}
+                      className="fleet-autostart-toggle"
+                      checked={memberAutostarts(autostartRoster, a)}
+                      disabled={autostart.isPending}
+                      onCheckedChange={(enabled) => autostart.mutate({ agent: a, enabled })}
+                    />
+                  )) : <p className="muted">No other agents on this computer yet.</p>}
+                </div>
+              ) : null}
+            </QuickSetting>
             {/* The group editor (docs/design/fleet-switcher-groups.md): organize the switcher into
                 sections. A sibling view of the roster, so it rides the same FleetSurface toggle. */}
             {onGroups ? (
@@ -702,11 +740,11 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                 disabled={enableDelegates.isPending || addDelegate.isPending}
                 onClick={() => enableDelegates.mutate(needsEnable)}
                 data-testid="enable-delegates">
-                {enableDelegates.isPending ? "Enabling…" : "Enable delegates on this agent"}
+                {enableDelegates.isPending ? "Enabling…" : "Turn on outside agents for this agent"}
               </Button>
             }
           >
-            This agent can't hold delegates yet — the delegates plugin isn't enabled on it.
+            This agent can't use outside agents yet. Turn them on to continue.
           </Alert>
         ) : null}
         {/* The keyboard reorder path's announcer (#3197). Visually hidden, but clipped rather than
@@ -717,7 +755,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
           {announcement}
         </p>
         {fleet.isLoading ? (
-          <Empty>Loading the fleet…</Empty>
+          <Empty>Loading agents…</Empty>
         ) : agents.length === 0 ? (
           <Empty
             title="No agents yet"
@@ -889,17 +927,6 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                     ) : null}
                   </div>
                   <div className="fleet-row-actions">
-                    {/* Boot autostart is a hub-owned process policy, so it applies only to
-                        local workspace members — never the hub itself or a remote peer. */}
-                    {!a.host && !a.remote ? (
-                      <Switch
-                        className="fleet-autostart-toggle"
-                        checked={memberAutostarts(autostartRoster, a)}
-                        disabled={!autostartAvailable || autostart.isPending}
-                        onCheckedChange={(enabled) => autostart.mutate({ agent: a, enabled })}
-                        label="Start on boot"
-                      />
-                    ) : null}
                     {/* Add as a delegate of the focused agent → enables delegate_to flows. Any
                         agent but the one you're on (it can't delegate to itself). */}
                     {!isActive ? (
@@ -955,7 +982,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                           onClick={() => openEdit(a)}>
                           <Pencil size={14} />
                         </Button>
-                        <Button icon variant="ghost" title="Remove from this fleet (the remote agent is untouched)"
+                        <Button icon variant="ghost" title="Remove from your agents (the agent on the other computer isn't changed)"
                           disabled={removeMember.isPending}
                           onClick={() => removeMember.mutate(a)}>
                           <Trash2 size={14} />
@@ -1085,14 +1112,22 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                       : "Adding…"
                     : editingId
                       ? "Save changes"
-                      : "Add to fleet"}
+                      : "Add agent"}
                 </Button>
               </div>
             </form>
           ) : null}
           {discovered ? (
             discovered.length === 0 ? (
-              <Empty>No other protoAgents found on the network.</Empty>
+              <Empty
+                action={
+                  <Button variant="default" size="sm" onClick={() => void scan()} disabled={scanning}>
+                    Search again
+                  </Button>
+                }
+              >
+                No other agents found on your network.
+              </Empty>
             ) : (
               <ul className="fleet-list">
                 {discovered.map((d) => (
@@ -1114,7 +1149,7 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
                         onClick={() => openPair(d)}>
                         <KeyRound size={14} aria-hidden /> Pair…
                       </Button>
-                      <Button icon variant="ghost" title="Add to this fleet without a token (a switchable remote member — for an open remote)"
+                      <Button icon variant="ghost" title="Add without an access token (only for an agent that doesn't need one)"
                         disabled={addMember.isPending}
                         onClick={() => addMember.mutate(d)}>
                         <Plus size={14} />
@@ -1172,14 +1207,14 @@ export function FleetManagerPanel({ onNew, onGroups }: { onNew?: () => void; onG
             (#2384). Now Remove retires the agent and leaves every byte on disk. */}
         <p>
           {purge
-            ? "Stops the agent, removes it from the fleet, and deletes its workspace — chats, knowledge, tasks and config. This cannot be undone."
-            : "Stops the agent and removes it from the fleet. Its workspace stays on disk, so nothing is lost."}
+            ? "Stops the agent, removes it from your agents, and deletes its data — chats, knowledge, tasks and settings. This cannot be undone."
+            : "Stops the agent and removes it from your agents. Its data stays on this computer, so nothing is lost."}
         </p>
         <Switch
           className="fleet-purge"
           checked={purge}
           onCheckedChange={setPurge}
-          label="Also delete its workspace data (irreversible)"
+          label="Also delete its data (can't be undone)"
         />
       </ConfirmDialog>
     </section>
@@ -1518,7 +1553,7 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
         </button>
         {a.remote ? (
           // Remote agents are grouped automatically by their machine — read-only, no picker (spec).
-          <span className="fleet-remote-where">On {a.machine ?? "a paired machine"}</span>
+          <span className="fleet-remote-where">On {a.machine ?? "a paired computer"}</span>
         ) : (
           <DropdownSelect
             className="fleet-group-picker"
@@ -1643,13 +1678,20 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
       />
       <div className="stage-body">
         {blocked ? (
-          <Empty title="Managed from the host instance" description={blocked} />
+          <p className="muted">Groups are managed on the main computer.</p>
         ) : fleet.isLoading ? (
-          <Empty>Loading the fleet…</Empty>
+          <Empty>Loading agents…</Empty>
         ) : fleet.isError && !fleet.data ? (
           // The initial fleet read failed, so there is no roster to edit. Showing the empty "No
           // groups yet" state would invite an Add group that then fails silently; say so instead.
-          <Empty title="Couldn't load the fleet" description="Try again in a moment." />
+          <Empty
+            title="Couldn't load your agents"
+            action={
+              <Button variant="default" size="sm" onClick={() => void fleet.refetch()} disabled={fleet.isFetching}>
+                Try again
+              </Button>
+            }
+          />
         ) : !groupsSupported ? (
           // The hub predates the groups API (#4731) — every write here would 404/405 ("clicking Add
           // group does nothing"). Show the update note instead of the editor (copy verbatim, the
@@ -1690,8 +1732,8 @@ export function FleetGroupsPanel({ onBack }: { onBack?: () => void }) {
                 </div>
                 <Badge status="neutral">{pluralAgents(membersOf("remote").length)}</Badge>
               </div>
-              <p className="fleet-gnote">Agents from paired machines are grouped automatically.</p>
-              {zone("remote", membersOf("remote"), "No paired machines yet.", true)}
+              <p className="fleet-gnote">Agents from paired computers are grouped automatically.</p>
+              {zone("remote", membersOf("remote"), "No paired computers yet.", true)}
             </Card>
           </div>
         )}

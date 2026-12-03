@@ -1557,8 +1557,11 @@ def _public_health(entry: dict) -> dict:
 def member_health() -> list[dict]:
     """The health record of every member seen by ``health_sweep``: ``{id, name, kind
     (local | remote), state (healthy | down | wedged), failures (consecutive failed
-    checks), changed_at (when the state last changed), pid (a live local member's)}``.
-    Memory only — no probe, no file read. A member stopped on purpose has no record."""
+    checks), changed_at (when the state last changed), last_ok_at (when a check last
+    passed; None if none has), checked_at (when the reported result was probed: a remote
+    probe reused from its TTL cache keeps its original probe time), pid (a live local
+    member's)}``. Times are ISO-8601 UTC. Memory only — no probe, no file read. A member
+    stopped on purpose has no record."""
     with _health_lock:
         return [_public_health(e) for e in _health.values()]
 
@@ -1644,8 +1647,19 @@ def _sweep_once(failure_threshold: int, timeout: float) -> list[dict]:
     refresh_remote_probes(timeout)
     remotes = list_remotes()
 
-    now = datetime.now(timezone.utc).isoformat()
+    sweep_wall, sweep_mono = datetime.now(timezone.utc), time.monotonic()
+    now = sweep_wall.isoformat()
     changes: list[dict] = []
+
+    def _probed_at(mono: float) -> str:
+        # A remote's cached probe carries its monotonic probe time: report the wall time it
+        # was actually probed, so a result reused inside its TTL is not shown as new.
+        return (sweep_wall - timedelta(seconds=max(0.0, sweep_mono - float(mono)))).isoformat()
+
+    def _checked(entry: dict, ok: bool, at: str) -> None:
+        entry["checked_at"] = at
+        if ok:
+            entry["last_ok_at"] = at
 
     def _entry(mid: str, kind: str, name: str) -> tuple[dict, bool]:
         entry = _health.get(mid)
@@ -1658,6 +1672,8 @@ def _sweep_once(failure_threshold: int, timeout: float) -> list[dict]:
                 "state": "healthy",
                 "failures": 0,
                 "changed_at": now,
+                "last_ok_at": None,
+                "checked_at": None,
                 "pid": None,
             }
         entry["name"] = name
@@ -1691,6 +1707,7 @@ def _sweep_once(failure_threshold: int, timeout: float) -> list[dict]:
                     if exited:  # crashed and was restarted between sweeps: still report it
                         _move(entry, "down", fresh)
                     entry["pid"], entry["failures"] = pid, 0
+                _checked(entry, healthy_now[wid], now)
                 if healthy_now[wid]:
                     entry["failures"] = 0
                     _move(entry, "healthy", fresh)
@@ -1701,9 +1718,11 @@ def _sweep_once(failure_threshold: int, timeout: float) -> list[dict]:
             elif exited:
                 entry, fresh = _entry(wid, "local", name)
                 entry["pid"] = None
+                _checked(entry, False, now)
                 _move(entry, "down", fresh)
             elif prior is not None and prior["state"] == "down" and prior["pid"] is None and wid in names:
                 prior["name"] = name  # still down since its crash: nothing new to report
+                _checked(prior, False, now)
             else:
                 _health.pop(wid, None)  # stopped on purpose, or its workspace is gone
 
@@ -1721,6 +1740,7 @@ def _sweep_once(failure_threshold: int, timeout: float) -> list[dict]:
             if entry.get("_probe_result") is hit:
                 continue  # the same cached probe as last sweep
             entry["_probe_result"] = hit
+            _checked(entry, reachable, _probed_at(hit[1]))
             if reachable:
                 entry["failures"] = 0
                 _move(entry, "healthy", fresh)

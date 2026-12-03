@@ -133,7 +133,9 @@ def test_the_field_is_agent_scoped_credential_plane_and_described():
     f = next(f for f in FIELDS if f.key == "network.public_console_url")
     assert f.attr == "public_console_url" and f.type == "string" and f.scope == "agent"
     assert f.credential_plane and is_credential_plane_key(f.key)
-    assert "https" in f.description and "PROTOAGENT_PUBLIC_CONSOLE_URL" in f.description
+    assert "https" in f.description
+    assert "PROTOAGENT_PUBLIC_CONSOLE_URL" not in f.description
+    assert "PROTOAGENT_PUBLIC_CONSOLE_URL" in f.info
 
 
 # ── Boot refusal ────────────────────────────────────────────────────────────────────────

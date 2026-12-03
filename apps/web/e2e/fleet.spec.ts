@@ -28,7 +28,7 @@ async function openFleet(page) {
   // from the header hamburger → app drawer → Settings (folded in from the old Box rail surface).
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true }).click();
 }
 
 async function openAgents(page) {
@@ -46,7 +46,7 @@ async function closeOverlay(page) {
 test("Fleet tab lists the host (Main) + peers, host active by default", async ({ page }) => {
   await openAgents(page);
   // The pane title matches its nav entry.
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
   await expect(page.getByText(/^Agents on this computer and the ones you've paired · \d+$/)).toBeVisible();
   // The host self-registers — it's always present + badged "Main", and focused
   // (active) when no peer is — so the panel is never "0 agents".
@@ -61,9 +61,17 @@ test("Fleet tab lists the host (Main) + peers, host active by default", async ({
     expect(await row.locator(".pl-badge").count()).toBeLessThanOrEqual(2);
   }
   // The header chip names what it holds.
-  await page.getByRole("button", { name: "Network and port settings" }).click();
+  await page.getByRole("button", { name: "Network & ports" }).click();
   await expect(page.getByRole("dialog", { name: "Network & ports" })).toBeVisible();
   await page.keyboard.press("Escape");
+  // Closing hands focus back to the opener; the sibling Computer settings button opens from the keyboard.
+  await expect(page.getByRole("button", { name: "Network & ports" })).toBeFocused();
+  const computer = page.getByRole("button", { name: "Computer settings" });
+  await computer.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Computer settings" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(computer).toBeFocused();
   await expect(page.locator(".fleet-row", { hasText: "ava" })).toBeVisible();
   await expect(page.locator(".fleet-row", { hasText: "roxy" })).toBeVisible();
   // The host row has no stop/remove (can't act on itself); peers do.
@@ -494,7 +502,7 @@ test("a member that IS a delegate can be unlinked from its row (#2266)", async (
 
   await openAgents(page);
   const ava = page.locator(".fleet-row", { hasText: "ava" });
-  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Delegate"); // the state badge
+  await expect(ava.getByTestId("fleet-badge-delegate")).toHaveText("Outside agent"); // the state badge
   await ava.getByRole("button", { name: "Stop handing work to ava" }).click();
 
   await expect.poll(() => deleted).toBe("ava"); // removal lands on the FOCUSED agent's registry
@@ -541,7 +549,7 @@ test("host without delegates: add → 404 → Enable delegates → retried add s
     .click();
 
   const error = page.locator(".pl-alert--error");
-  await expect(error).toContainText("can't hold delegates");
+  await expect(error).toContainText("can't use outside agents");
   await page.getByTestId("enable-delegates").click();
 
   await expect.poll(() => enablePosts).toBe(1); // delegates enabled via the dedicated endpoint
@@ -576,7 +584,7 @@ test("discover → add to fleet → switch into the remote member (ADR 0042 §I)
   const found = page.locator(".fleet-row--found", { hasText: "remy" });
   await expect(found).toBeVisible();
 
-  await found.getByRole("button", { name: "Add to this fleet without a token (a switchable remote member — for an open remote)" }).click();
+  await found.getByRole("button", { name: "Add without an access token (only for an agent that doesn't need one)" }).click();
 
   // …and it leaves the found list: an agent that's already a member must not keep offering
   // "Add to this fleet", which would 400. (The re-scan satisfies this too — the point of the
@@ -602,7 +610,7 @@ test("discover → add to fleet → switch into the remote member (ADR 0042 §I)
   // console first — the member window we navigated into doesn't carry the Box group.
   await openAgents(page);
   await page.locator(".fleet-row", { hasText: "remy" })
-    .getByRole("button", { name: /Remove from this fleet/ }).click();
+    .getByRole("button", { name: /Remove from your agents/ }).click();
   await expect(page.locator(".fleet-row", { hasText: "remy" })).toHaveCount(0);
 });
 
@@ -625,6 +633,21 @@ test("discovered row: Pair… is primary; the code formats as typed; pairing add
   const code = dialog.getByTestId("fleet-pair-code");
   await expect(code).toBeFocused();
   await expect(dialog.getByRole("button", { name: "Pair", exact: true })).toBeDisabled();
+  await expect(dialog.locator(".setting-desc")).toContainText("Settings ▸ Paired devices ▸ Pair an agent and type the code it shows. It expires in 5 minutes.");
+  const command = page.getByText("Or run protoagent pair on that computer.");
+  await expect(command).not.toBeVisible();
+  const info = dialog.getByRole("button", { name: "More about pairing an agent" });
+  // Reach help through the keyboard, past the network checkbox and URL field.
+  await code.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(info).toBeFocused();
+  await info.press("Enter");
+  await expect(command).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(command).not.toBeVisible();
+  await expect(info).toBeFocused();
+  await expect(dialog).toBeVisible();
   // Lower-case with a space in it — the field upper-cases and re-dashes as it goes.
   await code.pressSequentially("7kq2m x9d4p");
   await expect(code).toHaveValue("7KQ2M-X9D4P");
@@ -635,7 +658,7 @@ test("discovered row: Pair… is primary; the code formats as typed; pairing add
   await dialog.getByRole("button", { name: "Pair", exact: true }).click();
 
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText("remy joined the fleet.")).toBeVisible();
+  await expect(page.getByText("remy is now one of your agents.")).toBeVisible();
   expect(pairBody).toEqual({ url: "http://192.168.5.50:7871", code: "7KQ2M-X9D4P", allow_insecure: true });
   await expect(page.locator(".fleet-row--found", { hasText: "remy" })).toHaveCount(0);
   const member = page.locator(".fleet-row:not(.fleet-row--found)", { hasText: "http://192.168.5.50:7871" });
@@ -682,9 +705,9 @@ test("Add a remote by URL: a token to a plain-http LAN address needs the same op
   await expect(form.getByRole("alert")).toHaveCount(0);
   await form.getByLabel(/Token/).fill("s3cret");
   await expect(form.getByRole("alert")).toContainText("unencrypted on your network");
-  await expect(form.getByRole("button", { name: "Add to fleet" })).toBeDisabled();
+  await expect(form.getByRole("button", { name: "Add agent" })).toBeDisabled();
   await form.getByText("I trust this network — send it unencrypted").click();
-  await expect(form.getByRole("button", { name: "Add to fleet" })).toBeEnabled();
+  await expect(form.getByRole("button", { name: "Add agent" })).toBeEnabled();
   // A tailnet URL clears the question (and the consent — it was for another host).
   await form.getByLabel("URL").fill("http://100.64.1.2:7870");
   await expect(form.getByRole("alert")).toHaveCount(0);
@@ -711,7 +734,7 @@ test("remote rows show the auth verdict; Re-pair re-tokens a rejected member in 
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await dialog.getByTestId("fleet-pair-code").fill("ABCDE-FGHIJ");
   await dialog.getByRole("button", { name: "Re-pair", exact: true }).click();
-  await expect(page.getByText("Its new token is stored on this hub.")).toBeVisible();
+  await expect(page.getByText("Its new access token is saved on this computer.")).toBeVisible();
   await expect(rex.getByTestId("fleet-auth-badge")).toHaveText("paired");
 });
 
@@ -751,7 +774,7 @@ test("a REMOTE member's window can't write hub-box delegate URLs; the link is di
   await page.goto("/app/agent/orbit-re04/", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  const fleetTab = page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true });
+  const fleetTab = page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true });
   // Fleet is a host-console Box section; if this remote window doesn't carry it, there is no
   // gesture to guard — the pure rule is unit-tested in agentPairing.test.ts.
   if ((await fleetTab.count()) === 0) test.skip(true, "no Fleet section in a remote member window");
@@ -979,7 +1002,7 @@ test("a sister agent's window: Fleet settings opens the fleet panel from the swi
   await page.goto("/app/agent/ava/", { waitUntil: "load" });
   await page.getByTestId("fleet-switcher").click();
   await page.getByRole("button", { name: "Fleet settings", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Fleet", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
 });
 
 test("a sister agent's window: New agent opens the archetype picker from the switcher", async ({ page }) => {
@@ -1008,7 +1031,7 @@ test("a sister agent's window: the fleet panel won't stop or remove the agent se
   await page.goto("/app/agent/ava/", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Fleet", exact: true }).click();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Agents", exact: true }).click();
   const self = page.locator(".fleet-row", { hasText: "ava" });
   await expect(self).toBeVisible();
   await expect(self.getByRole("button", { name: "Stop" })).toHaveCount(0);

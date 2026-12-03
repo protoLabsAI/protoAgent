@@ -1,1 +1,0 @@
-- **Workflow canvas nodes and connections.** Studio uses design-system nodes with kind tags, human gates, typed output ports, and distinct data, ordering, and branch edges. Branch connections persist their conditions, reject cycles, and expose readable connection descriptions to assistive technology.

@@ -96,4 +96,12 @@ describe("KeybindingsPanel — the DS-Button reset control (protoContent#551)", 
     // `.kb-reset` must be gone from the rendered tree (and its CSS).
     expect(document.querySelector(".kb-reset")).toBeNull();
   });
+
+  it("titles the pane Keyboard shortcuts, matching its menu label", async () => {
+    await act(async () => {
+      root.render(h(KeybindingsPanel));
+    });
+    const headings = [...document.querySelectorAll("h1,h2,h3")].map((el) => el.textContent?.trim());
+    expect(headings).toContain("Keyboard shortcuts");
+  });
 });

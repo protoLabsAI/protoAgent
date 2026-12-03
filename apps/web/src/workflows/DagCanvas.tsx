@@ -13,6 +13,7 @@ import {
   type Node,
   type NodeChange,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -134,6 +135,7 @@ export function DagCanvas({
   onDisconnect,
   onMove,
   onCycleRefused,
+  onAddStep,
 }: {
   steps: BuilderStep[];
   focusIndex: number | null;
@@ -143,7 +145,9 @@ export function DagCanvas({
   onDisconnect: (sourceId: string, targetId: string, kind?: StudioEdge["kind"]) => void;
   onMove: (index: number, pos: { x: number; y: number }) => void;
   onCycleRefused: () => void;
+  onAddStep?: (kind: NonNullable<BuilderStep["kind"]>, position: { x: number; y: number }) => void;
 }) {
+  const flow = useRef<Pick<ReactFlowInstance, "screenToFlowPosition"> | null>(null);
   const auto = useMemo(() => autoPosition(steps), [steps]);
 
   const relationships = deriveEdges(steps);
@@ -214,8 +218,16 @@ export function DagCanvas({
   };
 
   return (
-    <div className="dag-canvas" data-testid="dag-canvas">
+    <div className="dag-canvas" data-testid="dag-canvas"
+      onDragOver={(event) => { if (onAddStep) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+      onDrop={(event) => {
+        const kind = event.dataTransfer.getData("application/x-workflow-step");
+        if (!onAddStep || !flow.current || !["subagent", "code", "condition"].includes(kind)) return;
+        event.preventDefault();
+        onAddStep(kind as NonNullable<BuilderStep["kind"]>, flow.current.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+      }}>
       <ReactFlow
+        onInit={(instance) => { flow.current = instance; }}
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}

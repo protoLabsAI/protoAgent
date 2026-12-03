@@ -10,6 +10,10 @@ import { settingListItems } from "./SettingsCategory";
 
 type Overrides = Record<string, Record<string, unknown>>;
 
+// `subhead` is schema data and the filter key (test_model_roles_schema_contract pins "Main and
+// aux"); only the rendered heading gets the plain name (Settings readability slice 4b).
+const SUBHEAD_LABELS: Record<string, string> = { "Main and aux": "Main and fast models" };
+
 function StatusTip({ label, children, dot = false }: { label: string; children: ReactNode; dot?: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -86,23 +90,23 @@ export function ModelRolesGroup({ fields, valueOf, renderRow, overrides, onOverr
   const pinned = agents.filter((agent) => ownChain(agent.name).length).length;
   const count = agents.length;
   const summary = count === 1
-    ? `1 subagent (${agents[0].name}) · ${pinned ? "has its own chain" : "follows the chat's model, else aux"}`
-    : `${count} subagents${pinned ? ` · ${pinned} ${pinned === 1 ? "has its" : "have their"} own chain` : ""} · ${count - pinned} follow the chat's model, else aux`;
+    ? `1 helper agent (${agents[0].name}) · ${pinned ? "has its own chain" : "uses the model picked in chat, or else the fast model"}`
+    : `${count} helper agents${pinned ? ` · ${pinned} ${pinned === 1 ? "has its" : "have their"} own chain` : ""} · ${count - pinned} use the model picked in chat, or else the fast model`;
   const statuses = history.isError ? [] : history.data?.roles ?? [];
   const harvest = fields.find((field) => field.role === "harvest");
   return <div className="model-roles">
     {history.isError ? <p className="setting-desc">Fallback history isn't available right now. Chains still work.</p> : null}
     {["Main and aux", "Memory", "Checks", "Media"].map((subhead) => <section key={subhead}>
-      <h3>{subhead}</h3>
+      <h3>{SUBHEAD_LABELS[subhead] ?? subhead}</h3>
       {fields.filter((field) => field.subhead === subhead).map((field) => {
         const status = fallbackStatus(statuses.find((s) => s.role === field.role), statuses, now);
         const detail = field.role === "facts" && harvest && !settingListItems(valueOf(harvest)).some((id) => id.trim())
-          ? "Inherits harvest, which inherits aux's chain:" : undefined;
+          ? "Uses the memory harvest model, which uses the fast model. The fast model tries these, in order:" : undefined;
         return renderRow(field, status.dot, status.text, detail);
       })}
     </section>)}
-    {registry.isError ? <p className="setting-desc">Subagent registry isn't available right now.</p> : null}
-    {count ? <section><h3>Subagents</h3>
+    {registry.isError ? <p className="setting-desc">Helper agents aren't available right now.</p> : null}
+    {count ? <section><h3>Helper agents</h3>
       <Button variant="ghost" size="sm" className="model-roles__registry" aria-expanded={expanded} aria-controls={listId}
         onClick={() => setExpanded(!expanded)}>{summary}</Button>
       <div id={listId} hidden={!expanded}>{expanded ? agents.map((agent) => {
@@ -111,9 +115,9 @@ export function ModelRolesGroup({ fields, valueOf, renderRow, overrides, onOverr
         return <div className="setting-row" key={agent.name}>
           <div className="setting-meta"><span className="setting-label">{agent.name}{!agent.enabled ? " (off)" : ""}</span></div>
           <div className="setting-control">{canEditSubagents ? <ModelChainInput field={field} value={ownChain(agent.name)}
-            parentChain={auxChain} inheritedLabel="Follows the chat's /model pick, else aux"
+            parentChain={auxChain} inheritedLabel="Follows the model picked in chat, or else the fast model"
             onChange={(model) => onOverridesChange({ ...overrides, [agent.name]: { ...overrides[agent.name], model } })} />
-            : <p className="setting-desc">Subagent overrides are locked.</p>}</div>
+            : <p className="setting-desc">Helper agent models are locked.</p>}</div>
         </div>;
       }) : null}</div>
     </section> : null}

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../lib/api";
 import { ThemeSurface } from "./ThemeSurface";
+import { ThemeQuickButton } from "./ThemeQuickButton";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,7 +80,7 @@ describe("ThemeSurface — unsaved look", () => {
     await act(async () => {
       root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(ThemeSurface))));
     });
-    expect(container.textContent).toContain("How this agent's console looks.");
+    expect(container.textContent).toContain("Choose how this agent looks.");
     expect(byText("Reset to default")).toBeDefined();
     expect(container.textContent).not.toContain("Not saved to this agent");
 
@@ -93,4 +94,18 @@ describe("ThemeSurface — unsaved look", () => {
     expect(container.textContent).toContain(fails ? "Save failed" : "Theme saved");
     expect((savedTheme as { preset: string }).preset).toBe(fails ? "amber" : "teal");
   });
+});
+
+it("names the quick button and its dialog Theme", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () => {
+    root.render(h(QueryClientProvider, { client }, h(ToastProvider, null, h(ThemeQuickButton))));
+  });
+  const button = container.querySelector('button[aria-label="Theme"]') as HTMLButtonElement;
+  expect(button.title).toBe("Theme");
+  await act(async () => { button.click(); });
+  const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+  expect(dialog).not.toBeNull();
+  const title = document.getElementById(dialog.getAttribute("aria-labelledby")!);
+  expect(title?.textContent).toBe("Theme");
 });

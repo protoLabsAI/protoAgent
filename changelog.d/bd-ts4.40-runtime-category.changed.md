@@ -1,0 +1,1 @@
+- **Behavior settings focus on agent behavior.** Runtime settings now use the Box category and remain editable through Agents ▸ Computer settings.

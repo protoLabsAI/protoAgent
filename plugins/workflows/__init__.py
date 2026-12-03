@@ -36,8 +36,19 @@ import yaml
 from langchain_core.tools import tool
 
 from graph import sdk
-from plugins.workflows.engine import CodeStepError, execute_workflow, parse_step_outputs, render_template, resolve_inputs, validate_recipe
+from plugins.workflows.engine import (
+    CodeStepError,
+    render_tool_arg,
+    execute_workflow,
+    parse_step_outputs,
+    render_template,
+    resolve_inputs,
+    validate_recipe,
+)
 from plugins.workflows.registry import WorkflowRegistry
+from plugins.workflows.step_library import NAME_RE as LIBRARY_NAME_RE
+from plugins.workflows.step_library import StepLibrary
+from plugins.workflows.step_library import validate_step as validate_library_step
 from plugins.workflows.run_state import (
     STATUS_CANCELLED,
     STATUS_DONE,
@@ -205,6 +216,7 @@ async def _run_prepared(
                     pause_fn=_pause,
                     seed_outputs=seed_outputs,
                     run_code=_code_runner(recipe, run_store, run_id, on_step),
+                    run_tool=_tool_runner(recipe, run_store, run_id, on_step),
                 )
                 _trace_outcome(traced, result)
             if result.get("failed"):  # the engine returns failed steps; it doesn't raise
@@ -415,6 +427,51 @@ def _code_runner(
     return _run_code
 
 
+def _tool_call_label(tool_name: str, args: dict) -> str:
+    """How a tool step reads in its run record and gate card: ``tool(<json args>)``."""
+    return f"{tool_name}({json.dumps(args, ensure_ascii=False, default=str)})"
+
+
+def _tool_runner(
+    recipe: dict, run_store: WorkflowRunStore, run_id: str, on_step=None
+) -> Callable[[str, dict, str], Awaitable[str]]:
+    """The engine's ``run_tool`` for ``kind: tool`` steps (ADR 0136 D7): calls ONE agent
+    tool through the execute_code plugin's ``execute_code.call_tool`` service — so the call
+    goes through the bridge allowlist, enforcement gate and ``ptc:`` audit row — resolved
+    at CALL time (ADR 0116). The step is recorded like a subagent step, with
+    ``tool(<json args>)`` in the record's ``prompt`` field."""
+
+    async def _run_tool(tool_name: str, args: dict, step_id: str) -> str:
+        run_store.step_started(step_id, prompt=_tool_call_label(tool_name, args))
+        if on_step:
+            await _safe(on_step, {"phase": "start", "step_id": step_id, "subagent": "tool"})
+        lookup = getattr(sdk, "service", None)
+        call = lookup("execute_code.call_tool") if lookup is not None else None
+        if call is None:
+            raise CodeStepError(
+                f"Error: step {step_id!r}: tool steps need the execute_code plugin — enable a version "
+                "of execute_code that provides the `execute_code.call_tool` service"
+            )
+        reply = await call(tool_name, args, session_id=f"workflow:{run_id}")
+        reply = reply if isinstance(reply, dict) else {"ok": False, "error": f"unexpected reply {reply!r}"}
+        if not reply.get("ok"):
+            raise CodeStepError(
+                f"Error: step {step_id!r} tool {tool_name} failed: {reply.get('error') or 'unknown error'}"
+            )
+        output = reply.get("output")
+        if isinstance(output, (dict, list)):
+            out = json.dumps(output, ensure_ascii=False, default=str)
+        else:
+            out = "" if output is None else str(output)
+        _check_declared_outputs(recipe, step_id, out)
+        run_store.step_done(step_id, out)
+        if on_step:
+            await _safe(on_step, {"phase": "end", "step_id": step_id, "subagent": "tool", "output": out})
+        return out
+
+    return _run_tool
+
+
 def _trace_outcome(traced: sdk.TracedRun, result: dict) -> None:
     # A paused run's operator message is composed after the run returns; the trace
     # just says where it parked.
@@ -460,6 +517,12 @@ def _rendered_gate_prompt(recipe: dict, state: dict) -> str:
                 pass  # Inline failures remain visible through the raw output fallback.
     if step.get("kind") == "code":  # nothing is templated into a code step's script
         return step.get("code", "")
+    if step.get("kind") == "tool":  # what the operator approves: the call with its rendered args
+        args = {
+            k: render_tool_arg(v, state.get("inputs") or {}, done, structured)
+            for k, v in (step.get("args") or {}).items()
+        }
+        return _tool_call_label(str(step.get("tool", "")), args)
     return render_template(step.get("prompt", ""), state.get("inputs") or {}, done, structured)
 
 
@@ -563,6 +626,7 @@ async def _resume(
         "seed_skipped": state.get("skipped", []),
         "skip_gate": {pending_step},  # the operator already decided this gate's fate
         "run_code": _code_runner(recipe, run_store, run_id),
+        "run_tool": _tool_runner(recipe, run_store, run_id),
     }
     if action == "reject":
         kwargs["prefailed"] = {pending_step: "rejected by operator"}
@@ -711,7 +775,11 @@ def register(registry: Any) -> None:
                 ``prompt`` (may reference {{inputs.x}} / {{steps.<id>.output}}), optional
                 ``depends_on`` (earlier step ids; independent steps run in parallel), and
                 optional ``gate`` (``human`` pauses the run for operator approval before
-                this step runs).
+                this step runs). A ``kind: code`` step carries ``code`` + optional
+                ``inputs``; a ``kind: tool`` step carries ``tool`` (one agent tool, run
+                through execute_code's allowlist) + optional ``args`` ({name: template};
+                a lone ``{{…}}`` reference passes its value as-is) instead of
+                ``subagent``/``prompt``.
             inputs: Optional [{name, required?, default?}] (referenced as {{inputs.name}}).
             output: Optional final-output template (default = last step's output).
         """
@@ -800,8 +868,8 @@ def register(registry: Any) -> None:
         Args:
             name: The workflow name.
             step: The step object: ``id`` plus, by ``kind`` (default ``subagent``):
-                ``subagent`` + ``prompt``; ``code`` (kind ``code``); ``expr`` (kind
-                ``condition``). Optional ``depends_on``, ``when``, ``outputs``, ``gate``.
+                ``subagent`` + ``prompt``; ``code`` (kind ``code``); ``tool`` + optional
+                ``args`` {name: template} (kind ``tool``); ``expr`` (kind ``condition``). Optional ``depends_on``, ``when``, ``outputs``, ``gate``.
             after: Step ids this step runs after — merged into its ``depends_on``.
         """
         if not isinstance(step, dict):
@@ -1068,6 +1136,40 @@ def register(registry: Any) -> None:
             "started": True, "run_id": new_run_id, "source_run_id": run_id,
             "rerun": [sid for sid in step_ids if sid in rerun],
         }
+
+    # Step library (§6) — declared before `/{name}/recipe` and `/{name}` so the
+    # literal `library` segment is matched here first.
+    @router.get("/library")
+    async def _library_list() -> dict:
+        return {"steps": StepLibrary(_writable_dir()).list()}
+
+    @router.post("/library")
+    async def _library_save(body: dict = Body(...)) -> dict:
+        body = body if isinstance(body, dict) else {}
+        name = body.get("name")
+        if not isinstance(name, str) or not LIBRARY_NAME_RE.match(name):
+            raise HTTPException(
+                status_code=400,
+                detail="'name' must start with a letter and use only letters, digits, '_' or '-' (max 64)",
+            )
+        description = body.get("description") or ""
+        if not isinstance(description, str):
+            raise HTTPException(status_code=400, detail="'description' must be a string")
+        step = body.get("step")
+        errs = validate_library_step(step, known_subagents=sdk.subagent_types())
+        if errs:
+            raise HTTPException(status_code=400, detail="invalid step: " + "; ".join(errs))
+        try:
+            return StepLibrary(_writable_dir()).save(name, step, description)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.delete("/library/{name}")
+    async def _library_delete(name: str) -> dict:
+        try:
+            return {"deleted": StepLibrary(_writable_dir()).delete(name)}
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/{name}/recipe")
     async def _recipe(name: str) -> dict:

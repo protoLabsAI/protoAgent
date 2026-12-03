@@ -8,18 +8,18 @@ import { expect, test } from "@playwright/test";
 async function openIntegrations(page) {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "Delegates", exact: true }).click();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Outside agents", exact: true }).click();
 }
 
 test("lists configured delegates with type + secret badges", async ({ page }) => {
   await openIntegrations(page);
   // The panel title now renders in the shared SettingsSubPanel header (#1545) as a DS
   // PanelHeader heading (outside .delegates-section); the rows stay inside it.
-  await expect(page.getByRole("heading", { name: "Delegates" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Outside agents" })).toBeVisible();
   const panel = page.locator(".delegates-section");
   const row = panel.locator(".subagent-row", { hasText: "opus" });
   await expect(row).toBeVisible();
-  await expect(row.getByText("openai", { exact: true })).toBeVisible(); // DS Badge (#832)
+  await expect(row.getByText("Model endpoint", { exact: true })).toBeVisible(); // DS Badge (#832)
   await expect(row.getByText("secret set")).toBeVisible();
   // Health prober (PR4): the cached status surfaces as a DS StatusDot.
   await expect(row.locator(".pl-dot--success")).toBeVisible();
@@ -27,10 +27,10 @@ test("lists configured delegates with type + secret badges", async ({ page }) =>
 
 test("Add opens a dialog with a type picker and a schema-driven form", async ({ page }) => {
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
 
   // The add/edit form is a dialog now (it used to render inline in the panel).
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await expect(dialog).toBeVisible();
 
   // Three type cards from /api/delegate-types (DS RadioCard).
@@ -54,8 +54,8 @@ test("Add opens a dialog with a type picker and a schema-driven form", async ({ 
 
 test("env editor serializes rows, a per-row secret, and env_remove into the payload", async ({ page }) => {
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await expect(dialog).toBeVisible();
   await dialog.getByPlaceholder("e.g. opus").fill("gateway");
 
@@ -72,7 +72,7 @@ test("env editor serializes rows, a per-row secret, and env_remove into the payl
   const rows = dialog.locator(".delegate-env-row");
   await expect(rows).toHaveCount(2);
 
-  // Row 0: a plain var. Row 1: a var routed to secrets.yaml via the per-row toggle.
+  // Row 0: a plain var. Row 1: a var stored as a secret via the per-row toggle.
   await rows.nth(0).getByLabel("env name").fill("ANTHROPIC_BASE_URL");
   await rows.nth(0).getByLabel("env value").fill("https://gw/v1");
   await rows.nth(1).getByLabel("env name").fill("ANTHROPIC_AUTH_TOKEN");
@@ -81,8 +81,8 @@ test("env editor serializes rows, a per-row secret, and env_remove into the payl
   await rows.nth(1).getByRole("button", { name: "Store as secret" }).click();
   await expect(rows.nth(1).getByRole("button", { name: /^Secret —/ })).toBeVisible();
 
-  // env_remove is a comma/newline list editor.
-  await dialog.getByPlaceholder("PROTOAGENT_, A2A_AUTH_TOKEN").fill("PROTOAGENT_, A2A_AUTH_TOKEN");
+  // env_remove is a comma/newline list editor (no placeholder; examples live in Info).
+  await dialog.getByRole("textbox", { name: "Don't pass these settings on" }).fill("PROTOAGENT_, A2A_AUTH_TOKEN");
 
   const reqP = page.waitForRequest((r) => r.url().endsWith("/api/delegates") && r.method() === "POST");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -97,7 +97,7 @@ test("env editor serializes rows, a per-row secret, and env_remove into the payl
 test("editing an env-carrying delegate seeds masked secrets + env_remove", async ({ page }) => {
   await openIntegrations(page);
   const row = page.locator(".delegates-section .subagent-row", { hasText: "coder" });
-  await row.getByRole("button", { name: "Edit" }).click();
+  await row.getByRole("button", { name: "Edit coder", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit coder" });
   await expect(dialog).toBeVisible();
 
@@ -115,15 +115,15 @@ test("editing an env-carrying delegate seeds masked secrets + env_remove", async
   await expect(rows.nth(1).getByLabel("env name")).toHaveValue("ANTHROPIC_AUTH_TOKEN");
   await expect(rows.nth(1).getByRole("button", { name: /^Secret —/ })).toBeVisible();
   // env_remove prefilled as a comma-joined list.
-  await expect(dialog.getByPlaceholder("PROTOAGENT_, A2A_AUTH_TOKEN")).toHaveValue("PROTOAGENT_, A2A_AUTH_TOKEN");
+  await expect(dialog.getByRole("textbox", { name: "Don't pass these settings on" })).toHaveValue("PROTOAGENT_, A2A_AUTH_TOKEN");
 });
 
 test("advanced fields stay collapsed on a new delegate until asked for", async ({ page }) => {
   // The complaint this answers: the acp form asked for 10 things at once, most of them
   // defaults nobody changes. Primary fields render inline; the rest wait behind one click.
   await openIntegrations(page);
-  await page.locator(".delegates-section").getByRole("button", { name: /Add delegate/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a delegate" });
+  await page.locator(".delegates-section").getByRole("button", { name: /Add outside agent/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Add an outside agent" });
   await dialog.locator(".pl-radiocard", { hasText: "Coding agent" }).click();
 
   // Primary tier is visible immediately — including `permissions`, which is deliberately

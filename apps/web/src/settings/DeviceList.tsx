@@ -249,7 +249,7 @@ export function DeviceList({
         // browser that also paired itself) keeps the console signed in.
         setConfirmSelf(null);
         if (forgetDeviceCredential()) {
-          toast({ title: "Removed this device", message: "Still connected with this browser's operator token." });
+          toast({ title: "Removed this device", message: "Still connected with this device's access token." });
           await onChanged();
         } else {
           toast({ title: "Removed this device", message: "You're signed out here. Pair again or enter a token to reconnect." });
@@ -279,7 +279,7 @@ export function DeviceList({
       <Empty
         icon={<Smartphone size={20} />}
         title="No paired devices"
-        description="Add a phone or tablet, or pair another agent's hub, to reach this agent without typing a token."
+        description="Add a phone or tablet, or pair another computer, to reach this agent without typing an access token."
       />
     );
   }
@@ -365,7 +365,7 @@ export function DeviceList({
                   {moveTarget ? (
                     <>
                       <p className="devices-pair-hint" data-testid="device-move-confirm">
-                        Move this phone to <strong>{addressHost(moveTarget.origin)}</strong>? It opens the console
+                        Move this phone to <strong>{addressHost(moveTarget.origin)}</strong>? It opens protoAgent
                         there from now on, as the same device — {requirementText(moveTarget)}. This address stops
                         working for it.
                       </p>

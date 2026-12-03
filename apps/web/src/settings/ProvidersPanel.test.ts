@@ -79,8 +79,9 @@ describe("new connection types", () => {
 describe("humaniseReferenceKey", () => {
   it("gives the fixed slots friendly names", () => {
     expect(humaniseReferenceKey("model.name")).toBe("Lead model");
-    expect(humaniseReferenceKey("routing.aux_model")).toBe("Auxiliary model");
+    expect(humaniseReferenceKey("routing.aux_model")).toBe("Fast model");
     expect(humaniseReferenceKey("model.favorites")).toBe("Favorite models");
+    expect(humaniseReferenceKey("goal.eval_model")).toBe("Goal verification model");
   });
 
   it("reads a subagent slot as 'Subagent <name> model'", () => {

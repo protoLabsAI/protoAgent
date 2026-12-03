@@ -614,10 +614,17 @@ export const SETTINGS_SCHEMA = [
     ],
   },
   {
-    section: "Runtime",
+    section: "Background",
     category: "Behavior",
     fields: [
-      { key: "runtime.autostart_on_boot", label: "Autostart on boot", type: "bool", section: "Runtime", restart: true, description: "Install/remove the boot LaunchAgent.", options: [], value: false, default: false, scope: "agent", source: "agent" },
+      { key: "background.retention_days", label: "Finished job retention (days)", type: "number", section: "Background", restart: true, description: "", options: [], value: 0, default: 0, minimum: 0, scope: "agent", source: "agent" },
+    ],
+  },
+  {
+    section: "Runtime",
+    category: "Box",
+    fields: [
+      { key: "runtime.autostart_on_boot", label: "Start this agent when you sign in", type: "bool", section: "Runtime", restart: true, description: "Start this agent when you sign in to this computer.", info: "Installs or removes a macOS LaunchAgent.", options: [], value: false, default: false, scope: "agent", source: "agent" },
     ],
   },
   // The per-agent run_command controls + the operator tool denylist — edited via the
@@ -627,10 +634,10 @@ export const SETTINGS_SCHEMA = [
     category: "Capabilities",
     fields: [
       { key: "filesystem.enabled", label: "Filesystem tools", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent" },
-      { key: "filesystem.allow_run", label: "Allow run_command", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.enabled" } },
+      { key: "filesystem.allow_run", label: "Allow shell commands", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.enabled" } },
       { key: "filesystem.run_requires_approval", label: "Require approval per command", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.allow_run" } },
       { key: "filesystem.bypass_allowed", label: "Allow /bypass", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: true, default: true, scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
-      { key: "filesystem.run_auto_approve", label: "Auto-approve commands", type: "string_list", section: "Filesystem", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
+      { key: "filesystem.run_auto_approve", label: "Commands that skip approval", type: "string_list", section: "Filesystem", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent", depends_on: { key: "filesystem.run_requires_approval" } },
       { key: "filesystem.code_pane", label: "Code pane", type: "bool", section: "Filesystem", restart: false, description: "", options: [], value: false, default: false, scope: "agent", source: "default", depends_on: { key: "filesystem.enabled" } },
     ],
   },
@@ -638,7 +645,7 @@ export const SETTINGS_SCHEMA = [
     section: "Tools",
     category: "Capabilities",
     fields: [
-      { key: "tools.disabled", label: "Disabled tools", type: "string_list", section: "Tools", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent" },
+      { key: "tools.disabled", label: "Turned-off tools", type: "string_list", section: "Tools", restart: false, description: "", options: [], value: [], default: [], scope: "agent", source: "agent" },
     ],
   },
   // A plugin-contributed group (ADR 0019/0059) — tagged with plugin_id so the
@@ -691,7 +698,7 @@ export const SETTINGS_SCHEMA = [
       { key: "secrets_manager.enabled", label: "Pull secrets from a manager", type: "bool", section: "Secrets manager", restart: false, description: "", options: [], value: true, default: false, scope: "agent", source: "agent" },
       { key: "secrets_manager.host", label: "Server URL", type: "string", section: "Secrets manager", restart: false, description: "", options: [], value: "https://us.infisical.com", default: "https://us.infisical.com", scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
       { key: "secrets_manager.project_id", label: "Project ID", type: "string", section: "Secrets manager", restart: false, description: "", options: [], value: "proj-1", default: "", scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
-      { key: "secrets_manager.client_secret", label: "Machine identity client secret", type: "secret", section: "Secrets manager", restart: false, description: "Stored in secrets.yaml, never echoed back.", options: [], value: "", is_set: true, scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
+      { key: "secrets_manager.client_secret", label: "Machine identity client secret", type: "secret", section: "Secrets manager", restart: false, description: "Saved in local secret storage and never shown back. You can set it as an environment variable instead. This ID and secret are the only secrets that must stay on this computer. Everything else can live in Infisical.", info: "Stored in secrets.yaml. Environment variable: INFISICAL_CLIENT_SECRET.", options: [], value: "", is_set: true, scope: "agent", source: "agent", depends_on: { key: "secrets_manager.enabled" } },
     ],
   },
 ];

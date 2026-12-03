@@ -22,8 +22,8 @@ async function openDevices(page) {
   await page.goto("/app/?flag:settings.devices=on", { waitUntil: "load" });
   await page.getByTestId("header-menu").click();
   await page.getByTestId("app-drawer").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Devices", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await page.locator(".settings-overlay .pl-sidenav").getByRole("tab", { name: "Paired devices", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
 }
 
 /** Open the closed-by-default Advanced section at the end of the Devices page. */
@@ -62,7 +62,7 @@ test("the device list badges other agents' hubs apart from phones, and revoke st
   await expect(phone).toBeVisible();
 });
 
-test("Pair an agent: big code, m:ss countdown, tailnet-first URLs, the hub hint; Cancel is scoped to agent", async ({ page }) => {
+test("Pair an agent: big code, m:ss countdown, tailnet-first URLs, plain steps with the command in Info; Cancel is scoped to agent", async ({ page }) => {
   const starts = [];
   const cancels = [];
   page.on("request", (r) => {
@@ -81,8 +81,16 @@ test("Pair an agent: big code, m:ss countdown, tailnet-first URLs, the hub hint;
   await expect(urls.first()).toContainText("Tailnet");
   await expect(urls.first()).toContainText("http://100.64.0.5:7871");
   await expect(urls.nth(1)).toContainText("LAN");
-  await expect(card).toContainText("Settings ▸ Agents ▸ Pair…");
-  await expect(card).toContainText("protoagent fleet pair <url> <code>");
+  await expect(card).toContainText("Enter this code on the other computer.");
+  await expect(card).toContainText("On the other computer: Settings ▸ Agents ▸ Pair….");
+  // Settings readability 5c: no "hub" or CLI in the card's visible text — the command lives in
+  // a keyboard-focusable Info button.
+  await expect(card).not.toContainText(/hub|protoagent/i);
+  const info = card.getByRole("button", { name: "More about pairing from the command line" });
+  await info.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Or run: protoagent fleet pair <url> <code>")).toBeVisible();
+  await page.keyboard.press("Escape");
 
   // name:"Cancel" is EXACT: the default-open Work surface can render a work-row whose status badge
   // reads "Cancelled", which a substring (non-exact) match would also hit. The pairing Cancel
@@ -112,7 +120,12 @@ test("Add a device shows the short code beside the QR, the URL to open, and the 
   const card = page.getByRole("region", { name: "Pair a new device" });
   // ONE code (ADR 0087 D3 amendment): what the QR carries is also what a phone types.
   await expect(card.getByTestId("device-pair-code")).toHaveText("3HV8T-QW6RN");
+  // The address stays hidden until asked for (slice 5c) — and the button works from the keyboard.
+  await expect(card.getByTestId("device-pair-url")).toHaveCount(0);
+  await card.getByRole("button", { name: "Show address" }).focus();
+  await page.keyboard.press("Enter");
   await expect(card.getByTestId("device-pair-url")).toHaveText("http://100.64.0.5:7871/app/");
+  await expect(card.getByRole("button", { name: "Show address" })).toHaveCount(0);
   await expect(card).toContainText("Have a pairing code?");
   await expect(card).toContainText(/Expires in [45]:\d\d/);
 });
@@ -137,7 +150,7 @@ test("loopback-bound: Pair an agent shows the SAME reachability step as the phon
   await page.getByRole("button", { name: "Pair an agent" }).click();
   const step = page.getByRole("region", { name: "Make this agent reachable" });
   await expect(step).toContainText("another agent can't reach it");
-  await expect(step.getByRole("button", { name: "Tailnet · 100.64.0.5" })).toBeVisible();
+  await expect(step.getByRole("button", { name: "Tailscale · 100.64.0.5" })).toBeVisible();
   await expect(step.getByRole("button", { name: "Wi-Fi · 192.168.5.20" })).toBeVisible();
 });
 
@@ -171,7 +184,7 @@ test("Escape cancels a rename without closing Settings", async ({ page }) => {
   await input.fill("something else");
   await input.press("Escape");
   await expect(input).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
   await expect(page.locator(".subagent-row", { hasText: "studio-hub" })).toBeVisible();
 });
 
@@ -216,7 +229,7 @@ test("removing this device keeps you signed in when an operator token is also ke
   const mine = page.locator(".subagent-row", { hasText: "Josh's iPhone" });
   await mine.getByRole("button", { name: "Remove Josh's iPhone" }).click();
   await mine.getByRole("button", { name: "Remove and sign out" }).click();
-  await expect(page.getByText("Still connected with this browser's operator token.")).toBeVisible();
+  await expect(page.getByText("Still connected with this device's access token.")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Authentication required" })).toHaveCount(0);
   await expect(page.locator(".subagent-row", { hasText: "Josh's iPhone" })).toHaveCount(0);
   expect(await page.evaluate(() => window.localStorage.getItem("protoagent.authToken"))).toBe("e2e-operator-token");
@@ -292,10 +305,11 @@ test("loopback-bound on a tailnet: HTTPS via Tailscale is offered first and pair
   const step = page.getByRole("region", { name: "Make this agent reachable" });
   const option = step.getByTestId("reach-tailscale");
   await expect(option).toContainText("https://box.tail1234.ts.net");
-  await expect(option).toContainText("needs the Tailscale app, signed in to the same tailnet");
+  await expect(option).toContainText("needs the Tailscale app, signed in to the same Tailscale account");
   await option.getByRole("button", { name: "Use HTTPS via Tailscale" }).click();
 
   const card = page.getByRole("region", { name: "Pair a new device" });
+  await card.getByRole("button", { name: "Show address" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("https://box.tail1234.ts.net/app/");
   await expect(card.getByTestId("device-pair-requirement")).toContainText("over HTTPS");
   await expect(card.getByTestId("device-pair-requirement")).toContainText("Tailscale app");
@@ -325,9 +339,9 @@ test("picking an address binds THAT address, then Restart now reconnects and reo
   await openDevices(page);
   await page.getByRole("button", { name: "Add a device" }).click();
   const step = page.getByRole("region", { name: "Make this agent reachable" });
-  await expect(step).toContainText("on localhost so this app keeps");
-  await expect(step).toContainText("Tailscale app signed in to the same tailnet");
-  await step.getByRole("button", { name: "Tailnet · 100.64.0.5" }).click();
+  await expect(step).toContainText("on this computer so this app keeps");
+  await expect(step).toContainText("Tailscale app signed in to the same Tailscale account");
+  await step.getByRole("button", { name: "Tailscale · 100.64.0.5" }).click();
   await expect.poll(() => binds).toEqual([{ updates: { "network.bind": "100.64.0.5" }, layer: "host" }]);
 
   const notice = page.getByRole("region", { name: "Restart required" });
@@ -353,7 +367,7 @@ test("the device QR says a tailnet address needs Tailscale on the phone", async 
   await openDevices(page);
   await page.getByRole("button", { name: "Add a device" }).click();
   await expect(page.getByRole("region", { name: "Pair a new device" }).getByTestId("device-pair-requirement")).toContainText(
-    "the phone needs the Tailscale app, signed in to the same tailnet",
+    "the phone needs the Tailscale app, signed in to the same Tailscale account",
   );
 });
 
@@ -477,7 +491,7 @@ test("public URL set: a persistent warning, and 'Phone without Tailscale' points
   // Persistent: shown as soon as the panel opens, before any pairing starts.
   const warning = page.getByTestId("public-console-warning");
   await expect(warning).toContainText(
-    "Anyone on the internet can reach this console's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
+    "Anyone on the internet can reach this agent's sign-in. Put Cloudflare Access (or another identity-aware proxy) in front of it.",
   );
   await expect(warning).toContainText("https://agent.example.com");
   await expect(warning.getByRole("link", { name: "How to put Access in front of it" })).toHaveAttribute(
@@ -489,10 +503,11 @@ test("public URL set: a persistent warning, and 'Phone without Tailscale' points
   await page.getByRole("button", { name: "Add a device" }).click();
   const card = page.getByRole("region", { name: "Pair a new device" });
   // Preselected (the best path when there's no tailnet HTTPS).
+  await card.getByRole("button", { name: "Show address" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("https://agent.example.com/app/");
   await expect(card.getByTestId("device-pair-requirement")).toContainText("no Tailscale needed");
   // Switch to the tailnet address and back: the option drives the typed-code URL.
-  await card.getByRole("button", { name: "Tailnet · 100.64.0.5" }).click();
+  await card.getByRole("button", { name: "Tailscale · 100.64.0.5" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("http://100.64.0.5:7871/app/");
   await card.getByRole("button", { name: "Phone without Tailscale · agent.example.com" }).click();
   await expect(card.getByTestId("device-pair-url")).toHaveText("https://agent.example.com/app/");
@@ -655,7 +670,7 @@ test("a refused move stays put and says why", async ({ page }) => {
   await picker.getByRole("button", { name: "Public URL · agent.example.com" }).click();
   await picker.getByRole("button", { name: "Move", exact: true }).click();
   await expect(picker.getByRole("alert")).toHaveText("That address isn't one this agent offers.");
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
 });
 
 test("a browser holding only the shared bearer is offered no move", async ({ page }) => {
@@ -763,7 +778,7 @@ test("a full-access console sees the notification key and rotates it behind a co
   // Escape cancels the rotation only: Settings stays open and focus returns to the opener.
   await page.keyboard.press("Escape");
   await expect(confirm).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Devices" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paired devices" })).toBeVisible();
   await expect(open).toBeFocused();
   expect(posts).toBe(0);
 

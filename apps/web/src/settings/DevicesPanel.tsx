@@ -17,11 +17,13 @@ import {
   PUBLIC_URL_GUIDE,
   publicConsoleUrl,
   reachKey,
+  reachKindLabel,
   reachLabel,
   reachRequirement,
   waitForRestart,
 } from "../lib/deviceReach";
 import { DeviceList, MAX_DEVICE_NAME } from "./DeviceList";
+import { InfoButton } from "./InfoButton";
 import { PairingTokenRecoveryError, savePairingToken } from "./pairingToken";
 import { NotificationKeyCard } from "./NotificationKeyCard";
 import { PushCard } from "./PushCard";
@@ -106,6 +108,8 @@ export function DevicesPanel() {
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [hostIdx, setHostIdx] = useState(0);
+  // The device-pair address is revealed on request (slice 5c): a fresh code starts it hidden.
+  const [showAddress, setShowAddress] = useState(false);
   // Every mutating action gets a visible pending state — a button that looks identical
   // before and after a click is indistinguishable from a dead one.
   const [starting, setStarting] = useState<PairKind | null>(null);
@@ -188,7 +192,7 @@ export function DevicesPanel() {
           toast({
             tone: "success",
             title: "Agent paired",
-            message: `${hub?.name ?? "The other agent's hub"} can now reach this agent. Remove it here to revoke.`,
+            message: `${hub?.name ?? "The other agent"} can now reach this agent. Remove it here to take access away.`,
           });
         } else {
           const phone = [...fresh].reverse().find((d) => d.kind !== "agent");
@@ -248,6 +252,7 @@ export function DevicesPanel() {
           name: res.name,
         });
         setHostIdx(0);
+        setShowAddress(false);
       } else if (res.reason === "no_console") {
         // `--ui none` (a hub console can open a headless member's Devices): the server's
         // message is the whole story — no address list would help.
@@ -260,7 +265,7 @@ export function DevicesPanel() {
         // No IP to offer, but Tailscale is up: `tailscale serve` needs no bind at all.
         setUnreachable({ error: res.error, available: [], authConfigured: res.authConfigured, kind });
       } else {
-        setPairError(`${res.error} No tailnet or LAN address was found on this machine either.`);
+        setPairError(`${res.error} No Tailscale or local network address was found on this computer either.`);
       }
     } catch (err) {
       setPairError(err instanceof Error ? err.message : "could not start pairing");
@@ -429,7 +434,7 @@ export function DevicesPanel() {
   return (
     <SettingsSubPanel
       label="devices"
-      title="Devices"
+      title="Paired devices"
       kicker="Phones, tablets and other agents that can reach this agent."
       actions={
         pairing ? (
@@ -466,7 +471,7 @@ export function DevicesPanel() {
         // is supported, but the operator must know who can reach the sign-in.
         <div className="devices-public" data-testid="public-console-warning">
           <Alert status="warning" title={PUBLIC_CONSOLE_WARNING}>
-            This console is public at <code>{publicUrl}</code>.{" "}
+            This agent is public at {publicUrl}.{" "}
             <a href={PUBLIC_CONSOLE_DOCS} target="_blank" rel="noreferrer">
               How to put Access in front of it
             </a>
@@ -509,7 +514,7 @@ export function DevicesPanel() {
           <p className="devices-pair-hint">
             <strong>Restart protoAgent to finish.</strong> The network address only takes effect
             at startup.
-            {canRestart ? " This console reconnects on its own." : null}
+            {canRestart ? " This device reconnects on its own." : null}
           </p>
           {canRestart ? (
             <div className="devices-hosts">
@@ -521,7 +526,7 @@ export function DevicesPanel() {
             <p className="setting-desc" data-testid="restart-hint">
               {reach?.restart.hint ||
                 (currentSlug() !== "host"
-                  ? "Restart this agent from its own console or the Fleet panel, then add your device or pair the other agent."
+                  ? "Restart this agent from its own window or from Settings ▸ Agents, then add your device or pair the other agent."
                   : "Quit and reopen the app (or stop and start protoAgent the way you launched it), then add your device or pair the other agent.")}
             </p>
           )}
@@ -563,16 +568,18 @@ export function DevicesPanel() {
             // real certificate. Offered first whenever this machine is on a tailnet.
             <div className="devices-reach-option" data-testid="reach-tailscale">
               <p className="setting-desc">
-                <strong>Recommended: HTTPS via Tailscale.</strong> This agent stays on localhost;
+                <strong>Recommended: HTTPS via Tailscale.</strong> This agent stays private to this computer;
                 Tailscale serves it at <code>https://{ts.dns_name}</code> to devices signed in to
-                your tailnet. The phone needs the Tailscale app, signed in to the same tailnet.
+                your Tailscale account. The phone needs the Tailscale app, signed in to the same
+                Tailscale account.
                 {unreachable.authConfigured ? null : " An auth token is created first."}
               </p>
               {!ts.https && (
                 <p className="setting-desc">
-                  HTTPS certificates aren&apos;t enabled on your tailnet yet. Turn them on in the{" "}
+                  HTTPS certificates aren&apos;t turned on in your Tailscale account yet. Turn them on in
+                  the{" "}
                   <a href={ts.https_admin_url} target="_blank" rel="noreferrer">
-                    Tailscale admin console (DNS ▸ HTTPS Certificates)
+                    Tailscale admin page (DNS ▸ HTTPS Certificates)
                   </a>
                   , then come back.
                 </p>
@@ -590,36 +597,49 @@ export function DevicesPanel() {
                 {tsReady ? "Or listen on a network address. " : null}
                 {reach?.bind_interface ? (
                   <>
-                    This agent will listen on the address you pick, and on localhost so this app keeps
+                    This agent will listen on the address you pick, and on this computer so this app keeps
                     working, and will require a token
                   </>
                 ) : (
                   <>
-                    This agent will start listening on <strong>all</strong> your network interfaces rather than
-                    localhost only — that&apos;s what keeps this app working while your phone or another agent
-                    connects — and will require a token
+                    This agent will start listening on <strong>all</strong> your network connections instead of
+                    only this computer. That keeps this app working while your phone or another agent
+                    connects. It will require a token
                   </>
                 )}
-                ; one is generated now if you don&apos;t have one. It takes a restart. Undo it any time in
-                Settings ▸ Network by setting the bind interface back to <code>127.0.0.1</code>.
+                ; one is generated now if you don&apos;t have one. It takes a restart. To undo it, open
+                Agents ▸ Network &amp; ports, set Listening address to this computer&apos;s own address, then restart.{" "}
+                <InfoButton label="undoing network access">
+                  This computer&apos;s own address is 127.0.0.1. Type it into Listening address to stop other devices from reaching this agent.
+                </InfoButton>
               </p>
               <div className="devices-hosts">
-                {unreachable.available.map((a) => (
-                  <Button
-                    key={a.host}
-                    type="button"
-                    variant="ghost"
-                    loading={exposing === a.host}
-                    disabled={exposing != null || serving}
-                    onClick={() => makeReachable(a)}
-                  >
-                    {a.kind === "tailnet" ? "Tailnet" : "Wi-Fi"} · {a.host}
-                  </Button>
-                ))}
+                {unreachable.available.map((a) => {
+                  // The visible label names the kind only; the address lives in the Info button.
+                  // The accessible name keeps the host so two Tailscale addresses don't share one.
+                  const kind = a.kind === "tailnet" ? "Tailscale" : "Wi-Fi";
+                  return (
+                    <span key={a.host} className="devices-host-option">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        aria-label={`${kind} · ${a.host}`}
+                        loading={exposing === a.host}
+                        disabled={exposing != null || serving}
+                        onClick={() => makeReachable(a)}
+                      >
+                        {kind}
+                      </Button>
+                      <InfoButton label={`the address ${a.host}`}>
+                        Address: <code>{a.host}</code>
+                      </InfoButton>
+                    </span>
+                  );
+                })}
               </div>
               <p className="setting-desc">
                 {unreachable.available.some((a) => a.kind === "tailnet")
-                  ? "A tailnet address is the safer one to share: only your own devices can reach it, from any network — and each phone needs the Tailscale app signed in to the same tailnet. A Wi-Fi address works only while the phone is on this Wi-Fi, and anything on that network can reach it."
+                  ? "A Tailscale address is the safer one to share: only your own devices can reach it, from any network — and each phone needs the Tailscale app signed in to the same Tailscale account. A Wi-Fi address works only while the phone is on this Wi-Fi, and anything on that network can reach it."
                   : "This is a local-network address: it works only while the phone is on this Wi-Fi, and anything on that network can reach it."}
               </p>
             </>
@@ -664,7 +684,7 @@ export function DevicesPanel() {
         <section className="devices-pair devices-pair--agent" aria-label="Pair another agent">
           <div className="devices-pair-body">
             <p className="devices-pair-hint">
-              Enter this code on the other agent&apos;s hub. Expires in{" "}
+              Enter this code on the other computer. Expires in{" "}
               <strong>{formatCountdown(remaining)}</strong>.
             </p>
             <div className="devices-code">
@@ -678,8 +698,8 @@ export function DevicesPanel() {
                   void copyText(pairing.code).then((ok) =>
                     toast(
                       ok
-                        ? { title: "Code copied", message: "Paste it into Pair… on the other hub." }
-                        : { tone: "error", title: "Couldn't copy the code", message: "Type it into Pair… on the other hub." },
+                        ? { title: "Code copied", message: "Paste it into Pair… on the other computer." }
+                        : { tone: "error", title: "Couldn't copy the code", message: "Type it into Pair… on the other computer." },
                     ),
                   );
                 }}
@@ -705,8 +725,10 @@ export function DevicesPanel() {
               </>
             )}
             <p className="setting-desc">
-              On the other agent&apos;s hub: <strong>Settings ▸ Agents ▸ Pair…</strong>, or{" "}
-              <code>protoagent fleet pair &lt;url&gt; &lt;code&gt;</code>.
+              On the other computer: <strong>Settings ▸ Agents ▸ Pair…</strong>.{" "}
+              <InfoButton label="pairing from the command line">
+                Or run: <code>protoagent fleet pair &lt;url&gt; &lt;code&gt;</code>
+              </InfoButton>
             </p>
           </div>
         </section>
@@ -736,21 +758,40 @@ export function DevicesPanel() {
                 {pairing.code}
               </code>
             </div>
-            <code className="devices-url devices-url--open" data-testid="device-pair-url">
-              {host.base_url ?? host.url.split("#")[0]}
-            </code>
+            {showAddress ? (
+              <code className="devices-url devices-url--open" data-testid="device-pair-url">
+                {host.base_url ?? host.url.split("#")[0]}
+              </code>
+            ) : (
+              // A native <button>, so Enter and Space reveal it from the keyboard.
+              <div className="devices-hosts">
+                <Button type="button" variant="ghost" onClick={() => setShowAddress(true)}>
+                  Show address
+                </Button>
+              </div>
+            )}
             {pairing.hosts.length > 1 && (
               <div className="devices-hosts">
-                {pairing.hosts.map((h, i) => (
-                  <button
-                    key={reachKey(h)}
-                    type="button"
-                    className={`devices-host${i === hostIdx ? " on" : ""}`}
-                    onClick={() => setHostIdx(i)}
-                  >
-                    {reachLabel(h)}
-                  </button>
-                ))}
+                {pairing.hosts.map((h, i) => {
+                  // Until "Show address" is pressed the options name the kind only — never the
+                  // address. Two options of the same kind get a number so they stay distinct.
+                  let label = reachLabel(h);
+                  if (!showAddress) {
+                    const kind = reachKindLabel(h);
+                    const same = pairing.hosts.filter((o) => reachKindLabel(o) === kind);
+                    label = same.length > 1 ? `${kind} ${same.indexOf(h) + 1}` : kind;
+                  }
+                  return (
+                    <button
+                      key={reachKey(h)}
+                      type="button"
+                      className={`devices-host${i === hostIdx ? " on" : ""}`}
+                      onClick={() => setHostIdx(i)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             )}
             <p className="setting-desc" data-testid="device-pair-requirement">

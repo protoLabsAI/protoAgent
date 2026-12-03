@@ -27,7 +27,7 @@ import {
   settingsPaletteCommands,
   type SettingsNavigate,
 } from "./settingsPalette";
-import { ALL_SECTIONS, settingsSections } from "../settings/sections";
+import { ALL_SECTIONS, settingsSectionGroups, settingsSections } from "../settings/sections";
 import type { SectionMeta } from "../settings/sections";
 import { sectionIcon } from "../settings/sectionIcons";
 import { registeredPaletteCommands, visiblePaletteCommands } from "../ext/paletteRegistry";
@@ -67,7 +67,7 @@ describe("coverage is derived from the section table, not hand-listed", () => {
   });
 
   it("covers the sections the audit named as palette-invisible", () => {
-    // Before this module ⌘K deep-linked three sections: Settings, Settings: Fleet, Settings:
+    // Before this module ⌘K deep-linked three sections: Settings, Settings: Agents, Settings:
     // Telemetry. Spelled out rather than derived, because a derivation from the same table
     // the implementation reads could not fail — this is the human-legible claim.
     for (const id of [
@@ -108,18 +108,66 @@ describe("coverage is derived from the section table, not hand-listed", () => {
 describe("the row shape is the one the docs and the ranking claim", () => {
   it('labels read "Settings: <Section>" in the Commands group, hinted with the nav heading', () => {
     expect(byId("settings:keybindings")).toMatchObject({
-      label: "Settings: Keyboard",
+      label: "Settings: Keyboard shortcuts",
       group: "Commands",
-      hint: "This console",
+      hint: "This device",
     });
-    expect(byId("settings:fleet")).toMatchObject({ label: "Settings: Fleet", hint: "Box" });
-    expect(byId("settings:tools")).toMatchObject({ label: "Settings: Tools", hint: "Capabilities" });
-    expect(byId("settings:model")).toMatchObject({ label: "Settings: Model", hint: "Agent" });
-    // Uniform, not just for the four spot-checked rows.
+    expect(byId("settings:fleet")).toMatchObject({ label: "Settings: Agents", hint: "This computer" });
+    expect(byId("settings:tools")).toMatchObject({ label: "Settings: Tools", hint: "What it can use" });
+    expect(byId("settings:model")).toMatchObject({ label: "Settings: Model", hint: "This agent" });
+    // Uniform, not just for the four spot-checked rows. The expected hint is read from the
+    // section's ACTUAL group in the table (not a fixed list of headings), so this holds for
+    // today's four named groups and for a regrouped table with an unnamed group alike.
+    const groupOf = new Map(
+      settingsSectionGroups({ flagOn: () => true, onHost: true, developerVisible: true }).flatMap((g) =>
+        g.sections.map((s) => [s.id as string, g.label] as const),
+      ),
+    );
     for (const c of rows()) {
+      const id = c.id.slice("settings:".length);
       expect(c.group).toBe("Commands");
-      expect(c.label).toBe(`Settings: ${meta(c.id.slice("settings:".length)).label}`);
-      expect(["Agent", "Capabilities", "Box", "This console"]).toContain(c.hint);
+      expect(c.label).toBe(`Settings: ${meta(id).label}`);
+      expect(groupOf.has(id), `${id} is in no group`).toBe(true);
+      const heading = groupOf.get(id);
+      if (heading) expect(c.hint).toBe(heading);
+      else expect("hint" in c, `${c.id} is in an unnamed group but carries a hint`).toBe(false);
+    }
+  });
+
+  it("a section in an UNNAMED group gets no hint — not undefined, not a made-up heading", async () => {
+    // Slice 2a moves "Copy & move" (snapshot) into an unnamed group at the bottom. Simulate
+    // that table here so the palette is proven ready before the regroup lands.
+    vi.resetModules();
+    vi.doMock("../settings/sections", async (importOriginal) => {
+      const real = await importOriginal<typeof import("../settings/sections")>();
+      return {
+        ...real,
+        settingsSectionGroups: (v: Parameters<typeof real.settingsSectionGroups>[0]) => {
+          const groups = real.settingsSectionGroups(v);
+          const snapshot = groups.flatMap((g) => g.sections).filter((s) => s.id === "snapshot");
+          return [
+            ...groups.map((g) => ({ ...g, sections: g.sections.filter((s) => s.id !== "snapshot") })),
+            { sections: snapshot },
+          ];
+        },
+      };
+    });
+    try {
+      const mod = await import("./settingsPalette");
+      const regrouped = mod.settingsPaletteCommands(nav);
+      const snap = regrouped.find((c) => c.id === "settings:snapshot")!;
+      expect(snap).toBeDefined();
+      expect(snap.label).toBe(`Settings: ${meta("snapshot").label}`);
+      expect(snap.group).toBe("Commands");
+      expect("hint" in snap).toBe(false);
+      expect(JSON.stringify(snap)).not.toMatch(/undefined|Other/);
+      // Named groups are untouched: exact headings, same ids.
+      expect(regrouped.find((c) => c.id === "settings:fleet")).toMatchObject({ hint: "This computer" });
+      expect(regrouped.find((c) => c.id === "settings:model")).toMatchObject({ hint: "This agent" });
+      expect(regrouped.map((c) => c.id).sort()).toEqual(rows().map((c) => c.id).sort());
+    } finally {
+      vi.doUnmock("../settings/sections");
+      vi.resetModules();
     }
   });
 
@@ -215,17 +263,16 @@ describe("typing the obvious word lands on the right pane", () => {
     expect(matching("font")).toEqual([]);
   });
 
-  it("the nav heading is searchable — `capabilities` is exactly the five capability panes", () => {
+  it("the nav heading is searchable — `what it can use` is exactly the five capability panes", () => {
     // The reason `hint` is the group label and not "go to": it makes the IA itself a query.
-    expect(matching("capabilities")).toEqual([
+    expect(matching("what it can use")).toEqual([
       "settings:tools",
-      "settings:mcp",
       "settings:skills",
+      "settings:mcp",
       "settings:subagents",
       "settings:delegates",
     ]);
-    expect(matching("this console")).toEqual([
-      "settings:theme",
+    expect(matching("this device")).toEqual([
       "settings:chat",
       "settings:keybindings",
       "settings:storage",
@@ -361,13 +408,13 @@ describe("wired into the registry, the HOST applies the gates", () => {
   });
 
   it("supersedes the hand-written rows instead of doubling up with them", () => {
-    // The old ids are gone; nothing renders "Settings: Fleet" twice. The bare `Settings`
+    // The old ids are gone; nothing renders "Settings: Agents" twice. The bare `Settings`
     // command (open wherever you left it) is deliberately kept.
     expect(ids(true, true)).not.toContain("box:fleet");
     expect(ids(true, true)).not.toContain("box:telemetry");
     expect(ids(true, true)).toContain("settings");
     const labels = visiblePaletteCommands(() => true, true, "static").map((c) => c.label);
-    expect(labels.filter((l) => l === "Settings: Fleet")).toHaveLength(1);
+    expect(labels.filter((l) => l === "Settings: Agents")).toHaveLength(1);
   });
 
   it("the bare Settings row ADVERTISES ⌘, by binding id, not by a hard-coded hint", () => {

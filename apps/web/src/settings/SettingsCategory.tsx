@@ -3,7 +3,7 @@ import "./settings.css";
 import { Alert } from "@protolabsai/ui/data";
 import { Combobox, DropdownSelect, Input, SecretInput, Switch, Textarea } from "@protolabsai/ui/forms";
 import { Badge, Button } from "@protolabsai/ui/primitives";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, RotateCcw, Save } from "lucide-react";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -16,11 +16,13 @@ import { HelpLink, TestConnectionButton } from "../app/ui-kit";
 import { api, isHostConsole } from "../lib/api";
 import { errMsg } from "../lib/format";
 import { queryKeys, settingsSchemaQuery } from "../lib/queries";
-import type { PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
+import type { ConfigPayload, PluginSettingsTabDescriptor, SettingsField, SettingsGroup } from "../lib/types";
+import { InfoButton } from "./InfoButton";
 import { ModelChainInput, foldLegacyFallbacks } from "./ModelChainInput";
 import { ModelRolesGroup } from "./ModelRolesGroup";
 import { PathListPicker } from "./PathListPicker";
 import { PathPicker } from "./PathPicker";
+import { StarterPromptsEditor, cleanStarterPrompts, starterPromptsValid, type StarterPromptsValue } from "./StarterPromptsEditor";
 import { RestartNow } from "./RestartNow";
 import { fieldVisible } from "./visibility";
 
@@ -29,8 +31,14 @@ export type PluginSettingsTab = PluginSettingsTabDescriptor & { groups: Settings
 // The `footer` slot is usually a plain node, but a caller that needs the panel's live unsaved
 // values (Settings ▸ Secrets' Test connection, #4702) can pass a render function instead — it
 // receives dirty edits and current form values (keys are dotted config paths). A ReactNode footer keeps
-// working unchanged for every other caller.
-export type SettingsFooter = ReactNode | ((ctx: { dirty: Record<string, unknown>; values: Record<string, unknown> }) => ReactNode);
+// working unchanged for every other caller. `setValue(key, value)` edits the draft only — the
+// same path a typed field edit takes — so the pane's unsaved state, Discard and Save & apply
+// behave as for any edit; nothing is saved until the operator presses Save & apply.
+export type SettingsFooter = ReactNode | ((ctx: {
+  dirty: Record<string, unknown>;
+  values: Record<string, unknown>;
+  setValue: (key: string, value: unknown) => void;
+}) => ReactNode);
 
 /** Build the ordered Configure tabs while retaining unassigned fields in the
  * backward-compatible Configuration fallback. Exported to pin the wire-to-UI
@@ -84,6 +92,7 @@ export function isLiveSettingsTab(tab: Pick<PluginSettingsTab, "path" | "apply">
 export function SettingsCategoryPanel(props: {
   category: string;
   title?: string;
+  subtitle?: string;
   emptyHint?: string;
   footer?: SettingsFooter;
   lead?: ReactNode;
@@ -109,6 +118,7 @@ export function SettingsCategory({
   // together under a single Save bar (ADR 0047).
   categories,
   title = "Settings",
+  subtitle,
   emptyHint,
   footer,
   // Rendered ABOVE the field groups — for the section that must be seen before
@@ -133,6 +143,7 @@ export function SettingsCategory({
   category: string;
   categories?: string[];
   title?: string;
+  subtitle?: string;
   emptyHint?: string;
   footer?: SettingsFooter;
   lead?: ReactNode;
@@ -154,6 +165,33 @@ export function SettingsCategory({
   }, [data.groups, category, categories, pluginId]);
   const [dirty, setDirty] = useState<Record<string, unknown>>({});
   const dirtyKeys = Object.keys(dirty);
+  const hasStarterPrompts = !pluginId && (categories ? categories.includes("Behavior") : category === "Behavior");
+  const config = useQuery({ queryKey: ["config"], queryFn: () => api.config(), enabled: hasStarterPrompts });
+  const savedStarter: StarterPromptsValue = {
+    show: config.data?.config?.chat?.show_starter_prompts ?? true,
+    prompts: config.data?.config?.chat?.starter_prompts ?? null,
+  };
+  const starterValue: StarterPromptsValue = {
+    show: "chat.show_starter_prompts" in dirty ? dirty["chat.show_starter_prompts"] as boolean : savedStarter.show,
+    prompts: "chat.starter_prompts" in dirty ? dirty["chat.starter_prompts"] as StarterPromptsValue["prompts"] : savedStarter.prompts,
+  };
+  // Validate even while the accordion has unmounted its editor.
+  const starterValid = starterPromptsValid(starterValue.prompts);
+  // Only a draft that touches the starter keys depends on /api/config: other Behavior fields
+  // save normally while it is loading or has failed.
+  const starterDirty = "chat.show_starter_prompts" in dirty || "chat.starter_prompts" in dirty;
+  const starterBlocked = starterDirty && (!starterValid || !config.data || config.isError);
+  const changeStarter = (value: StarterPromptsValue) => setDirty((previous) => {
+    const next = { ...previous };
+    for (const [key, valueNow, saved] of [
+      ["chat.show_starter_prompts", value.show, savedStarter.show],
+      ["chat.starter_prompts", value.prompts, savedStarter.prompts],
+    ] as const) {
+      if (JSON.stringify(valueNow) === JSON.stringify(saved)) delete next[key];
+      else next[key] = valueNow;
+    }
+    return next;
+  });
   // Live-tab edits never enter `dirty` — there's no Save button to clear them — so each
   // field keeps its own optimistic value plus an inline "Saved"/error here (#4489).
   const [liveValues, setLiveValues] = useState<Record<string, unknown>>({});
@@ -250,7 +288,7 @@ export function SettingsCategory({
   const isVisible = (field: SettingsField): boolean => fieldVisible(field, (k) => currentValues.get(k));
 
 
-  // Active agent runtime (ADR 0033) — for the banner + header badge when this category
+  // Active agent runtime (ADR 0033) — for the banner when this category
   // carries the selector. Keyed on the field, not the category: agent_runtime now lives in
   // the Model section (ADR 0033 D1 amended), so the "running on X — the model settings below
   // power protoAgent's own calls" banner finally sits above the model fields it names.
@@ -284,12 +322,18 @@ export function SettingsCategory({
   const onHost = isHostConsole();
   const save = useMutation({
     mutationFn: async () => {
+      if (starterBlocked) {
+        throw new Error("Load starter prompts and complete every row before saving.");
+      }
       const updates = { ...dirty };
+      if ("chat.starter_prompts" in updates) {
+        updates["chat.starter_prompts"] = cleanStarterPrompts(starterValue.prompts);
+      }
       const main = roleFields.find((field) => field.key === "model.name");
       if (main?.legacy_fallbacks?.length && groups.some((group) => group.fields.includes(main)) && !(main.key in updates)) {
         updates[main.key] = currentChain(main);
       }
-      if (!onHost) return api.saveSettings(updates, "agent");
+      if (!onHost) return { ...(await api.saveSettings(updates, "agent")), sent: updates };
       const scopeOf = (k: string) =>
         groups.flatMap((g) => g.fields).find((f) => f.key === k)?.scope ?? "agent";
       const hostU: Record<string, unknown> = {};
@@ -303,20 +347,39 @@ export function SettingsCategory({
         ok: rs.every((r) => r.ok),
         messages: rs.flatMap((r) => r.messages),
         restart_required: rs.flatMap((r) => r.restart_required),
+        sent: updates,
       };
     },
-    onSuccess: (r) => {
+    onSuccess: async (r) => {
       if (!r.ok) { toast({ tone: "error", title: "Save failed", message: r.messages.join(" · ") }); return; }
-      // Restart-only changes are COLLECTED in the one banner (settings-ux C2, #4489),
-      // not announced as a one-off toast line that scrolls away.
+      // Restart-only changes are collected in the pane's one banner.
       if (r.restart_required.length) addRestartLabels(r.restart_required.map(labelForKey));
+      const refreshes = [
+        queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.runtime }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus }),
+      ];
+      if (hasStarterPrompts) {
+        // Patch the cached config with what was just saved, so the editor shows the saved
+        // prompts even if the refetch below fails. invalidateQueries never rejects by default
+        // — a failed refetch must not turn a successful save into "Save failed".
+        const sentStarter = Object.entries(r.sent).filter(
+          ([k]) => k === "chat.show_starter_prompts" || k === "chat.starter_prompts",
+        );
+        if (sentStarter.length) {
+          queryClient.setQueryData<ConfigPayload>(["config"], (old) => old && {
+            ...old,
+            config: {
+              ...old.config,
+              chat: { ...old.config.chat, ...Object.fromEntries(sentStarter.map(([k, v]) => [k.slice("chat.".length), v])) },
+            },
+          });
+        }
+        // Keep the pending state until the refreshed config has been read.
+        await Promise.all([...refreshes, queryClient.invalidateQueries({ queryKey: ["config"] })]);
+      }
       toast({ tone: "success", title: "Settings saved", message: r.messages.join(" · ") || "Applied." });
       setDirty({});
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      // The runtime status reports config-derived capabilities the shell gates on (e.g.
-      // `code_pane.enabled`), so a save refreshes it too — the toggle applies without a reload.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.runtime });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.secretsStatus });
     },
     onError: (e) => toast({ tone: "error", title: "Save failed", message: errMsg(e) }),
   });
@@ -428,9 +491,7 @@ export function SettingsCategory({
   // full Settings view, or flat (no accordion) when folded into a plugin's row (ADR 0059).
   const subagentField = data.groups.flatMap((g) => g.fields).find((f) => f.key === "subagents");
   const renderRoleRow = (field: SettingsField, dot?: ReactNode, status?: ReactNode, inheritanceDetail?: string) => (
-    <SettingRow key={field.key} field={{ ...field, description: field.role === "main"
-      ? "Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried."
-      : field.role === "image_describe" ? "needs a model that can read images" : "" }}
+    <SettingRow key={field.key} field={{ ...field, description: roleDescription(field) }}
       dot={dot} status={status} inheritanceDetail={inheritanceDetail}
       parentChain={parentChain(field)} legacyFallbacks={field.key in dirty ? [] : field.legacy_fallbacks}
       value={field.key in dirty ? dirty[field.key] : field.value} dirty={field.key in dirty}
@@ -486,37 +547,33 @@ export function SettingsCategory({
     <>
       {(!pluginId || groups.length > 0) ? <PanelHeader
         title={title}
-        kicker={
-          // A pending edit on a save-then-apply tab still announces itself from any tab (so
-          // switching to a live tab doesn't hide that you have unsaved work elsewhere); an
-          // otherwise-clean live tab says its changes apply as you edit (settings-ux C2, #4489).
-          dirtyKeys.length
-            ? `${dirtyKeys.length} unsaved change${dirtyKeys.length === 1 ? "" : "s"}`
-            : activeTabLive
-              ? "changes apply as you edit"
-              : runtimeField
-                ? `runtime: ${acpAgent ? `${acpAgent} (ACP)` : "native"}`
-                : "applies on save"
-        }
-        // A live tab owns no Save/Discard — its fields apply on change (settings-ux C2,
-        // #4489) — so the pane never shows a live control next to a Save button.
+        kicker={subtitle}
         actions={
-          activeTabLive ? undefined : (
-            <>
-              {/* "Get models" and "Test connection" lived here when there was exactly ONE
-                  gateway to probe — the form's api_base/key (#1386). With a registry of
-                  connections (ADR 0106) neither has an answer: "test WHICH connection?"
-                  Both moved onto the connection rows in Settings ▸ Model ▸ Connections,
-                  where the question is unambiguous and the result belongs to a row. */}
-              {/* Pilot of the protoLabs design system (ADR 0037 D7) — the real @protolabsai/ui Button. */}
-              <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
-                <RotateCcw size={15} /> Discard
-              </Button>
-              <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length}>
-                <Save size={16} /> Save &amp; apply
-              </Button>
-            </>
-          )
+          <>
+            <span role="status" className="settings-save-state">
+              {/* Preserve pending edits from other tabs when switching to a live tab. */}
+              {dirtyKeys.length
+                ? `${dirtyKeys.length} unsaved change${dirtyKeys.length === 1 ? "" : "s"}`
+                : activeTabLive ? "Changes apply as you edit" : "All changes saved"}
+            </span>
+            {/* Live tabs own their writes and show no Save/Discard buttons. */}
+            {!activeTabLive ? (
+              <>
+                {/* "Get models" and "Test connection" lived here when there was exactly ONE
+                    gateway to probe — the form's api_base/key (#1386). With a registry of
+                    connections (ADR 0106) neither has an answer: "test WHICH connection?"
+                    Both moved onto the connection rows in Settings ▸ Model ▸ Connections,
+                    where the question is unambiguous and the result belongs to a row. */}
+                {/* Pilot of the protoLabs design system (ADR 0037 D7) — the real @protolabsai/ui Button. */}
+                <Button type="button" onClick={discard} disabled={save.isPending || !dirtyKeys.length}>
+                  <RotateCcw size={15} /> Discard
+                </Button>
+                <Button variant="primary" type="button" onClick={() => save.mutate()} disabled={save.isPending || !dirtyKeys.length || starterBlocked}>
+                  <Save size={16} /> Save &amp; apply
+                </Button>
+              </>
+            ) : null}
+          </>
         }
       /> : null}
       <div className="stage-body">
@@ -559,7 +616,7 @@ export function SettingsCategory({
             />
           </div>
         ) : null}
-        {!groups.length && !configureTabs.length && !footer && !lead ? (
+        {!groups.length && !configureTabs.length && !footer && !lead && !hasStarterPrompts ? (
           <p className="muted">{isFetching ? "Loading settings…" : emptyHint || "Nothing to configure here."}</p>
         ) : null}
 
@@ -598,6 +655,18 @@ export function SettingsCategory({
                 {lead}
               </AccordionItem>
             ) : null}
+            {hasStarterPrompts ? (
+              <AccordionItem defaultOpen title={<span className="settings-group-head">Starter prompts
+                {dirtyKeys.filter((key) => key === "chat.show_starter_prompts" || key === "chat.starter_prompts").length
+                  ? <Badge status="warning">Unsaved</Badge> : null}
+              </span>}>
+                {config.isError ? <Alert status="error">Could not load starter prompts. <Button onClick={() => void config.refetch()}>Retry</Button></Alert> : null}
+                {!config.data ? (config.isError ? null : <p className="muted">Loading…</p>)
+                    : <fieldset disabled={save.isPending} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+                      <StarterPromptsEditor mode="controlled" value={starterValue} onChange={changeStarter} />
+                    </fieldset>}
+              </AccordionItem>
+            ) : null}
             {groups.map((group, i) => {
               const groupDirty = group.fields.filter(isVisible).reduce((n, f) => n + (f.key in dirty ? 1 : 0), 0);
               return (
@@ -621,7 +690,11 @@ export function SettingsCategory({
         )}
         {/* A render-function footer (ADR 0080 Test connection, #4702) gets the current form
             values so it can probe what's typed but unsaved; a plain node renders as-is. */}
-        {typeof footer === "function" ? footer({ dirty, values: Object.fromEntries(currentValues) }) : footer}
+        {typeof footer === "function" ? footer({
+          dirty,
+          values: Object.fromEntries(currentValues),
+          setValue: (key, value) => setDirty((d) => ({ ...d, [key]: value })),
+        }) : footer}
       </div>
     </>
   );
@@ -630,9 +703,9 @@ export function SettingsCategory({
 // Where a field's value comes from (ADR 0047 `source` + `scope`), told only when it says
 // something (#5812). An unset field with an empty built-in value gets no badge: its input
 // is empty and its placeholder says what blank means.
-//   member, source=="host"                  → "From this machine"
-//   member, source=="agent" && scope=="host" → "Set for this agent" + what the machine uses + reset
-//   host,   scope=="host" (set)              → "Every agent on this machine" (+ who sets their own)
+//   member, source=="host"                  → "From this computer"
+//   member, source=="agent" && scope=="host" → "Set for this agent" + what this computer uses + reset
+//   host,   scope=="host" (set)              → "Every agent on this computer" (+ who sets their own)
 //   host,   scope=="host" && source=="agent" → the host agent's own value shadows the box's (#1459)
 //   source=="default" with a real value      → "Built-in"
 export type FieldOrigin = {
@@ -648,6 +721,18 @@ export function isEmptySetting(field: SettingsField, value: unknown = field.valu
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "object") return Object.keys(value as object).length === 0;
   return false;
+}
+
+// Role-specific guidance the console keeps beside the schema's plain role description:
+// the main chain's fallback rule and the image role's vision requirement.
+const ROLE_NOTES: Partial<Record<string, string>> = {
+  main: "Fallbacks are tried in order when a model is rate-limited, out of quota or down. A bad request is never retried.",
+  image_describe: "Needs a model that can read images.",
+};
+
+function roleDescription(field: SettingsField): string {
+  const note = field.role ? ROLE_NOTES[field.role] : undefined;
+  return [field.description, note].filter(Boolean).join(" ");
 }
 
 function describeValue(value: unknown): string {
@@ -677,18 +762,18 @@ export function fieldOrigin(field: SettingsField, onHost: boolean): FieldOrigin 
         label: "Set for this agent only",
         status: "warning",
         overridden: true,
-        note: "This agent's own config sets it, so the machine value isn't used here.",
+        note: "This agent sets its own value, so this computer's value isn't used here.",
       };
     if (isEmptySetting(field)) return null;
-    return { label: "Every agent on this machine", status: "info", overridden: false, note: setByAgentsNote(field.set_by_agents) };
+    return { label: "Every agent on this computer", status: "info", overridden: false, note: setByAgentsNote(field.set_by_agents) };
   }
-  if (field.source === "host") return isEmptySetting(field) ? null : { label: "From this machine", status: "neutral", overridden: false };
+  if (field.source === "host") return isEmptySetting(field) ? null : { label: "From this computer", status: "neutral", overridden: false };
   if (field.source === "agent" && field.scope === "host") {
     const machine = field.host_value;
     const note =
       machine === undefined || isEmptySetting(field, machine)
-        ? "The machine doesn't set this."
-        : `The machine uses ${describeValue(machine)}.`;
+        ? "This computer doesn't set this."
+        : `This computer uses ${describeValue(machine)}.`;
     return { label: "Set for this agent", status: "warning", overridden: true, note };
   }
   if (field.source === "default") return builtIn;
@@ -744,6 +829,7 @@ function SettingRow({
               change is COLLECTED in the one pending-restart banner after it saves, so the
               badge is never the only signal. */}
         </label>
+        {field.info ? <InfoButton label={field.label}>{field.info}</InfoButton> : null}
         {status}
         {field.description ? <p className="setting-desc">{field.description}</p> : null}
         {inherit ? (
@@ -753,7 +839,7 @@ function SettingRow({
             {inherit.overridden && onReset ? (
               <Button variant="ghost" size="sm" type="button" onClick={onReset} loading={resetting}>
                 {resetting ? null : <RotateCcw size={13} />}
-                Use machine value
+                Use this computer's value
               </Button>
             ) : null}
           </p>

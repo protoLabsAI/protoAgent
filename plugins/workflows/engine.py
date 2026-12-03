@@ -59,6 +59,13 @@ class CodeStepError(Exception):
 
 
 _NO_CODE_RUNNER = "Error: step {sid!r}: code steps need the execute_code plugin (enable it to run `kind: code` steps)"
+_NO_TOOL_RUNNER = "Error: step {sid!r}: tool steps need the execute_code plugin (enable it to run `kind: tool` steps)"
+# A `kind: tool` step (ADR 0136 D7) must not re-enter the workflow engine: a step that
+# runs or edits workflows could recurse into its own run or rewrite the recipe mid-run.
+WORKFLOW_TOOL_NAMES = frozenset({
+    "run_workflow", "save_workflow", "get_workflow", "add_workflow_step", "update_workflow_step",
+    "remove_workflow_step", "connect_workflow_steps", "disconnect_workflow_steps",
+})
 
 
 def _refs(text: str) -> list[str]:
@@ -157,6 +164,21 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
                 or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in code_inputs.items())
             ):
                 errors.append(f"step {sid!r}: 'inputs' must map names to template strings")
+        elif kind == "tool":
+            tool_name = step.get("tool")
+            if not isinstance(tool_name, str) or not tool_name.strip():
+                errors.append(f"step {sid!r}: missing 'tool'")
+            elif tool_name.strip() in WORKFLOW_TOOL_NAMES:
+                errors.append(f"step {sid!r}: tool {tool_name!r} is a workflow tool and can't run inside a workflow")
+            for key in ("subagent", "prompt", "code"):
+                if key in step:
+                    errors.append(f"step {sid!r}: a tool step takes no {key!r}")
+            tool_args = step.get("args")
+            if tool_args is not None and (
+                not isinstance(tool_args, dict)
+                or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in tool_args.items())
+            ):
+                errors.append(f"step {sid!r}: 'args' must map names to template strings")
         else:
             errors.append(f"step {sid!r}: unknown kind {kind!r}")
         names: set[str] = set()
@@ -222,8 +244,10 @@ def validate_recipe(recipe: dict, *, known_subagents: set[str] | None = None) ->
     code_input_templates = [
         v
         for s in steps
-        if isinstance(s, dict) and s.get("kind") == "code" and isinstance(s.get("inputs"), dict)
-        for v in s["inputs"].values()
+        if isinstance(s, dict)
+        for kind, key in (("code", "inputs"), ("tool", "args"))
+        if s.get("kind") == kind and isinstance(s.get(key), dict)
+        for v in s[key].values()
         if isinstance(v, str)
     ]
     for text in [s.get(key, "") for s in steps if isinstance(s, dict) for key in ("prompt", "expr") if isinstance(s.get(key, ""), str)] + code_input_templates + [recipe.get("output", "")]:
@@ -340,6 +364,27 @@ def _render_code_input(text: str, inputs: dict, step_outputs: dict, structured: 
     return render_template(text, inputs, step_outputs, structured)
 
 
+def render_tool_arg(text: str, inputs: dict, step_outputs: dict, structured: dict) -> Any:
+    """A tool step's arg: a whole ``{{…}}`` reference to a dict/list/number/bool passes
+    that value itself; anything else is the rendered template text."""
+    value = _render_code_input(text, inputs, step_outputs, structured)
+    if isinstance(value, (str, dict, list, int, float, bool)):
+        return value
+    return render_template(text, inputs, step_outputs, structured)
+
+
+def _edited_tool_args(tool_name: str, edited: str) -> dict:
+    """An edited resume's args for a tool step: a JSON object, optionally written as the
+    gate card shows the call (``tool({...})``). The step's tool itself never changes."""
+    text = edited.strip()
+    if text.startswith(f"{tool_name}(") and text.endswith(")"):
+        text = text[len(tool_name) + 1 : -1]
+    args = json.loads(text)
+    if not isinstance(args, dict):
+        raise ValueError("edited tool args must be a JSON object")
+    return args
+
+
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
             ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
@@ -443,6 +488,7 @@ async def execute_workflow(
     prefailed: dict[str, str] | None = None,
     skip_gate: set[str] | None = None,
     run_code: Callable[[str, dict, str], Awaitable[str]] | None = None,
+    run_tool: Callable[[str, dict, str], Awaitable[str]] | None = None,
 ) -> dict:
     """Run the recipe's step DAG. ``run_step(subagent, prompt, step_id) -> output``.
 
@@ -487,6 +533,12 @@ async def execute_workflow(
 
     ``run_code(code, rendered_inputs, step_id) -> output`` (optional) runs a ``kind:
     code`` step; ``prompt_overrides`` replaces such a step's ``code``. Without it a code
+    step fails inline with a message naming the execute_code plugin.
+
+    ``run_tool(tool, rendered_args, step_id) -> output`` (optional) runs a ``kind: tool``
+    step (ADR 0136 D7). Each ``args`` template is rendered; one that is exactly a single
+    ``{{…}}`` reference passes the referenced value itself (an object stays an object).
+    ``prompt_overrides`` replaces such a step's args with a JSON object (``tool({...})`` too). Without it a tool
     step fails inline with a message naming the execute_code plugin.
     """
     steps = recipe["steps"]
@@ -547,6 +599,8 @@ async def execute_workflow(
                 timeout = _step_timeout(step, inputs)
                 if step.get("kind") == "code" and run_code is None:
                     return sid, _NO_CODE_RUNNER.format(sid=sid), True
+                if step.get("kind") == "tool" and run_tool is None:
+                    return sid, _NO_TOOL_RUNNER.format(sid=sid), True
                 # ADR 0115 D6 (#3760): the step's subagent runs under `bulk`, scoped to just
                 # this step execution — a fan-out is exactly the wide, non-urgent load the
                 # limiter should queue behind interactive chat. `run_one` is its own task (via
@@ -558,6 +612,14 @@ async def execute_workflow(
                             k: _render_code_input(v, inputs, done, structured) for k, v in (step.get("inputs") or {}).items()
                         }
                         call = run_code(code, rendered, sid)
+                    elif step.get("kind") == "tool":
+                        if sid in prompt_overrides:  # an edited resume: the operator's args, as JSON
+                            args = _edited_tool_args(step["tool"].strip(), prompt_overrides[sid])
+                        else:
+                            args = {
+                                k: render_tool_arg(v, inputs, done, structured) for k, v in (step.get("args") or {}).items()
+                            }
+                        call = run_tool(step["tool"].strip(), args, sid)
                     else:
                         profile_kwargs = {"profile": step["profile"]} if step.get("profile") else {}
                         call = run_step(step["subagent"], prompt, sid, **profile_kwargs)

@@ -84,7 +84,7 @@ _SWEEP_INTERVAL_CAP = 60.0
 # Protocol (line-delimited JSON, both directions):
 #   parent -> kernel : {"type":"exec","cid":N,"code":...}  and
 #                      {"type":"tool_reply","id":M,"ok":...,"result"/"error":...}
-#   kernel -> parent : {"type":"tool_call","id":M,"tool":...,"args":...}  and
+#   kernel -> parent : {"type":"tool_call","id":M,"tool":...,"args":...[,"pos":[...]]}  and
 #                      {"type":"exec_result","cid":N,"status":...,"stdout":...,
 #                       "stderr":...,"error":...,"result":...}
 # Each exec runs in its own worker thread so the main thread can keep reading and
@@ -110,14 +110,17 @@ def _send(_obj):
         _REQ.write(_data)
         _REQ.flush()
 
-def _tool_request(_kind, _name, kwargs):
+def _tool_request(_kind, _name, kwargs, _pos=()):
     global _tool_seq
     with _tool_lock:
         _tool_seq += 1
         _rid = _tool_seq
         _waiter = [threading.Event(), None]
         _tool_pending[_rid] = _waiter
-    _send({"type": _kind, "id": _rid, "tool": _name, "args": kwargs})
+    _msg = {"type": _kind, "id": _rid, "tool": _name, "args": kwargs}
+    if _pos:
+        _msg["pos"] = list(_pos)
+    _send(_msg)
     _waiter[0].wait()
     _resp = _waiter[1]
     if not _resp.get("ok"):
@@ -129,12 +132,12 @@ class _ToolProxies:
     def help(self, name=None):
         return _tool_request("help", name, {})
     def __getattr__(self, _name):
-        def _proxy(**kwargs):
-            return _tool_request("tool_call", _name, kwargs)
+        def _proxy(*args, **kwargs):
+            return _tool_request("tool_call", _name, kwargs, args)
         _proxy.__name__ = _name
         return _proxy
-    def __call__(self, _name, **kwargs):  # tools("name", **kw) also works
-        return _tool_request("tool_call", _name, kwargs)
+    def __call__(self, _name, *args, **kwargs):  # tools("name", *a, **kw) also works
+        return _tool_request("tool_call", _name, kwargs, args)
 
 # The one persistent namespace: variables, imports and functions carry over here.
 _G = {"__name__": "__main__", "tools": _ToolProxies()}
@@ -423,7 +426,7 @@ class Kernel:
                 ok, payload = await _invoke_bridged(
                     name, args, ctx["tool_map"], session_id=ctx["session_id"], gate=ctx["gate"], fence=ctx["fence"],
                     parent_call_id=ctx["parent_call_id"], script_sha256=ctx["script_sha256"],
-                    ptc_events=ctx["ptc_events"],
+                    ptc_events=ctx["ptc_events"], positional=msg.get("pos"),
                 )
             reply = {"type": "tool_reply", "id": rid, "ok": ok, ("result" if ok else "error"): payload}
             with contextlib.suppress(Exception):

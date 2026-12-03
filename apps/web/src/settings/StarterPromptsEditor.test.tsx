@@ -1,4 +1,4 @@
-// Settings ▸ Chat ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
+// Settings ▸ Behavior ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
 // per-agent empty-chat chips. Covered here: the default read-only view, Customize, the
 // add/remove/reorder row controls, the 8-row cap, validation blocking Save, the EXACT
 // /api/settings payloads (a custom list, a toggle-off, a reset=null), and the ok:false
@@ -14,8 +14,8 @@ import { STARTER_PROMPTS } from "../chat/starterPrompts";
 import { api } from "../lib/api";
 import { runtimeStatusQuery } from "../lib/queries";
 import type { ConfigPayload, RuntimeStatus } from "../lib/types";
-import type { StarterPrompt } from "./StarterPromptsEditor";
-import { StarterPromptsEditor } from "./StarterPromptsEditor";
+import type { ControlledStarterPromptsProps, StarterPrompt, StarterPromptsValue } from "./StarterPromptsEditor";
+import { cleanStarterPrompts, StarterPromptsEditor } from "./StarterPromptsEditor";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -274,5 +274,106 @@ describe("StarterPromptsEditor", () => {
     expect(toast!.classList.contains("pl-toast--error")).toBe(true);
     expect(document.querySelector(".pl-toast__msg")?.textContent).toContain("capped at 8");
     expect(document.querySelector(".pl-toast--success")).toBeNull();
+  });
+});
+
+// No query or toast providers: controlled forms must be usable without persistence.
+async function mountControlled(initial: StarterPromptsValue) {
+  const configSpy = vi.spyOn(api, "config").mockResolvedValue(configWith());
+  const saveSpy = vi.spyOn(api, "saveSettings").mockResolvedValue({ ok: true, messages: [], restart_required: [] });
+  const onValidityChange = vi.fn();
+  let value = initial;
+  const render = () => root.render(h<ControlledStarterPromptsProps>(StarterPromptsEditor, {
+    mode: "controlled", value, onChange, onValidityChange,
+  }));
+  const onChange = vi.fn((next: StarterPromptsValue) => { value = next; render(); });
+  await act(async () => { render(); });
+  return {
+    configSpy, saveSpy, onChange, onValidityChange,
+    value: () => value,
+    replace: async (next: StarterPromptsValue) => {
+      await act(async () => { value = next; render(); });
+    },
+  };
+}
+
+describe("StarterPromptsEditor controlled mode", () => {
+  it("reports edits, preserves defaults versus empty lists, and never reads or saves config", async () => {
+    const form = await mountControlled({ show: true, prompts: null });
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
+    expect(byTestId("starter-save")).toBeNull();
+    await click("starter-show");
+    expect(form.value()).toEqual({ show: false, prompts: null });
+    await click("starter-customize");
+    expect(form.value().prompts).toEqual(STARTER_PROMPTS);
+    expect(form.value().prompts![0]).not.toBe(STARTER_PROMPTS[0]);
+    await type("starter-label-0", "Edited");
+    expect(form.value().prompts![0].label).toBe("Edited");
+    await click("starter-down-0");
+    expect(form.value().prompts![1].label).toBe("Edited");
+    await click("starter-up-1");
+    expect(form.value().prompts![0].label).toBe("Edited");
+    while (form.value().prompts!.length) await click("starter-remove-0");
+    expect(form.value().prompts).toEqual([]);
+    expect(byTestId("starter-using-defaults")).toBeNull();
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
+    await click("starter-reset");
+    expect(form.value().prompts).toBeNull();
+    expect(byTestId("starter-using-defaults")).not.toBeNull();
+    expect(byTestId("starter-save")).toBeNull();
+    expect(form.configSpy).not.toHaveBeenCalled();
+    expect(form.saveSpy).not.toHaveBeenCalled();
+    expect(document.querySelector(".pl-toast--success")).toBeNull();
+  });
+
+  it("reports blank-row validity and preserves raw input for cleaning at save time", async () => {
+    const form = await mountControlled({ show: true, prompts: [] });
+    await click("starter-add");
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(false);
+    await type("starter-label-0", "  Build  ");
+    await type("starter-prompt-0", "   ");
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(false);
+    expect(byTestId("starter-blank-warning")).not.toBeNull();
+    await type("starter-prompt-0", "  open a PR  ");
+    await type("starter-note-0", "  optional note  ");
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
+    expect(byTestId("starter-blank-warning")).toBeNull();
+    expect(form.value().prompts![0].prompt).toBe("  open a PR  ");
+    expect(cleanStarterPrompts(form.value().prompts)).toEqual([
+      { label: "Build", prompt: "open a PR", note: "optional note" },
+    ]);
+    await type("starter-note-0", "  ");
+    expect(cleanStarterPrompts(form.value().prompts)).toEqual([{ label: "Build", prompt: "open a PR" }]);
+    await type("starter-label-0", "  ");
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(false);
+    await click("starter-reset");
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it("accepts parent replacements after Discard or save and enforces the eight-row limit", async () => {
+    const saved = { show: false, prompts: [{ label: "Saved", prompt: "saved prompt" }] };
+    const form = await mountControlled(saved);
+    await type("starter-label-0", "Draft");
+    await click("starter-show");
+    await form.replace(saved);
+    expect(labelValues()).toEqual(["Saved"]);
+    expect(byTestId<HTMLInputElement>("starter-show")!.checked).toBe(false);
+    await type("starter-label-0", "  Applied  ");
+    await form.replace({ show: true, prompts: cleanStarterPrompts(form.value().prompts) });
+    expect(labelValues()).toEqual(["Applied"]);
+    await form.replace({ show: true, prompts: [] });
+    expect(labelValues()).toEqual([]);
+    expect(byTestId("starter-using-defaults")).toBeNull();
+    const eight = Array.from({ length: 8 }, (_, i) => ({ label: `L${i}`, prompt: `P${i}` }));
+    await form.replace({ show: true, prompts: eight });
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
+    expect(byTestId<HTMLButtonElement>("starter-add")!.disabled).toBe(true);
+    await click("starter-add");
+    expect(form.value().prompts).toHaveLength(8);
+    await form.replace({ show: true, prompts: [...eight, eight[0]] });
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(false);
+    await form.replace({ show: false, prompts: null });
+    expect(byTestId("starter-using-defaults")).not.toBeNull();
+    expect(form.onValidityChange).toHaveBeenLastCalledWith(true);
   });
 });

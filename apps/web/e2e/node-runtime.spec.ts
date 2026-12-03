@@ -30,8 +30,8 @@ const managedNode = {
 async function openMcp(page) {
   await page.goto("/app/", { waitUntil: "load" });
   await page.getByTestId("settings-widget").click();
-  await page.locator(".pl-sidenav").getByRole("tab", { name: "MCP", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "MCP servers" })).toBeVisible();
+  await page.locator(".pl-sidenav").getByRole("tab", { name: "Connectors", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Connectors" })).toBeVisible();
 }
 
 test("Node runtime: prompts to install, shows progress, then confirms", async ({ page }) => {

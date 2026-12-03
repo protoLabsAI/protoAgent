@@ -3,24 +3,20 @@ import { Button } from "@protolabsai/ui/primitives";
 import { useToast } from "@protolabsai/ui/overlays";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Pencil, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 
 import { STARTER_PROMPTS } from "../chat/starterPrompts";
 import { api } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 
-// Settings ▸ Chat ▸ "Starter prompts" (#4570, bd-4wss). The one console editor for the
-// empty-chat starter chips — the schema keeps `chat.show_starter_prompts` /
-// `chat.starter_prompts` ui_hidden so they render NOWHERE in the generic Behavior panel
-// (#1076 one-editor-per-key), and this owns both. Unlike the rest of ChatSettingsPanel
-// (per-device UI prefs), these save to THIS AGENT's config via the settings cascade, the
-// same path IdentityPanel uses.
+// Settings ▸ Behavior ▸ Starter prompts. The keys stay hidden from the generic
+// schema renderer; Behavior owns the controlled draft and shared save action.
 //
 // `chat.starter_prompts` absent/null ⇒ the built-in defaults; `[]` ⇒ none shown; a list ⇒
-// that exact list (max 8). The default state shows the built-ins read-only with a
-// "Customize" button that copies them into an editable list; "Reset to defaults" saves null
-// so the key is removed and the defaults return.
+// that exact list (max 8). The default state shows the built-ins read-only.
+// "Customize" copies the defaults into a draft; "Reset to defaults" drafts null.
+// Standalone mode owns persistence; controlled mode leaves it to the parent.
 
 export type StarterPrompt = { label: string; prompt: string; note?: string };
 
@@ -38,7 +34,36 @@ export function cleanStarterPrompts(list: StarterPrompt[] | null): StarterPrompt
   });
 }
 
-export function StarterPromptsEditor() {
+export type StarterPromptsValue = { show: boolean; prompts: StarterPrompt[] | null };
+
+export type ControlledStarterPromptsProps = {
+  mode: "controlled";
+  value: StarterPromptsValue;
+  // Preserve raw input while editing; cleanStarterPrompts prepares the save payload.
+  onChange: (value: StarterPromptsValue) => void;
+  onValidityChange?: (valid: boolean) => void;
+};
+
+type StarterPromptsEditorProps = ControlledStarterPromptsProps | { mode?: "standalone" };
+
+export function starterPromptsValid(prompts: StarterPrompt[] | null): boolean {
+  return prompts === null || (prompts.length <= MAX_PROMPTS &&
+    prompts.every((row) => Boolean(row.label.trim() && row.prompt.trim())));
+}
+
+export function StarterPromptsEditor(props: StarterPromptsEditorProps = {}) {
+  return props.mode === "controlled"
+    ? <ControlledStarterPromptsEditor {...props} />
+    : <StandaloneStarterPromptsEditor />;
+}
+
+function ControlledStarterPromptsEditor({ value, onChange, onValidityChange }: ControlledStarterPromptsProps) {
+  const valid = starterPromptsValid(value.prompts);
+  useEffect(() => { onValidityChange?.(valid); }, [valid, onValidityChange]);
+  return <StarterPromptsForm value={value} onChange={onChange} />;
+}
+
+function StandaloneStarterPromptsEditor() {
   const qc = useQueryClient();
   const toast = useToast();
   const { data, isLoading } = useQuery({ queryKey: ["config"], queryFn: () => api.config() });
@@ -61,17 +86,10 @@ export function StarterPromptsEditor() {
   const baseShow = data?.config?.chat?.show_starter_prompts ?? true;
   const baseList = data?.config?.chat?.starter_prompts ?? null;
 
-  // Runtime reflects saved visibility and custom prompts, not unsaved form changes.
-  // Always preview and copy the actual defaults when the form's list is null.
-  const builtins = STARTER_PROMPTS;
-
   const cleanedCustom = cleanStarterPrompts(custom);
   const listDirty = JSON.stringify(cleanedCustom) !== JSON.stringify(cleanStarterPrompts(baseList));
   const showDirty = show !== baseShow;
   const dirty = seeded && (showDirty || listDirty);
-  // A row missing a label or prompt can't be saved (the server would drop it) — block Save
-  // and say why, rather than silently losing the row.
-  const hasBlankRow = custom !== null && custom.some((r) => !r.label.trim() || !r.prompt.trim());
 
   const save = useMutation({
     mutationFn: async () => {
@@ -101,21 +119,50 @@ export function StarterPromptsEditor() {
     onError: () => toast({ tone: "error", title: "Save failed", message: "Check the server log." }),
   });
 
+  const hasBlankRow = custom !== null && custom.some((r) => !r.label.trim() || !r.prompt.trim());
   const canSave = dirty && !hasBlankRow && !save.isPending;
 
+  return (
+    <StarterPromptsForm
+      value={{ show, prompts: custom }}
+      onChange={(value) => { setShow(value.show); setCustom(value.prompts); }}
+      loading={isLoading || !seeded}
+      footer={
+        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--pl-space-4)" }}>
+          <Button variant="primary" type="button" disabled={!canSave} onClick={() => save.mutate()} data-testid="starter-save">
+            <Save /> {save.isPending ? "Saving…" : "Save"}
+          </Button>
+        </div>
+      }
+    />
+  );
+}
+
+function StarterPromptsForm({ value, onChange, loading = false, footer }: {
+  value: StarterPromptsValue;
+  onChange: (value: StarterPromptsValue) => void;
+  loading?: boolean;
+  footer?: ReactNode;
+}) {
+  const { show, prompts: custom } = value;
+  const builtins = STARTER_PROMPTS;
+  const hasBlankRow = custom !== null && custom.some((r) => !r.label.trim() || !r.prompt.trim());
+  const setShow = (show: boolean) => onChange({ ...value, show });
+  const setCustom = (prompts: StarterPrompt[] | null) => onChange({ ...value, prompts });
   const updateRow = (i: number, patch: Partial<StarterPrompt>) =>
-    setCustom((cur) => (cur ? cur.map((r, j) => (j === i ? { ...r, ...patch } : r)) : cur));
-  const moveRow = (i: number, delta: number) =>
-    setCustom((cur) => {
-      if (!cur) return cur;
-      const j = i + delta;
-      if (j < 0 || j >= cur.length) return cur;
-      const next = [...cur];
-      [next[i], next[j]] = [next[j], next[i]];
-      return next;
-    });
-  const removeRow = (i: number) => setCustom((cur) => (cur ? cur.filter((_, j) => j !== i) : cur));
-  const addRow = () => setCustom((cur) => [...(cur ?? []), { label: "", prompt: "" }]);
+    setCustom(custom ? custom.map((r, j) => (j === i ? { ...r, ...patch } : r)) : custom);
+  const moveRow = (i: number, delta: number) => {
+    if (!custom) return;
+    const j = i + delta;
+    if (j < 0 || j >= custom.length) return;
+    const next = [...custom];
+    [next[i], next[j]] = [next[j], next[i]];
+    setCustom(next);
+  };
+  const removeRow = (i: number) => setCustom(custom ? custom.filter((_, j) => j !== i) : custom);
+  const addRow = () => {
+    if ((custom?.length ?? 0) < MAX_PROMPTS) setCustom([...(custom ?? []), { label: "", prompt: "" }]);
+  };
   const customize = () => setCustom(builtins.map((p) => ({ ...p })));
   const resetToDefaults = () => setCustom(null);
 
@@ -137,12 +184,11 @@ export function StarterPromptsEditor() {
       <div className="setting-meta">
         <span className="setting-label">Starter prompts</span>
         <p className="setting-desc">
-          The “Try one of these” chips a fresh chat shows. Unlike the settings above, these are saved to{" "}
-          <strong>this agent’s config</strong> — everyone who opens this agent sees them — not just this device.
+          Choose the suggestions shown in an empty chat. Everyone who opens this agent sees them.
         </p>
       </div>
 
-      {isLoading || !seeded ? (
+      {loading ? (
         <p className="muted" style={{ marginTop: "var(--pl-space-3)" }}>
           Loading…
         </p>
@@ -282,17 +328,7 @@ export function StarterPromptsEditor() {
             </div>
           )}
 
-          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "var(--pl-space-4)" }}>
-            <Button
-              variant="primary"
-              type="button"
-              disabled={!canSave}
-              onClick={() => save.mutate()}
-              data-testid="starter-save"
-            >
-              <Save /> {save.isPending ? "Saving…" : "Save"}
-            </Button>
-          </div>
+          {footer}
         </>
       )}
     </div>

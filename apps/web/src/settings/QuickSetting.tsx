@@ -5,7 +5,7 @@ import { Dialog, useToast } from "@protolabsai/ui/overlays";
 import { PanelHeader } from "@protolabsai/ui/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Save, Settings2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { api } from "../lib/api";
@@ -24,6 +24,7 @@ import { fieldVisible } from "./visibility";
 //
 //   <QuickSetting keys={["skills.scope"]} title="Skill sharing" />
 //   <QuickSetting keys={["model.temperature", "model.max_tokens"]} title="Model tuning" />
+//   <QuickSetting keys={COMPUTER_SETTINGS_KEYS} title="Computer settings" showLabel />
 
 export function QuickSetting({
   keys,
@@ -32,6 +33,8 @@ export function QuickSetting({
   icon,
   deepLink,
   summaryKey,
+  showLabel,
+  children,
 }: {
   keys: string[];
   title?: string;
@@ -44,8 +47,34 @@ export function QuickSetting({
   /** When set, the trigger renders as a CHIP showing this field's current value
    * (e.g. the model alias on the chat composer) instead of an icon-only button. */
   summaryKey?: string;
+  /** When set, the trigger is a ghost Button showing the icon AND the title as visible
+   * text. Its accessible name comes from that text (WCAG 2.5.3 label-in-name), so no
+   * aria-label/title override is applied — `label` is ignored in this mode. */
+  showLabel?: boolean;
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  // The DS Dialog traps focus while open but never returns it to the opener on close (and
+  // this dialog unmounts outright), so focus would fall to <body>. Remember the trigger on
+  // open and hand focus back to it on close — unless something else (e.g. a deep link's
+  // navigation) already took focus.
+  const openerRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open || !openerRef.current) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    const lost = () => !document.activeElement || document.activeElement === document.body;
+    if (opener.isConnected && lost()) opener.focus();
+    // A backdrop mousedown can blur the restored trigger after this effect; repair it.
+    const frame = requestAnimationFrame(() => {
+      if (opener.isConnected && lost()) opener.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  const openDialog = (e: { currentTarget: HTMLElement }) => {
+    openerRef.current = e.currentTarget;
+    setOpen(true);
+  };
   // Only fetch the (cached) schema when a chip summary is requested.
   const schema = useQuery({ ...settingsSchemaQuery(), enabled: Boolean(summaryKey) });
   const summary = summaryKey
@@ -55,18 +84,25 @@ export function QuickSetting({
 
   return (
     <>
-      {summaryKey ? (
-        <Button variant="ghost" size="sm" type="button" title={tip} aria-label={tip} onClick={() => setOpen(true)}>
+      {showLabel ? (
+        <Button variant="ghost" type="button" onClick={openDialog}>
+          {icon ?? <Settings2 size={15} />}
+          {title}
+        </Button>
+      ) : summaryKey ? (
+        <Button variant="ghost" size="sm" type="button" title={tip} aria-label={tip} onClick={openDialog}>
           {icon ?? <Settings2 size={14} />}
           <span className="quick-setting-summary">{summary != null && summary !== "" ? String(summary) : title}</span>
         </Button>
       ) : (
-        <Button icon variant="ghost" type="button" title={tip} aria-label={tip} onClick={() => setOpen(true)}>
+        <Button icon variant="ghost" type="button" title={tip} aria-label={tip} onClick={openDialog}>
           {icon ?? <Settings2 size={15} />}
         </Button>
       )}
       {open ? (
-        <QuickSettingDialog keys={keys} title={title} deepLink={deepLink} onClose={() => setOpen(false)} />
+        <QuickSettingDialog keys={keys} title={title} deepLink={deepLink} onClose={() => setOpen(false)}>
+          {children}
+        </QuickSettingDialog>
       ) : null}
     </>
   );
@@ -77,11 +113,13 @@ function QuickSettingDialog({
   title,
   deepLink,
   onClose,
+  children,
 }: {
   keys: string[];
   title: string;
   deepLink?: () => void;
   onClose: () => void;
+  children?: ReactNode;
 }) {
   const queryClient = useQueryClient();
   const schema = useQuery(settingsSchemaQuery());
@@ -120,12 +158,22 @@ function QuickSettingDialog({
     [fields, currentValues],
   );
 
-  // Save to the host layer iff every edited field is host-scoped (a mixed set is
-  // unusual for a quick-set; default to the agent leaf then).
-  const layer = fields.length && fields.every((f) => f.scope === "host") ? "host" : "agent";
-
+  // Each edit lands in its OWN field's layer (ADR 0047): a host-scoped field writes the
+  // host layer, an agent-scoped one the agent leaf. A dialog mixing both (e.g. "Computer
+  // settings") splits into one /api/settings call per layer; a single-scope dialog sends
+  // exactly one request, as before. Same split as SettingsCategory's host-console save.
   const save = useMutation({
-    mutationFn: () => api.saveSettings(dirty, layer),
+    mutationFn: async () => {
+      const scopeOf = (k: string) => fields.find((f) => f.key === k)?.scope ?? "agent";
+      const hostU: Record<string, unknown> = {};
+      const agentU: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(dirty)) (scopeOf(k) === "host" ? hostU : agentU)[k] = v;
+      const rs = await Promise.all([
+        ...(Object.keys(hostU).length ? [api.saveSettings(hostU, "host")] : []),
+        ...(Object.keys(agentU).length ? [api.saveSettings(agentU, "agent")] : []),
+      ]);
+      return { ok: rs.every((r) => r.ok), messages: rs.flatMap((r) => r.messages) };
+    },
     onSuccess: (r) => {
       if (!r.ok) {
         toast({ tone: "error", title: "Save failed", message: r.messages.join(" · ") });
@@ -167,7 +215,7 @@ function QuickSettingDialog({
     >
       {schema.isLoading ? (
         <p className="muted">Loading…</p>
-      ) : !visibleFields.length ? (
+      ) : !visibleFields.length && !children ? (
         // Covers both "no such keys" and "every key here is gated off right now" — either
         // way there is nothing operable to show, and an empty dialog would be a lie.
         <p className="muted">Nothing to configure here.</p>
@@ -192,6 +240,7 @@ function QuickSettingDialog({
               </div>
             </div>
           ))}
+          {children}
         </div>
       )}
     </Dialog>

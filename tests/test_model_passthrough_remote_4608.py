@@ -70,7 +70,7 @@ def test_setting_schema_and_save_roundtrip(tmp_path, allow_remote):
     field = next(f for f in FIELDS if f.key == "model_passthrough.allow_remote")
     assert field.attr == "model_passthrough_allow_remote"
     assert field.type == "bool"
-    assert field.description == "Let callers off this machine use the raw model passthrough. Bearer auth still applies."
+    assert field.description == "Let callers outside this computer use the direct model connection. They still need an access token."
     assert _SECTION_CATEGORY[field.section] == "Model"
     doc = {}
     apply_updates_to_yaml(doc, config_to_dict(_config(allow_remote)))

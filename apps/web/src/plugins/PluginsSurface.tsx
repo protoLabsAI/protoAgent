@@ -289,7 +289,7 @@ function LocalTab() {
   // retry:false) so a missing updates API never blanks the list.
   const updates = useQuery(pluginUpdatesQuery());
   // Lock-backed inventory: which plugins live in the writable plugins dir (uninstallable —
-  // in-tree built-ins are not) + which are locked-but-missing on disk.
+  // in-tree built-ins are not) + which are locked but missing from this computer.
   const installed = useQuery(installedPluginsQuery());
   const toast = useToast();
   const [installOpen, setInstallOpen] = useState(false);
@@ -558,7 +558,7 @@ function LocalTab() {
             }
           >
             {missing.length === 1 ? <><code>{missing[0].id}</code> is</> : <>{missing.length} plugins are</>}{" "}
-            in <code>plugins.lock</code> but missing on disk.
+            installed but missing from this computer.
           </Alert>
         ) : null}
 
@@ -664,9 +664,10 @@ function LocalTab() {
           </div>
         )}
 
-        {/* Server restart — every plugin lifecycle action hot-reloads (views, routes and
-            surfaces included); env / launch flags only load at boot, and a surface that
-            can't be swapped live is flagged on its toast. The console reconnects on its own. */}
+        {/* Server restart — plugin changes apply right away (views, routes and surfaces all
+            hot-reload); the few that need a restart (settings read only at startup, or a
+            surface that can't be swapped live) say so on their toast. Work in progress
+            finishes first, then this device reconnects on its own. */}
         <div className="plugin-restart-row">
           <span className="settings-section-sub">{PLUGIN_RESTART_HINT}</span>
           <Button
@@ -699,7 +700,7 @@ function LocalTab() {
         onConfirm={() => { restart.mutate(); setRestartPending(false); }}
         onClose={() => setRestartPending(false)}
       >
-        In-flight work finishes, then the console reconnects automatically.
+        Work in progress finishes first, then this device reconnects on its own.
       </ConfirmDialog>
     </>
   );

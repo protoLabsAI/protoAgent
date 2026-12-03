@@ -70,6 +70,7 @@ answer. Hard-denied to subagents; auto-answered on autonomous turns so nothing d
 | Tool | What it does |
 |---|---|
 | [`show_component(component, props, title="")`](#show_component) | Render a `table` / `keyvalue` / `timeline` widget inline in chat instead of a markdown blob. |
+| [`set_theme(preset="", mode="", overrides=None, reset=False)`](#set_theme) | Change this agent's console theme: a built-in preset, custom colors, or both. |
 
 ### Skills & curation — always bound
 
@@ -95,7 +96,7 @@ Built by default; drop the whole group with `middleware.knowledge: false`. See
 | [`knowledge_search(query, k=5, collection=None)`](#knowledge_search) | Search reference documents by collection. |
 | [`memory_search(query, k=5, kind=None, delivery=None, include_superseded=False)`](#memory_search) | Search memory only. |
 | [`session_search(query, limit=5, surface="")`](#session_search) | Search prior session transcripts by content and return expandable session ids. |
-| [`recall_session(session_id, entry=None)`](#recall_session) | Expand one `<prior_sessions>` line into that session's full summary. |
+| [`recall_session(session_id, entry=None, offset=0)`](#recall_session) | Expand one `<prior_sessions>` line into that session's full summary; page through a long entry with `offset`. |
 | [`memory_list(kind=None, delivery=None, review_state=None, limit=10)`](#memory_list) | List recent memories, ending with per-kind counts. |
 | [`memory_forget(memory_id, reason="")`](#memory_forget) | Hard-delete one memory by ID. |
 
@@ -398,6 +399,32 @@ separate sandboxed panel. A mermaid artifact about the code can also carry `link
 sequence messages then open the exact lines in the code pane (validated like `show_code`; see the
 artifact plugin's `diagramming-code` skill).
 
+### `set_theme` {#set_theme}
+
+```python
+def set_theme(preset: str = "", mode: str = "", overrides: dict | str | None = None, reset: bool = False) -> str
+```
+
+Change how the agent's own console looks ([ADR 0042](/adr/0042-fleet-supervisor-unified-console)). It writes
+the same `theme.json` that Settings → Theme saves, and publishes `theme.changed` so an open
+console repaints at once. Defined in `tools/theme_tools.py`.
+
+- `preset`: a built-in theme family (`dracula`, `nord`, `synthwave`…; the list is
+  `tools/theme_families.json`, matched to the design system's families by a console test).
+  Stored by id; the console fills in the family's colors for the mode. Display names work
+  (`"Rosé Pine"`).
+- `mode`: `dark` or `light`. Switching mode on a preset keeps only the custom colors.
+- `overrides`: `--pl-*` tokens → CSS values, layered over the preset or the default look.
+  Without a preset they add to the current custom colors. Values that could close the
+  declaration (`;`, braces, quotes, `url(`, comments) are refused and nothing is written.
+- `reset`: back to the default look.
+- No arguments: the current theme and the preset list.
+
+Every write carries a `rev` stamp, a reset included. On reload the console keeps an unsaved
+panel tweak over the saved theme ([#1762](https://github.com/protoLabsAI/protoAgent/issues/1762)),
+but a `rev` that browser hasn't applied wins, so a theme the agent set while no console was
+open still shows. The operator can undo any change from Settings → Theme.
+
 ## Skills & curation
 
 `load_skill` is the runtime half of [progressive disclosure](/guides/skills); the curation tools
@@ -584,7 +611,11 @@ so on those turns this search is the ONLY way back to a past session, wording gu
 ### `recall_session` {#recall_session}
 
 ```python
-async def recall_session(session_id: str, entry: int | None = None) -> str
+async def recall_session(
+    session_id: str,
+    entry: int | Literal["final"] | None = None,
+    offset: int = 0,
+) -> str
 ```
 
 Expands one entry of the auto-injected `<prior_sessions>` digest into that session's full
@@ -592,8 +623,20 @@ persisted summary — messages and final output, reasoning-stripped, capped at ~
 ([ADR 0069](/adr/0069-memory-delivery-layer)). The digest itself carries only one attributed
 line per prior session (id · timestamp · surface · topic · message count), so this is the
 on-demand path to the content. The result also lists up to 20 recent history entries;
-pass `entry=<id>` to expand one belonging to the session, capped at 6,000 characters.
+pass `entry=<id>` to expand one belonging to the session, capped at 6,000 characters, or
+`entry="final"` for the session's final answer, capped at 12,500 characters.
 Errors cleanly on an unknown or malformed id.
+
+`offset` pages through an entry (or the final answer) longer than its cap — for example a
+background subagent's long report, which the lead's notification only excerpts. It is a
+character position in the entry's text *after* reasoning-stripping and redaction, so no page
+shows anything the unpaged read hides. Every page repeats the `Session … · <kind> · entry=…`
+header (not counted in the offset) and stays within the same cap. A cut-off page ends with
+`… (truncated; showing chars A–B of M — continue with recall_session(session_id=…, entry=…, offset=B))`;
+call again with that offset until a page has no truncation marker. A negative offset returns
+an `Error:`; an offset at or past the end says the entry has `M` characters and nothing more.
+`offset` is ignored without `entry`. Withheld sessions and entries from other sessions answer
+the same "not found" whatever the offset.
 
 ### `memory_list` {#memory_list}
 

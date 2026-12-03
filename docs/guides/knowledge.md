@@ -45,8 +45,8 @@ endpoint.
 
 | Symptom | Setting to try |
 | --- | --- |
-| Too few useful sources reach the turn | Increase **Knowledge recall top-k** from its default of `5` |
-| Hybrid search misses a relevant source | Increase **Hybrid candidate pool** (default `20`) |
+| Too few useful sources reach the turn | Increase **Knowledge results per reply** from its default of `5` |
+| Hybrid search misses a relevant source | Increase **Search candidates to combine** (default `20`) |
 | Unrelated matches keep appearing | Increase **Recall relevance floor** gradually and compare results; scores depend on the search mode |
 | A useful match is cut off | Increase **Recall preview length** from its default of `1000` characters |
 | Too much automatic context enters each turn | Lower **Injected-context budget (% of model window)** from its default of `8` |

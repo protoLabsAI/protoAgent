@@ -1559,7 +1559,7 @@ def test_push_all_notices_setting_roundtrip(tmp_path):
     save_yaml_doc(config_to_dict(config), path)
     assert LangGraphConfig.from_yaml(str(path)).push_all_notices is True
     (field,) = [f for f in FIELDS if f.key.startswith("push.")]
-    assert (field.label, field.type, field.section, field.ui_hidden) == ("Push every notice", "bool", "Notifications", False)
+    assert (field.label, field.type, field.section, field.ui_hidden) == ("Push every notification", "bool", "Notifications", False)
 
 
 @pytest.mark.parametrize("filesystem,enabled,threshold", [

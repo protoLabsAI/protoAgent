@@ -1,5 +1,79 @@
 [
   {
+    "version": "v0.265.1",
+    "date": "2026-12-02",
+    "changes": [
+      "The Docker image builds again (#5903)."
+    ]
+  },
+  {
+    "version": "v0.265.0",
+    "date": "2026-12-02",
+    "changes": [
+      "An agent can change its own console theme (#5894).",
+      "Settings fields can carry hidden technical detail (#5871).",
+      "Shared Settings Info button (#5872).",
+      "Starter prompts support a parent-controlled settings form (#5879).",
+      "Clearer Behavior settings (#5891).",
+      "Knowledge pane settings in plain words (#5892).",
+      "Model roles and helper agents use plain names in Settings (#5898).",
+      "Settings pane titles match their menu labels (#5883).",
+      "End-to-end checks guard the regrouped Settings (#5886).",
+      "Settings use consistent Personality and Theme names (#5888).",
+      "Save starter prompts with Behavior (#5884).",
+      "Helper agents are easier to scan (#5895).",
+      "Model settings explain roles and limits in plain language (#5890).",
+      "Outside agent actions and settings read plainly (#5900).",
+      "Outside agents are easier to identify and reload (#5897).",
+      "Command-palette Settings rows handle a pane with no group heading (#5878).",
+      "Settings panes have clearer titles and purpose lines (#5881).",
+      "More Settings pane titles match their menu labels (#5882).",
+      "Plugins pane explains restarts and missing plugins in plain words (#5887).",
+      "Settings panes separate context from save status (#5874).",
+      "Settings field-origin badges say \"this computer\", not \"machine\" (#5877).",
+      "Clearer Settings navigation (#5880).",
+      "Clearer tracing and plugin settings (#5893).",
+      "Clearer tool, connector and file-access settings (#5896).",
+      "Connectors and Skills speak plain words (#5889).",
+      "A lead agent can now read a long background report in full (#5875).",
+      "fleet_status now shows how old each member's health answer is and marks cached results (#5899).",
+      "A message starting with an npm scoped package name is no longer swallowed as a misaddressed @-mention (#5873).",
+      "Failed mention routes now fail the delegated task (#5876).",
+      "Edit suggestions opens Behavior settings (#5885)."
+    ]
+  },
+  {
+    "version": "v0.264.0",
+    "date": "2026-12-01",
+    "changes": [
+      "Plugins can call one agent tool through execute_code's bridge policy (#5862).",
+      "Other plugins can run Python through the execute_code plugin (#5844).",
+      "Workflow recipes can run Python in kind: code steps (#5853).",
+      "Conditional workflow branches (#5848).",
+      "Agent tools for editing a workflow's steps (#5856).",
+      "Workflow summaries expose recipe provenance and step kinds (#5845).",
+      "Rerun a workflow from a selected step (#5857).",
+      "Workflow run records retain named output values (#5850).",
+      "Workflows: a reusable step library (#5858).",
+      "Workflows can call one agent tool as a step (#5863).",
+      "Workflows can declare named outputs (#5842).",
+      "Workflow builder step palette and list view (#5854).",
+      "Workflow Studio edge derivation (#5847).",
+      "Workflows Studio: Gallery, Import and Export (#5849).",
+      "Workflows Studio Run mode paints live step status on the canvas (#5855).",
+      "Workflows gains Studio, Runs and Gallery tabs (#5846).",
+      "Workflow canvas nodes and connections (#5852).",
+      "Chats stop falling back to browser storage once it fills up (#5851).",
+      "Clicking a protoAgent pop-up on macOS opens the chat it is about (#5837).",
+      "Scheduled results no longer raise a desktop pop-up (#5836).",
+      "Workflow step errors are accessible (#5855).",
+      "Run inspectors retain their original source (#5855).",
+      "Workflow authoring overhaul recorded (#5841).",
+      "Workflow step kinds and typed outputs documented (#5864).",
+      "The approved Workflows Studio refresh spec is now in the repo (#5843)."
+    ]
+  },
+  {
     "version": "v0.263.2",
     "date": "2026-11-29",
     "changes": [

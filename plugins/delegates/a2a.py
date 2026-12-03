@@ -191,6 +191,40 @@ def _a2a_error_detail(d: Delegate, err: object) -> str:
     return f"delegate {d.name!r}: {head}: {' '.join(str(detail).split())[:_A2A_ERROR_DETAIL_LIMIT]}"
 
 
+async def _joinable_context(fetch, d, task_id: str) -> tuple[str, str | None, str] | None:
+    """``(contextId, task to queue behind or None, its progress fingerprint)`` for sending
+    into the conversation of the peer's task ``task_id`` (#5913), or None to open a fresh
+    conversation as before.
+
+    Joined: a task still running (the amendment queues behind it on the peer's thread) or
+    one that completed (the amendment lands where its history is). Not joined: a task that
+    parked on a question (a new message there re-yields the same interrupt), one that
+    failed, was cancelled or rejected (its thread may be in any state), one the peer no
+    longer has, or a lookup that fails. Failing to join never fails the send.
+
+    ``fetch(task_id)`` is one read-only ``GetTask``: the task envelope, None when the peer
+    no longer knows the task, ``DelegateError`` on a transport or protocol failure."""
+    from tools.a2a_parse import _is_input_required, _is_terminal
+
+    try:
+        result = await fetch(task_id)
+    except DelegateError as exc:
+        logger.info("[a2a] %s: task %s not joinable (%s) — sending in a new conversation", d.name, task_id, exc)
+        return None
+    if not isinstance(result, dict):
+        return None
+    task = result.get("task", result) or {}
+    context_id = str(task.get("contextId") or "")
+    state = str((task.get("status") or {}).get("state") or "")
+    if not context_id or not state or _is_input_required(state):
+        return None
+    if _is_terminal(state):
+        if not state.upper().endswith("COMPLETED"):
+            return None
+        return context_id, None, ""
+    return context_id, task_id, _a2a_progress_fingerprint(result)
+
+
 def _a2a_progress_fingerprint(result: object) -> str:
     """A stable fingerprint of the task fields this side can observe as progress.
 
@@ -792,6 +826,7 @@ class A2aAdapter(Adapter):
         item_id: str | None = None,
         resume_task_id: str | None = None,
         summary: str = "",
+        join_task_id: str | None = None,
     ) -> str:
         import time
 
@@ -910,6 +945,7 @@ class A2aAdapter(Adapter):
                     live=live,
                     headers=headers,
                     summary=summary,
+                    join_task_id=join_task_id,
                 )
             except asyncio.CancelledError:
                 if live is not None:
@@ -925,9 +961,16 @@ class A2aAdapter(Adapter):
 
     async def _dispatch_traced(
         self, d, query, *, send_timeout, poll_timeout, _rpc, resume_task_id=None, started=None, live=None,
-        headers=None, summary=""
+        headers=None, summary="", join_task_id=None
     ) -> str:
-        """The wire half of ``dispatch``, inside the outbound span (see caller)."""
+        """The wire half of ``dispatch``, inside the outbound span (see caller).
+
+        ``join_task_id`` (#5913) names an earlier task on this peer whose conversation this
+        send belongs in — an amendment to a request the peer may still be working on. The
+        send goes out on THAT task's ``contextId``, so a protoAgent peer queues it behind
+        the running turn on the same thread (and it sees what that turn did) instead of
+        running a second, concurrent turn on the same work. While it waits, progress on the
+        joined task counts as progress here, so the wait isn't cut off by ``poll_timeout``."""
         import time
 
         import httpx
@@ -1139,6 +1182,17 @@ class A2aAdapter(Adapter):
                     # parked in. Sending the room's context here would open a new task in
                     # a different conversation and leave the park waiting forever.
                     send_params["message"]["contextId"] = ptask["contextId"]
+            # The task we queue behind, when joining a still-running one (#5913).
+            behind: str | None = None
+            behind_fingerprint = ""
+            if join_task_id and not resume_task_id:
+                async def _fetch(tid: str) -> dict:
+                    return await _rpc(client, "GetTask", {"id": tid, "historyLength": 0})
+
+                joined = await _joinable_context(_fetch, d, str(join_task_id))
+                if joined is not None:
+                    context_id, behind, behind_fingerprint = joined
+                    send_params["message"]["contextId"] = context_id
             if collecting:
                 result = parked
             else:
@@ -1213,6 +1267,24 @@ class A2aAdapter(Adapter):
                 if (not observed_task_id or observed_task_id == task_id) and next_fingerprint != progress_fingerprint:
                     progress_fingerprint = next_fingerprint
                     deadline = time.monotonic() + poll_timeout
+                elif behind:
+                    # Queued behind the joined task (#5913): this task shows no progress of
+                    # its own until that turn lets go of the thread, so ITS progress is
+                    # what keeps this wait alive. Once it settles, our own turn starts and
+                    # the ordinary rule above takes over.
+                    try:
+                        ahead = await _rpc(client, "GetTask", {"id": behind, "historyLength": 0})
+                    except DelegateError:
+                        behind = None
+                    else:
+                        ahead_task = ahead.get("task", ahead) or {}
+                        ahead_fingerprint = _a2a_progress_fingerprint(ahead)
+                        if ahead_fingerprint != behind_fingerprint:
+                            behind_fingerprint = ahead_fingerprint
+                            deadline = time.monotonic() + poll_timeout
+                        ahead_state = (ahead_task.get("status") or {}).get("state")
+                        if _is_terminal(ahead_state) or _is_input_required(ahead_state):
+                            behind = None
             if collecting and (_is_terminal(state) or _is_input_required(state)):
                 # The lead collected this task itself, so a room collection still polling it
                 # must not deliver the same outcome a second time (#3775).
@@ -1381,6 +1453,12 @@ class A2aAdapter(Adapter):
                     kind=KIND_STILL_RUNNING,
                 )
             raise DelegateError(f"delegate {d.name!r} returned no text (state={state})")
+
+    async def joinable(self, d: Delegate, task_id: str) -> bool:
+        """Whether a send with ``join_task_id=task_id`` would join that task's conversation
+        (#5913) — the same decision ``dispatch`` makes, read ahead of it so a caller can keep
+        its own routing when there is nothing to join. One read-only ``GetTask``."""
+        return await _joinable_context(lambda tid: self.get_task(d, tid), d, str(task_id)) is not None
 
     async def get_task(self, d: Delegate, task_id: str, *, timeout: float = 30.0) -> dict | None:
         """ONE read-only ``GetTask`` for a task this side stopped waiting on (#3360b).

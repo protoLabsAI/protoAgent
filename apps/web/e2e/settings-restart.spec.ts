@@ -15,7 +15,7 @@ test("saved restart changes wait for idle and clear only after reconnect", async
     await route.fulfill({ status: 202, json: { ok: true } });
   });
   await page.route("**/api/settings", (route) => route.fulfill({ json: {
-    ok: true, messages: ["Saved"], restart_required: ["runtime.autostart_on_boot"],
+    ok: true, messages: ["Saved"], restart_required: ["background.retention_days"],
   } }));
   await page.goto("/app/");
   await page.getByTestId("settings-widget").click();
@@ -24,7 +24,7 @@ test("saved restart changes wait for idle and clear only after reconnect", async
   for (let i = 0; i < await triggers.count(); i++) {
     if (await triggers.nth(i).getAttribute("aria-expanded") !== "true") await triggers.nth(i).click();
   }
-  await page.locator('[data-key="runtime.autostart_on_boot"] .pl-switch').click();
+  await page.locator('[data-key="background.retention_days"] input').fill("1");
   await page.getByRole("button", { name: "Save & apply", exact: true }).click();
   const banner = page.locator(".settings-restart-banner");
   await expect(banner).toContainText("2 background jobs");
