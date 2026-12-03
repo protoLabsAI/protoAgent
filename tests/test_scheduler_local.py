@@ -101,8 +101,14 @@ class TestIsCron:
     def test_cron_with_ranges(self):
         assert is_cron("0 9 * * 1-5") is True
 
+    @pytest.mark.parametrize("cron", ["0 9 * * TUE", "0 9 * * THU", "0 9 * * SAT", "0 9 * OCT *", "0 9 * * MON-SAT"])
+    def test_cron_naming_a_day_or_month_with_a_t(self, cron):
+        # #5901: a bare "T" used to read as an ISO datetime.
+        assert is_cron(cron) is True
+
     def test_iso_with_t(self):
         assert is_cron("2026-04-28T15:00:00") is False
+        assert is_cron("2026-12-01T09:00:00Z") is False
 
     def test_iso_with_space(self):
         assert is_cron("2026-04-28 15:00:00") is False
@@ -140,6 +146,12 @@ class TestParseIso:
 
 
 class TestAddJob:
+    def test_cron_job_on_a_named_weekday(self, tmp_path):
+        # #5901: "every Tuesday at 9" schedules a recurring job, not a failed one-off.
+        job = _make_scheduler(tmp_path).add_job("hi", "0 9 * * TUE")
+        assert job.next_fire is not None
+        assert datetime.fromisoformat(job.next_fire).weekday() == 1
+
     def test_cron_job(self, tmp_path):
         s = _make_scheduler(tmp_path)
         job = s.add_job("hi", "0 9 * * *")
