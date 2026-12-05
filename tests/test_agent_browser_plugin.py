@@ -769,7 +769,7 @@ async def test_a_vanished_cli_bypasses_the_failure_rate_limit(monkeypatch):
 
     monkeypatch.setattr(tools.subprocess, "Popen", boom)
     await t["browser_click"].ainvoke({"selector": "@e9"})  # inside the window, but unambiguous
-    assert calls == ["r", "r"]
+    assert calls == ["r"] * 4  # box lookup, fingerprint and click each detect the vanished CLI
 
 
 async def test_a_failing_gap_refresh_never_breaks_the_tool(monkeypatch):
@@ -2149,7 +2149,7 @@ async def test_click_and_get_value_resolve_labels_too(monkeypatch):
     monkeypatch.setattr(tools.subprocess, "Popen", _resolving_popen(fields, record=rec))
     t = _toolmap({"binary": "ab"})
     await t["browser_click"].ainvoke({"selector": "Subscribe"})
-    assert rec[-1] == ["ab", "click", '[data-ab-field="0"]']
+    assert _acts(rec)[-1] == ["ab", "click", '[data-ab-field="0"]']
     await t["browser_get_value"].ainvoke({"selector": "Subscribe"})
     assert rec[-1] == ["ab", "get", "value", '[data-ab-field="0"]']
 
@@ -2162,7 +2162,7 @@ async def test_click_addresses_a_specific_radio_option_not_the_group_first_membe
     t = _toolmap({"binary": "ab"})
     out = await t["browser_click"].ainvoke({"selector": "Senior"})
     assert not out.startswith("Error:"), out
-    assert rec[-1] == ["ab", "click", '[data-ab-field="1"]']  # the Senior radio, not Junior
+    assert _acts(rec)[-1] == ["ab", "click", '[data-ab-field="1"]']  # the Senior radio, not Junior
     rec.clear()
     out = await t["browser_click"].ainvoke({"selector": "Seniority"})
     assert out.startswith("Error:") and "Junior" in out and "Senior" in out
@@ -2281,17 +2281,66 @@ def _click_fallback_popen(fingerprints, record=None, procs=None, click_out=b"(ok
     return _popen
 
 
-async def test_click_without_js_fallback_issues_no_fingerprint_eval(monkeypatch):
-    """r1: the default path is byte-for-byte the old one — a single CLI click, no fingerprint
-    evals, for a CSS selector just as for a `@eN` ref."""
-    rec = []
-    monkeypatch.setattr(tools.subprocess, "Popen", fake_popen(out="(ok)", record=rec))
+@pytest.mark.parametrize("selector,tag", [("#go", None), ("@e5", True), ("@e5", False)])
+async def test_plain_click_reports_no_change_without_clicking_twice(monkeypatch, selector, tag):
+    rec, procs, delays = [], [], []
+    fp = b'{"n":100,"url":"https://example.test/","sel":"false"}'
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(tools.asyncio, "sleep", sleep)
+    if tag is None:
+        popen = _click_fallback_popen([fp] * 4, rec, procs)
+    else:
+        tagged = json.dumps({"ok": tag}).encode()
+        popen = _ref_fallback_popen([tagged] + [fp] * 4, rec, procs)
+    monkeypatch.setattr(tools.subprocess, "Popen", popen)
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": selector})
+    assert "nothing on the page changed" in out and "js_fallback=true" in out
+    assert not out.startswith("Error:") and selector in out
+    assert [a for a in rec if a[1] == "click"] == [["ab", "click", selector]]
+    assert delays == [0.3, 0.3, 0.4]
+    if tag is False:
+        assert 'var SEL = ""' in procs[-1].stdin.getvalue().decode()
+
+
+@pytest.mark.parametrize("change", [{"n":101}, {"url":"https://example.test/next"}, {"sel":"true"}])
+@pytest.mark.parametrize("unchanged_polls", [0, 1, 2])
+async def test_plain_click_preserves_cli_result_at_first_change(monkeypatch, change, unchanged_polls):
+    rec, delays = [], []
+    before = {"n":100, "url":"https://example.test/", "sel":"false"}
+    fp = json.dumps(before).encode()
+    after = json.dumps({**before, **change}).encode()
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(tools.asyncio, "sleep", sleep)
+    monkeypatch.setattr(tools.subprocess, "Popen", _click_fallback_popen(
+        [fp] * (1 + unchanged_polls) + [after], rec, click_out="✓ Done".encode()))
     out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "#go"})
-    assert out == "(ok)" and rec == [["ab", "click", "#go"]]
-    # explicit js_fallback=False is identical
-    rec.clear()
-    await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "#go", "js_fallback": False})
-    assert rec == [["ab", "click", "#go"]]
+    assert out == "✓ Done"
+    assert len(delays) == unchanged_polls + 1
+    assert len(rec) == unchanged_polls + 3
+    assert sum(a[1] == "click" for a in rec) == 1
+
+
+@pytest.mark.parametrize("bad", [b"", b"Error: page gone", b"Error: Click target is stale"])
+@pytest.mark.parametrize("side", ["before", "after"])
+async def test_plain_click_preserves_cli_result_when_fingerprint_unreadable(monkeypatch, bad, side):
+    rec = []
+    fp = b'{"n":100}'
+
+    async def sleep(delay):
+        pass
+
+    monkeypatch.setattr(tools.asyncio, "sleep", sleep)
+    monkeypatch.setattr(tools.subprocess, "Popen", _click_fallback_popen(
+        [bad, fp] if side == "before" else [fp, bad], rec, click_out="✓ Done".encode()))
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "#go"})
+    assert out == "✓ Done"
+    assert sum(a[1] == "click" for a in rec) == 1
 
 
 async def test_js_fallback_dispatches_an_in_page_click_when_nothing_changed(monkeypatch):
@@ -2497,7 +2546,8 @@ async def test_js_fallback_on_a_stale_ref_keeps_the_stale_ref_message(monkeypatc
     rec.clear()
     monkeypatch.setattr(tools.subprocess, "Popen", fake_popen(out="(ok)", record=rec))
     out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": False})
-    assert out == "(ok)" and rec == [["ab", "click", "@e5"]]
+    assert out == "(ok)"
+    assert [a for a in rec if a[1] == "click"] == [["ab", "click", "@e5"]]
 
 
 def test_tag_ref_target_js_embeds_box_and_token():
@@ -2506,6 +2556,35 @@ def test_tag_ref_target_js_embeds_box_and_token():
     assert forms.parse_ref_tag('{"ok":true}') == (True, "")
     assert forms.parse_ref_tag('{"ok":false,"reason":"mismatch"}') == (False, "mismatch")
     assert forms.parse_ref_tag("garbage") == (False, "unreadable")
+
+
+def test_click_fingerprint_reads_url_selection_and_rejects_a_stale_target():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = forms.fingerprint_js('[data-ab-click="test"]', require_target=True)
+    harness = """
+        let selected = 'false', target = {getAttribute: a => a === 'aria-selected' ? selected : ''};
+        global.window = {location: {href: 'https://example.test/'}};
+        global.document = {getElementsByTagName: () => [target], activeElement: null,
+                           querySelector: () => target};
+        const fingerprint = () => eval(SCRIPT);
+        const before = JSON.parse(fingerprint());
+        window.location.href += 'next';
+        const url = JSON.parse(fingerprint());
+        selected = 'true';
+        const selection = JSON.parse(fingerprint());
+        target = null;
+        let stale = false;
+        try { fingerprint(); } catch(e) { stale = true; }
+        console.log(JSON.stringify({before, url, selection, stale}));
+    """.replace("SCRIPT", json.dumps(script))
+    result = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["url"] == {**data["before"], "url": "https://example.test/next"}
+    assert data["selection"] == {**data["url"], "sel": "true"}
+    assert data["stale"]
 
 
 def test_fingerprint_js_and_js_click_js_ride_stdin_and_carry_the_selector():

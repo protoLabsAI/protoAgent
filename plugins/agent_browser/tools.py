@@ -852,7 +852,8 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
     @_serialized
     async def browser_click(selector: str, js_fallback: bool = False, *, state: Annotated[Any, InjectedState] = None) -> str:
         """Click an element by visible LABEL (form fields), `@eN` ref, or CSS selector (buttons/
-        links: ref or CSS). Set `js_fallback=true` only when a click reports success but the
+        links: ref or CSS). The result tells you when nothing on the page changed.
+        Set `js_fallback=true` only when a click reports success but the
         page visibly does nothing: it re-clicks in-page only if the page looks unchanged, so an
         action with no visible effect (e.g. a background request) can run twice. `js_fallback`
         works with a `@eN` ref, a LABEL or CSS; a ref must be on screen (else scroll it into
@@ -861,7 +862,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         # if nothing changed dispatch an in-page click (bubbling mousedown/mouseup + el.click()), reported
         # as `(JS fallback)`. Motivating cases: the Greenhouse "Enter manually" button, and Square's
         # MARKET-ROW custom-element options — controls that ignore a synthetic click.
-        # The default (js_fallback off) is the plain CLI click. Labels are re-resolved in the page
+        # The default (js_fallback off) reports unchanged state after one CLI click. Labels are re-resolved in the page
         # each call, so they survive re-renders.
         # A @ref is the CLI's handle — "@e5" is invalid CSS in-page — so for the fallback it is first
         # resolved to the in-page element: the CLI's `get box` for the ref, then an in-page hit-test
@@ -875,7 +876,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         if (blocked := await _gate_click(sel, selector)):
             return blocked
         if not js_fallback:
-            return await _ab("click", sel)
+            return await _plain_click(sel, selector)
         in_page = sel
         if forms.is_ref(sel):
             in_page, err = await _tag_ref(sel, selector)
@@ -892,6 +893,35 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             return clicked            # the click DID something (or we can't tell) — no second click
         dispatched = await _ab("eval", "--stdin", stdin=forms.js_click_js(in_page))
         return forms.render_js_click(dispatched, selector, clicked)
+
+    async def _plain_click(sel: str, shown: str) -> str:
+        in_page = sel
+        if forms.is_ref(sel):
+            in_page, _ = await _tag_ref(sel, shown)
+            # A failed tag still permits page-level comparison (empty selector).
+        script = forms.fingerprint_js(in_page, require_target=bool(in_page))
+
+        async def fingerprint() -> str:
+            out = await _ab("eval", "--stdin", stdin=script)
+            try:
+                data = forms.loads(out)
+            except (ValueError, TypeError):
+                return ""  # Includes empty stdout, which the runner renders as "(ok)".
+            return out if isinstance(data, dict) and "n" in data else ""
+
+        before = await fingerprint()
+        clicked = await _ab("click", sel)
+        if clicked.startswith("Error:") or not before:
+            return clicked
+        # Give asynchronous handlers time to react; stop as soon as anything changes.
+        for delay in (0.3, 0.3, 0.4):
+            await asyncio.sleep(delay)
+            after = await fingerprint()
+            if forms.fingerprint_changed(before, after):
+                return clicked
+        return (f"Clicked {shown}, but nothing on the page changed "
+                "(no new elements, focus, URL or selection change). "
+                "If you expected a change, retry with js_fallback=true.")
 
     _REF_TAG_WHY = {
         "offscreen": "its box is off-screen (or has no size)",
