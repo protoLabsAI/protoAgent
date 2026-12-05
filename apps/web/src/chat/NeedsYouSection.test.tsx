@@ -169,6 +169,31 @@ describe("the quiet-frame rows (S3a)", () => {
     } finally { await cleanup(); }
   });
 
+  it.each(["high", "normal", "low", undefined] as const)("marks only high-priority quiet decisions (%s)", async (priority) => {
+    const items = [decisionItem(decisionRow("q1")), decisionItem(decisionRow("q2", { priority }))];
+    const { section, cleanup } = await renderSection({ items });
+    try {
+      const row = section().querySelector<HTMLButtonElement>(".chat-status-row[aria-expanded]")!;
+      const cue = row.querySelector(".chat-status-row__cue")!;
+      const badges = row.querySelectorAll(".pl-badge");
+      expect(row.querySelector(".chat-status-row__text")!.textContent).toBe("Decide q2");
+      expect(row.getAttribute("aria-label")).toBe(
+        `${priority === "high" ? "High priority. " : ""}Decide q2. ${cue.textContent}`,
+      );
+      expect(badges).toHaveLength(priority === "high" ? 1 : 0);
+      if (priority === "high") {
+        expect(badges[0].textContent).toBe("high priority");
+        expect(badges[0].className).toBe("pl-badge");
+        expect(cue.previousElementSibling?.firstElementChild).toBe(badges[0]);
+        expect(cue.parentElement).toBe(row.lastElementChild);
+        expect(row.querySelector("svg, [role='alert'], hr")).toBeNull();
+      } else {
+        expect(cue.parentElement).toBe(row);
+        expect(row.children).toHaveLength(2);
+      }
+    } finally { await cleanup(); }
+  });
+
   // r3
   it("renders a waiting task as a quiet row that opens its Work detail + closes the panel, with no per-row button", async () => {
     const onNavigate = vi.fn();
