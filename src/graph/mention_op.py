@@ -506,8 +506,9 @@ async def dispatch_into_room(
     # delegations and the operator's addresses to one participant are ONE conversation on
     # its side — which is the point of #3102 calling a delegation a room address, and is
     # exactly how `acp` has behaved since `conversation_key` existed. `delegate_to` with
-    # an `item_id`/`resume_task_id`, and `background=True`, bypass this function entirely
-    # and so keep opening conversations of their own.
+    # an `item_id`/`resume_task_id` bypasses this function and keeps opening conversations
+    # of its own. `background=True` bypasses it too, but keys an `a2a` send to this same
+    # thread id itself (#5939), so it lands in this conversation on the peer.
     delegate = registry.get(target)
     if delegate is None:
         return {

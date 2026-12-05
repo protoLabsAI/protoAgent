@@ -85,6 +85,56 @@ def _live_background_job(mgr, key: str):
     return job
 
 
+def _in_flight_delegation(mgr, session: str, target: str):
+    """This chat's newest still-running background delegation to ``target``, or None (#5939).
+
+    A second request to a peer still working on the first belongs in the SAME conversation:
+    sent with ``join_task_id`` it queues behind that turn on the peer's thread (#5913) and is
+    handled next, with the first one's history, instead of opening a parallel conversation
+    that knows nothing of it. None when nothing is in flight or the store can't be read —
+    the send then continues the chat's remembered conversation instead."""
+    store = getattr(mgr, "store", None)
+    if store is None or not session:
+        return None
+    try:
+        jobs = store.list(origin_session=session, status="running", include_dismissed=True)
+    except Exception:  # noqa: BLE001 — an unreadable store must never block a send
+        return None
+    for job in jobs:  # newest first
+        if getattr(job, "subagent_type", "") == "delegate" and getattr(job, "result_author", "") == target:
+            return job
+    return None
+
+
+# How long a background delegation waits for the earlier in-flight request it follows to be
+# accepted by the peer, so it can join that request's conversation (#5939). Two requests sent
+# in the same turn would otherwise both go out before the peer named a conversation for the
+# first, and open two.
+_JOIN_ACK_WAIT_S = 30.0
+
+
+async def _peer_task_to_join(store, job_id: str, *, wait_s: float | None = None) -> str:
+    """The peer task id of background job ``job_id`` once the peer has accepted it, while it is
+    still running — or ``""`` when it settled first (its answer taught the chat's conversation
+    already), never got accepted within ``wait_s``, or can't be read."""
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + (_JOIN_ACK_WAIT_S if wait_s is None else wait_s)
+    while True:
+        try:
+            job = store.get(job_id)
+        except Exception:  # noqa: BLE001 — unreadable: send on the remembered conversation
+            return ""
+        if job is None or getattr(job, "status", "") != "running":
+            return ""
+        if getattr(job, "peer_task_id", ""):
+            return str(job.peer_task_id)
+        if time.monotonic() >= deadline:
+            return ""
+        await asyncio.sleep(0.05)
+
+
 def _release_inflight_delegation(key: str, job_id: str | None) -> None:
     """Free ``key`` once its job settles, but only if it still points at THIS job — a
     later, distinct job that reclaimed the key (same target + query) must not be cleared
@@ -174,9 +224,9 @@ def _amendment_root(store, job):
 def _amendment_preamble(target: str, amends: str) -> tuple[str, str, str]:
     """``(error, preamble, peer task id)`` for ``delegate_to(amends=<job id>)`` (#5053).
 
-    A background delegation opens its own peer context, so a peer that receives "fold this
-    in" has no way to find what "this" amends — and if the earlier request failed on its
-    side it may hold no trace of it at all. The preamble names the earlier request the way
+    A peer that receives "fold this in" needs to know which request "this" is — the same
+    conversation can hold several (#5939), and if the earlier request failed on its side it
+    may hold no trace of it at all. The preamble names the earlier request the way
     the peer knows it (its task id and our message id, from the job row) plus how that
     request stands on this side, so the peer can match it or say plainly it never had it."""
     try:
@@ -740,8 +790,9 @@ async def _dispatch_into_room(
     conversation with the operator's ``@`` addresses to the same peer, which is what
     "a delegation IS a room address" means. Every path that falls back to ``plain()`` — a
     managed-git ``item_id`` claim, a parked-task resume, a turn with no session, a room
-    write that failed — and ``background=True``, which never reaches here at all, dispatch
-    with no key and therefore open a conversation of their own.
+    write that failed — dispatch with no key and therefore open a conversation of their own.
+    ``background=True`` never reaches here, but keys its own a2a sends to the same thread
+    (``_spawn_background_delegation``, #5939), so it continues this conversation too.
     """
     async def plain() -> str:
         extra = {"fresh_session": True} if fresh_session and not resume_task_id else {}
@@ -934,6 +985,27 @@ async def _spawn_background_delegation(
     except Exception:  # noqa: BLE001 — best-effort; job still runs, drain is degraded
         session = ""
 
+    # One conversation per (chat, peer), like a foreground delegation (#5939). Background
+    # sends used to open a NEW peer conversation every time, so each request reached a peer
+    # that remembered none of the earlier ones. An a2a peer now gets the chat's thread id as
+    # its conversation key — the send continues the conversation the peer already has with
+    # this chat — and, while an earlier background request to it is still running, joins
+    # that request's task so the peer queues this one behind it on the same thread (#5913).
+    # ACP keeps its own fresh-session policy above; a managed-git ``item_id`` claim and a
+    # parked-task resume keep their own identities.
+    # ``fresh_session=True`` asks for a new conversation, so it keeps the old fresh send, as
+    # the foreground path does. The earlier in-flight request is picked HERE, at spawn, so a
+    # job only ever follows requests sent before it; whether there is a peer task to join is
+    # decided when the job runs (``_work``), after the peer has had a moment to accept it.
+    follows = None
+    if registry.get(target).type == "a2a" and session and not item_id and not resume_task_id and not fresh_session:
+        from graph.thread_ids import resolve_thread_id
+
+        extra["conversation_key"] = resolve_thread_id(None, session)
+        extra["origin_session_id"] = session
+        if not join_task_id:
+            follows = _in_flight_delegation(mgr, session, target)
+
     # Filled with this job's id right after spawn so ``_work``'s teardown frees exactly the
     # key THIS job claimed (and never one a later same-key job reclaimed).
     inflight_owner: dict[str, str] = {}
@@ -947,6 +1019,10 @@ async def _spawn_background_delegation(
         # than decided by the peer's latency.
         mark_delegation_detached()
         try:
+            if follows is not None:
+                joined = await _peer_task_to_join(mgr.store, follows.id)
+                if joined:
+                    extra["join_task_id"] = joined
             # item_id rides into the dispatch itself, so the managed-git claim/dedup
             # applies identically to background and foreground fan-out (one registry,
             # one event loop). timeout rides down the same way so a per-call override

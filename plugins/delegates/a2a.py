@@ -1380,14 +1380,20 @@ class A2aAdapter(Adapter):
                 # Whether it actually registered (a real conversation key, not a resume) is
                 # also the one thing the deadline message must not get wrong: only then is a
                 # collection left running for ``late.collect`` to deliver on its own (#3700).
-                left_pending_for_room = bool(d.conversation_key) and not resume_task_id
+                # A DETACHED delegation (background=True) carries the room's conversation key
+                # since #5939 — so its sends continue the chat's thread on the peer — but it
+                # collects its own task below (``late.collect_task``) and delivers through its
+                # job. Registering it for the room's ``late.collect`` as well would hand the
+                # same reply to the chat twice.
+                detached = _DETACHED_DELEGATION.get()
+                left_pending_for_room = bool(d.conversation_key) and not resume_task_id and not detached
                 if collecting and not left_pending_for_room:
                     # A collection that ran out of time again: a room collection may still be
                     # polling this same task, and then the answer DOES arrive on its own.
                     left_pending_for_room = conversations.pending_task_held(
                         d.name, d.url, str(resume_task_id), credential
                     )
-                if not resume_task_id:
+                if not resume_task_id and not detached:
                     conversations.remember_pending(
                         d.conversation_key,
                         d.name,
@@ -1397,8 +1403,9 @@ class A2aAdapter(Adapter):
                         credential=credential,
                         session_id=d.origin_session_id,
                     )
-                # A background (detached) delegation carries no conversation key, so the room's
-                # ``late.collect`` never runs for it — yet its caller isn't holding a turn open
+                # A background (detached) delegation is never left to the room's ``late.collect``
+                # (it may carry the chat's conversation key since #5939, but ``detached`` keeps it
+                # out of ``remember_pending`` above) — yet its caller isn't holding a turn open
                 # either, so it can afford to keep waiting. Reuse the same read-only GetTask poll
                 # (``late.collect_task``) here, up to the same bounded window, and deliver the
                 # peer's REAL reply as the job result if it finishes rather than losing it to a
@@ -1408,10 +1415,23 @@ class A2aAdapter(Adapter):
                 # an explicit ``delegate_to(timeout=N)`` is the caller's HARD cap on how long to
                 # wait, and extending past it — by up to ``_COLLECT_MAX_S`` — would silently
                 # blow that cap. When the caller set N, the deadline stands at N.
-                if _DETACHED_DELEGATION.get() and hard_deadline is None:
+                if detached and hard_deadline is None:
                     from . import late
 
                     outcome, late_text, ext_state, ext_status = await late.collect_task(d, str(task_id))
+                    if outcome == late.ANSWERED and late_text and not resume_task_id:
+                        # The turn the pointer was dropped for has now ANSWERED, so the peer's
+                        # conversation is idle again with this exchange in it: re-learn it, or
+                        # a long background job would leave the chat's next delegation to open
+                        # a fresh conversation (#5939). No-op without a conversation key.
+                        conversations.remember(
+                            d.conversation_key,
+                            d.name,
+                            d.url,
+                            str(task.get("contextId") or ""),
+                            credential,
+                            session_id=d.origin_session_id,
+                        )
                     if outcome in (late.ANSWERED, late.PARKED) and late_text:
                         return late_text
                     if outcome == late.FAILED and _is_terminal(ext_state):
