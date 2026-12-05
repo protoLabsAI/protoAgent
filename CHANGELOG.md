@@ -15,6 +15,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.0] - 2026-12-05
+
+### Added
+- **High-priority pending decisions are labelled in expanded cards (#5945).** A neutral high priority badge and accessible-name prefix make urgent waiting decisions identifiable. Refs #5870.
+
+- **Needs you highlights high-priority decisions in quiet rows (#5946).** Pending high-priority decisions show a neutral “high priority” badge before the agent and age cue, with priority included in the accessible name. Refs #5870.
+
+- **Decisions support explicit priority (#5943).** Agents can request low, normal, or high priority; pending decisions sort high first while preserving expiry and age ordering within each priority. Existing decisions default to normal. Refs #5870.
+
+### Fixed
+- **Restart when idle now also waits for busy fleet members, and names them (#5944).** A hub restart stops every running local member, but the idle check only looked at the hub's own chat turns, background jobs and coder dispatches — so Settings → Restart when idle, `GET /api/restart/readiness` and the agent's `self_restart` could cut a member off mid-reply. The readiness check now asks each running local member for its own readiness (concurrently, about a second at most) and lists `<member> is busy`, or `<member> could not be checked` when a member doesn't answer. Remote members, stopped members, and fleets kept up with `PROTOAGENT_FLEET_KEEP_MEMBERS_ON_EXIT` are not waited on. Refs #5941.
+
+- **Background delegations from one chat now continue one conversation with the delegate (#5940).** Every `delegate_to(background=True)` used to open a brand-new conversation on the peer, so each request reached a delegate that remembered none of the earlier ones. In one chat, projectManager described the same watch two ways, then rewrote it and dropped a release check it had set up a request earlier. A background request to an `a2a` delegate now continues the conversation that chat already has with it. If an earlier request is still running, the new one queues behind it in the same conversation and is handled next, and each job still gets its own reply. A long background job collected after its poll window is delivered once, by its job, and the conversation is kept for the next request.
+
+- **A background agent's reply no longer shows up twice in chat (#5935).** When a delegate answered in the background, the chat showed its reply (and the lead's next ask) live, then drew the same messages again under new ids once it re-read the conversation from the server. A rebuilt reply now takes the id its live copy already has, so the two collapse into one bubble.
+
+- **Browser clicks report when nothing changed (#5937).** Plain clicks now compare page and target state after a brief wait and suggest `js_fallback=true` when no change is detected, instead of passing through misleading CLI success text.
+
+- **`browser_click` runs its JS fallback on a snapshot `@ref` (#5936).** `js_fallback=true` used to refuse every `@eN` ref, so a custom-element row with no usable CSS selector (Square's MARKET-ROW service and staff options) couldn't be re-clicked in-page. The ref is now resolved to its in-page element (the CLI's box for the ref, then a shadow-root-aware hit-test that marks the element), and the fingerprint → CLI click → in-page click flow runs on it. A ref that is off-screen or covered returns an Error that says so and suggests scrolling it into view and taking a fresh snapshot. The fingerprint now also reads the target's `aria-selected`, `aria-checked` and `aria-pressed`, so a row whose selection changed counts as a working click.
+
+- **Plugin devkit identifies bundled plugins when file access is refused (#5938).** The error now gives the bundled source path, points to core file tools for reading and a protoAgent PR for changes, instead of suggesting a duplicate scaffold or an incorrect ID. Devkit file access remains limited to scaffolded or installed plugins.
+
+- **A chat turn a restart cut off now ends with a visible notice (#5942).** Boot reconciliation appends an answer to each turn it fails: "A restart cut this turn off. Its last tool calls may or may not have run, so check their results before repeating them." Anything the turn had already written stays. In the console, that turn's unfinished tool cards now read stopped instead of showing a ✓ for calls that never returned. Other failed turns look the same as before. Refs #5832.
+
 ## [0.266.1] - 2026-12-03
 
 ### Fixed

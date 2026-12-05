@@ -1,5 +1,21 @@
 [
   {
+    "version": "v0.267.0",
+    "date": "2026-12-05",
+    "changes": [
+      "High-priority pending decisions are labelled in expanded cards (#5945).",
+      "Needs you highlights high-priority decisions in quiet rows (#5946).",
+      "Decisions support explicit priority (#5943).",
+      "Restart when idle now also waits for busy fleet members, and names them (#5944).",
+      "Background delegations from one chat now continue one conversation with the delegate (#5940).",
+      "A background agent's reply no longer shows up twice in chat (#5935).",
+      "Browser clicks report when nothing changed (#5937).",
+      "browser_click runs its JS fallback on a snapshot @ref (#5936).",
+      "Plugin devkit identifies bundled plugins when file access is refused (#5938).",
+      "A chat turn a restart cut off now ends with a visible notice (#5942)."
+    ]
+  },
+  {
     "version": "v0.266.1",
     "date": "2026-12-03",
     "changes": [
