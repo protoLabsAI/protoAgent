@@ -256,6 +256,74 @@ def test_file_tools_roundtrip_and_fence(tmp_path):
     assert "✗" in tools["plugin_list_files"].invoke({"plugin_id": "no-such-plugin"})
 
 
+@pytest.mark.parametrize("folder", ["agent_browser", "agent-browser"])
+def test_file_tools_explain_bundled_plugins_without_granting_access(monkeypatch, tmp_path, folder):
+    from graph.plugins import installer
+
+    mod = _load_devkit_module(tmp_path)
+    bundled = tmp_path / "bundled"
+    pdir = bundled / folder
+    pdir.mkdir(parents=True)
+    (pdir / "protoagent.plugin.yaml").write_text("id: agent_browser\nname: Agent Browser\nversion: 1.0.0\n")
+    source = pdir / "__init__.py"
+    source.write_text("# bundled source\n")
+    monkeypatch.setattr(installer, "bundled_plugins_dir", lambda: bundled)
+    monkeypatch.setattr(mod.scaffold, "live_plugins_dir", lambda: tmp_path / "live")
+
+    with pytest.raises(ValueError, match="bundled with protoAgent"):
+        mod._plugin_dir("agent_browser", None)
+    tools = {t.name: t for t in mod._build_file_tools(None)}
+    for name, args in (
+        ("plugin_list_files", {}),
+        ("plugin_read_file", {"path": "__init__.py"}),
+        ("plugin_write_file", {"path": "__init__.py", "content": "overwritten"}),
+        ("plugin_write_file", {"path": "new.txt", "content": "created"}),
+    ):
+        msg = tools[name].invoke({"plugin_id": "agent_browser", **args})
+        assert msg.startswith("✗")
+        assert "bundled with protoAgent" in msg and str(pdir) in msg
+        assert "not in the plugins dir" in msg
+        assert "only reach plugins scaffolded or installed into the plugins dir" in msg
+        assert "core file tools" in msg and "protoAgent PR" in msg
+        assert "scaffold_plugin" not in msg and "check the id" not in msg
+    assert source.read_text() == "# bundled source\n"
+    assert not (pdir / "new.txt").exists()
+
+    # An installed copy still takes precedence over the bundled diagnostic.
+    live = tmp_path / "live" / "agent_browser"
+    live.mkdir(parents=True)
+    (live / "protoagent.plugin.yaml").write_text("id: agent_browser\n")
+    assert mod._plugin_dir("agent_browser", None) == live.resolve()
+    assert tools["plugin_write_file"].invoke(
+        {"plugin_id": "agent_browser", "path": "notes.txt", "content": "installed"}
+    ).startswith("✓")
+    assert tools["plugin_read_file"].invoke(
+        {"plugin_id": "agent_browser", "path": "notes.txt"}
+    ) == "installed"
+    assert "notes.txt" in tools["plugin_list_files"].invoke({"plugin_id": "agent_browser"})
+
+
+@pytest.mark.parametrize("broken_lookup", [False, True])
+def test_file_tools_keep_not_found_message_when_bundled_lookup_misses(monkeypatch, tmp_path, broken_lookup):
+    from graph.plugins import installer
+
+    mod = _load_devkit_module(tmp_path)
+
+    def bundled_dir():
+        if broken_lookup:
+            raise RuntimeError("broken instance path")
+        return tmp_path / "bundled"
+
+    monkeypatch.setattr(installer, "bundled_plugins_dir", bundled_dir)
+    monkeypatch.setattr(mod.scaffold, "live_plugins_dir", lambda: tmp_path / "live")
+    expected = "no plugin 'missing' in the plugins dir — scaffold_plugin creates one, or check the id"
+    with pytest.raises(ValueError) as exc:
+        mod._plugin_dir("missing", None)
+    assert str(exc.value) == expected
+    tools = {t.name: t for t in mod._build_file_tools(None)}
+    assert tools["plugin_list_files"].invoke({"plugin_id": "missing"}) == f"✗ {expected}"
+
+
 def test_plugin_read_file_paginates_by_line(tmp_path):
     """plugin_read_file offset/limit (#2840) — line-addressed pagination matching
     core read_file (#2709): defaults return a small file whole, an explicit window

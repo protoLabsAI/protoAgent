@@ -152,6 +152,22 @@ def _plugin_dir(pid: str, target_dir: str | None) -> Path:
             continue
         if (cand / "protoagent.plugin.yaml").is_file():
             return cand
+    bundled_source = None
+    try:
+        from graph.plugins import installer
+
+        if installer._is_builtin(pid):
+            manifest = installer._bundled_index().get(pid)
+            bundled_source = manifest.path if manifest else installer.bundled_plugins_dir() / pid
+    except Exception:  # noqa: BLE001 — lookup failures must preserve the not-found error
+        pass
+    if bundled_source is not None:
+        raise ValueError(
+            f"plugin {pid!r} is bundled with protoAgent (not in the plugins dir). "
+            "The devkit file tools only reach plugins scaffolded or installed into the plugins dir. "
+            f"Bundled source: {bundled_source}. Read it with the core file tools; "
+            "changes to a bundled plugin go through a protoAgent PR."
+        )
     raise ValueError(f"no plugin {pid!r} in the plugins dir — scaffold_plugin creates one, or check the id")
 
 
