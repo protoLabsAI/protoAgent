@@ -22,6 +22,7 @@ import {
   localTurnIds,
   messagesFromDurableTurn,
   parseServerInstant,
+  RESTART_INTERRUPTED_TEXT,
   pinParkedSessions,
   reconcileServerTurns,
   sessionFromDurableTurns,
@@ -1346,6 +1347,62 @@ describe("a stopped (canceled) durable turn (#4076)", () => {
   it("a completed turn never carries the stopped marker", () => {
     const assistant = messagesFromDurableTurn(turn()).find((m) => m.role === "assistant");
     expect(assistant?.stopped).toBeUndefined();
+  });
+});
+
+describe("a durable turn a restart cut off (#5832)", () => {
+  const NOTICE =
+    "A restart cut this turn off. Its last tool calls may or may not have run, so check their results before repeating them.";
+  const failedTurn = (statusText: string, artifacts: DurableChatTurn["artifacts"]) =>
+    turn({
+      state: "TASK_STATE_FAILED",
+      status: { state: "TASK_STATE_FAILED", message: { role: "ROLE_AGENT", parts: [{ text: statusText }] } } as DurableChatTurn["status"],
+      text: (artifacts ?? []).map((a) => (a.parts ?? []).map((p) => p.text ?? "").join("")).join("\n\n"),
+      artifacts,
+      history: [
+        { role: "ROLE_USER", parts: [{ text: "Refactor the store" }] },
+        { role: "ROLE_AGENT", parts: [], metadata: { [TOOL]: { toolCallId: "c1", name: "read_file", phase: "started", args: "{}" } } },
+        { role: "ROLE_AGENT", parts: [], metadata: { [TOOL]: { toolCallId: "c1", name: "read_file", phase: "completed", result: "ok" } } },
+        // The restart killed the runner mid-call: a start frame, never a completion.
+        { role: "ROLE_AGENT", parts: [], metadata: { [TOOL]: { toolCallId: "c2", name: "write_file", phase: "started", args: "{}" } } },
+      ],
+    });
+
+  it("shows the restart notice and reads the unfinished call as stopped, not ✓ done", () => {
+    const assistant = messagesFromDurableTurn(
+      failedTurn(RESTART_INTERRUPTED_TEXT, [{ parts: [{ text: NOTICE }] }]),
+    ).find((m) => m.role === "assistant");
+    expect(assistant?.status).toBe("error");
+    expect(assistant?.content).toContain(NOTICE);
+    expect(assistant?.toolCalls).toMatchObject([
+      { id: "c1", name: "read_file", status: "done" },
+      { id: "c2", name: "write_file", status: "done", stopped: true },
+    ]);
+    expect(assistant?.toolCalls?.[0].stopped).toBeUndefined();
+  });
+
+  it("keeps a partial answer ahead of the notice", () => {
+    const assistant = messagesFromDurableTurn(
+      failedTurn(RESTART_INTERRUPTED_TEXT, [
+        { parts: [{ text: "Half an answer" }] },
+        { parts: [{ text: NOTICE }] },
+      ]),
+    ).find((m) => m.role === "assistant");
+    expect(assistant?.content).toContain("Half an answer");
+    expect(assistant?.content).toContain(NOTICE);
+    expect(assistant?.content.indexOf("Half an answer")).toBeLessThan(assistant?.content.indexOf(NOTICE) ?? -1);
+  });
+
+  it("any other failed turn still marks its running cards done, as before", () => {
+    const assistant = messagesFromDurableTurn(
+      failedTurn("Model gateway returned 500", [{ parts: [{ text: "partial" }] }]),
+    ).find((m) => m.role === "assistant");
+    expect(assistant?.status).toBe("error");
+    expect(assistant?.toolCalls).toMatchObject([
+      { id: "c1", status: "done" },
+      { id: "c2", status: "done" },
+    ]);
+    expect(assistant?.toolCalls?.some((c) => c.stopped)).toBe(false);
   });
 });
 

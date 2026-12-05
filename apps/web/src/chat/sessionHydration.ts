@@ -117,6 +117,15 @@ function titleFromPrompt(prompt: string): string {
   return text.length > 52 ? `${text.slice(0, 49)}...` : text;
 }
 
+/** The status text boot reconciliation fails a restart-killed task with — mirrors the
+ *  server's `RESTART_INTERRUPTED_TEXT` (a2a_impl/stores.py) exactly. */
+export const RESTART_INTERRUPTED_TEXT = "Task interrupted by an agent restart; its runner did not survive.";
+
+/** A FAILED turn whose runner a restart killed (#5832), not one that failed on its own. */
+function isRestartFailed(turn: DurableChatTurn): boolean {
+  return isTaskFailed(turn.state) && textFromParts(turn.status?.message?.parts).trim() === RESTART_INTERRUPTED_TEXT;
+}
+
 /** Pure conversion of one task into the prompt, the interjections the agent read
  *  mid-turn, and the answer. */
 export function messagesFromDurableTurn(turn: DurableChatTurn): ChatMessage[] {
@@ -271,14 +280,24 @@ export function messagesFromDurableTurn(turn: DurableChatTurn): ChatMessage[] {
       ? // A STOPPED turn (#4076): a neutral "Stopped" bubble whose unfinished cards read
         // stopped — not an error, and not a ✓ on a call that never returned.
         { ...stopBubble(assistant), ...(repliedAt !== undefined ? { createdAt: repliedAt } : {}) }
-      : {
-          ...assistant,
-          ...(repliedAt !== undefined ? { createdAt: repliedAt } : {}),
-          status: isTaskFailed(turn.state) ? "error" : "done",
-          toolCalls: assistant.toolCalls?.map((call) =>
-            call.status === "running" ? { ...call, status: "done" as const } : call,
-          ),
-        };
+      : isRestartFailed(turn)
+        ? // A turn a RESTART cut off (#5832): still failed, but its unfinished cards read
+          // stopped like a canceled turn's — their calls may never have returned, so no ✓.
+          // The server's notice artifact lands in the bubble through `turn.text` below.
+          {
+            ...assistant,
+            ...(repliedAt !== undefined ? { createdAt: repliedAt } : {}),
+            status: "error",
+            toolCalls: stopBubble(assistant).toolCalls,
+          }
+        : {
+            ...assistant,
+            ...(repliedAt !== undefined ? { createdAt: repliedAt } : {}),
+            status: isTaskFailed(turn.state) ? "error" : "done",
+            toolCalls: assistant.toolCalls?.map((call) =>
+              call.status === "running" ? { ...call, status: "done" as const } : call,
+            ),
+          };
     // ChatMessageView draws a parts-bearing bubble FROM its ordered parts and only
     // falls back to `content` when there are none — so a completed multi-part turn
     // (tool cards/components + reply) whose answer text landed only in flat

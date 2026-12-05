@@ -405,6 +405,83 @@ async def test_reconcile_is_idempotent(tmp_path):
     await engine.dispose()
 
 
+def _artifact_texts(task) -> list[tuple[str, str]]:
+    return [(a.artifact_id, "".join(p.text for p in a.parts)) for a in task.artifacts]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_appends_restart_notice_after_existing_artifacts(tmp_path):
+    """A failed turn ends on the restart notice; what it already streamed stays, in order (#5832)."""
+    from a2a.types import a2a_pb2
+
+    from a2a_impl.stores import RESTART_NOTICE_TEXT
+
+    store, engine, ctx = await _seed_states(tmp_path)
+    await store.save(
+        a2a_pb2.Task(
+            id="partial",
+            context_id="c",
+            status=a2a_pb2.TaskStatus(state=a2a_pb2.TASK_STATE_WORKING),
+            artifacts=[
+                a2a_pb2.Artifact(artifact_id="partial-answer", parts=[a2a_pb2.Part(text="half an answer")]),
+                a2a_pb2.Artifact(artifact_id="chart", parts=[a2a_pb2.Part(text="a chart")]),
+            ],
+        ),
+        ctx,
+    )
+    assert await reconcile_interrupted_tasks(engine) == 3
+
+    partial = await store.get("partial", ctx)
+    assert partial.status.state == a2a_pb2.TASK_STATE_FAILED
+    assert _artifact_texts(partial) == [
+        ("partial-answer", "half an answer"),
+        ("chart", "a chart"),
+        ("partial-restart-notice", RESTART_NOTICE_TEXT),
+    ]
+    for tid in ("submitted", "working"):
+        task = await store.get(tid, ctx)
+        assert task.status.state == a2a_pb2.TASK_STATE_FAILED
+        assert _artifact_texts(task) == [(f"{tid}-restart-notice", RESTART_NOTICE_TEXT)]
+    assert RESTART_NOTICE_TEXT == (
+        "A restart cut this turn off. Its last tool calls may or may not have run, "
+        "so check their results before repeating them."
+    )
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_notice_skips_paused_completed_and_spared(tmp_path):
+    """input_required, completed and spared ids keep their state and get no notice (#5832)."""
+    from a2a.types import a2a_pb2
+
+    store, engine, ctx = await _seed_states(tmp_path)
+    assert await reconcile_interrupted_tasks(engine, spare_task_ids=["working"]) == 1
+
+    assert (await store.get("working", ctx)).status.state == a2a_pb2.TASK_STATE_WORKING
+    assert (await store.get("waiting", ctx)).status.state == a2a_pb2.TASK_STATE_INPUT_REQUIRED
+    assert (await store.get("done", ctx)).status.state == a2a_pb2.TASK_STATE_COMPLETED
+    for tid in ("working", "waiting", "done"):
+        assert _artifact_texts(await store.get(tid, ctx)) == [], tid
+    assert len((await store.get("submitted", ctx)).artifacts) == 1
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_twice_adds_the_notice_once(tmp_path):
+    """A second boot pass leaves the failed turn's single notice alone (#5832)."""
+    from a2a_impl.stores import _with_restart_notice
+
+    store, engine, ctx = await _seed_states(tmp_path)
+    await reconcile_interrupted_tasks(engine)
+    assert await reconcile_interrupted_tasks(engine) == 0
+    for tid in ("submitted", "working"):
+        assert len((await store.get(tid, ctx)).artifacts) == 1, tid
+    # And the append itself is idempotent on an already-noticed list.
+    once = _with_restart_notice("t", [{"artifactId": "t-answer", "parts": [{"text": "x"}]}])
+    assert _with_restart_notice("t", once) == once
+    await engine.dispose()
+
+
 @pytest.mark.asyncio
 async def test_initialize_reconciles_before_sweep(tmp_path):
     """initialize_a2a_stores fails interrupted tasks at boot so they surface as
