@@ -1,9 +1,6 @@
-"""Restart when idle waits for busy fleet members and names them (#5941).
-
-A hub restart runs ``supervisor.shutdown_all()``, which stops every running local member,
-so ``restart_readiness()`` (operator_api/runtime_routes) also reads each running local
-member's own ``/api/restart/readiness``. Members are faked at the HTTP boundary
-(``httpx.get``); the hub fleet registry is faked at the supervisor seams the check reads."""
+"""Restart when idle waits for busy fleet members and names them (#5941): restart_readiness()
+reads each running local member's /api/restart/readiness. Members are faked at the HTTP
+boundary (httpx.get); the hub fleet registry at the supervisor seams the check reads."""
 
 from __future__ import annotations
 
@@ -81,18 +78,10 @@ def test_busy_member_is_named_by_label(hub):
 
     assert result["idle"] is False
     assert result["busy"] == ["Job Coach is busy"]
-    assert not any("jobCoach-2e97" in line for line in result["busy"])  # never the slug
     url, headers, timeout = hub.calls[0]
     assert url == "http://127.0.0.1:7873/api/restart/readiness"
     assert headers == {"authorization": f"Bearer {_TOKEN}"}
     assert timeout <= 1.0
-
-
-def test_member_without_label_falls_back_to_its_name(hub):
-    _run(hub, "designSystem-9062", 102, 7874)
-    hub.answers[7874] = {"idle": False}
-
-    assert runtime_routes.restart_readiness()["busy"] == ["designSystem is busy"]
 
 
 @pytest.mark.parametrize(
@@ -198,28 +187,22 @@ def test_members_are_read_concurrently(hub):
 
 def test_mixed_members_list_each_busy_one(hub):
     _run(hub, "jobCoach-2e97", 101, 7873)
-    _run(hub, "designSystem-9062", 102, 7874)
+    _run(hub, "designSystem-9062", 102, 7874)  # no label → falls back to its name
     _run(hub, "managingEditor-c042", 103, 7880)
     hub.answers[7873] = {"idle": False}
+    hub.answers[7874] = {"idle": False}
     hub.answers[7880] = httpx.ReadTimeout("slow")
 
     busy = runtime_routes.restart_readiness()["busy"]
 
-    assert sorted(busy) == ["Job Coach is busy", "Managing Editor could not be checked"]
+    assert sorted(busy) == [
+        "Job Coach is busy",
+        "Managing Editor could not be checked",
+        "designSystem is busy",
+    ]
 
 
-def test_readiness_route_names_the_busy_member(hub):
-    _run(hub, "jobCoach-2e97", 101, 7873)
-    hub.answers[7873] = {"idle": False}
-    app = FastAPI()
-    runtime_routes.register_runtime_control_routes(app)
-
-    data = TestClient(app).get("/api/restart/readiness").json()
-
-    assert data["idle"] is False and data["busy"] == ["Job Coach is busy"]
-
-
-def test_when_idle_restart_409s_naming_the_busy_member(hub, monkeypatch):
+def test_routes_name_the_busy_member_and_when_idle_restart_409s(hub, monkeypatch):
     from observability.audit import audit_logger
 
     monkeypatch.setattr(audit_logger, "log", lambda **_kw: None)
@@ -228,7 +211,11 @@ def test_when_idle_restart_409s_naming_the_busy_member(hub, monkeypatch):
     app = FastAPI()
     runtime_routes.register_runtime_control_routes(app)
 
-    response = TestClient(app).post("/api/restart", json={"when_idle": True, "reason": "settings"})
+    client = TestClient(app)
+    data = client.get("/api/restart/readiness").json()
+    assert data["idle"] is False and data["busy"] == ["Job Coach is busy"]
+
+    response = client.post("/api/restart", json={"when_idle": True, "reason": "settings"})
 
     assert response.status_code == 409
     assert "Job Coach is busy" in response.json()["detail"]
