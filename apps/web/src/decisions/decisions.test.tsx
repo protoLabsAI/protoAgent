@@ -645,6 +645,38 @@ describe("useDecisions store", () => {
 
 // ── DecisionCard ──────────────────────────────────────────────────────────────────────────
 describe("DecisionCard", () => {
+  it.each(["high", "normal", "low", undefined] as const)("labels only high-priority pending decisions (priority=%s)", async (priority) => {
+    await renderNode(<DecisionCard decision={decision("a", { priority })} onAnswer={vi.fn()} />);
+    const article = document.querySelector("article")!;
+    const meta = article.firstElementChild!;
+    const badges = meta.querySelectorAll(".pl-badge");
+    expect(badges).toHaveLength(priority === "high" ? 1 : 0);
+    expect(article.getAttribute("aria-label")).toBe(
+      `${priority === "high" ? "High priority. " : ""}protoEngineer: Merge the release?`,
+    );
+    if (priority === "high") {
+      const badge = badges[0];
+      expect(badge.textContent).toBe("high priority");
+      expect(meta.lastElementChild).toBe(badge);
+      expect(badge.previousElementSibling?.textContent).toMatch(/^asked /);
+      expect(badge.closest('[aria-hidden="true"]')).toBeNull();
+      // Same unadorned neutral primitive as the existing suggested badge.
+      const suggested = [...article.querySelectorAll(".pl-badge")].find((el) => el.textContent === "suggested")!;
+      expect(badge.className).toBe(suggested.className);
+      expect(badge.children).toHaveLength(0);
+    }
+  });
+
+  it.each(["answered", "expired", "withdrawn", "cancelled"] as const)("removes high priority when a pending decision becomes %s", async (state) => {
+    const row = decision("a", { priority: "high" });
+    await renderNode(<DecisionCard decision={row} onAnswer={vi.fn()} />);
+    await renderNode(<DecisionCard decision={{ ...row, state }} onAnswer={vi.fn()} />);
+    const article = document.querySelector("article")!;
+    expect(article.textContent).not.toContain("high priority");
+    expect(article.firstElementChild!.querySelectorAll(".pl-badge")).toHaveLength(0);
+    expect(article.getAttribute("aria-label")).toBe("protoEngineer: Merge the release?");
+  });
+
   it("renders a pending decision: sm options, recommended primary + suggested, never danger", async () => {
     await renderNode(<DecisionCard decision={decision("a")} onAnswer={vi.fn()} />);
     const merge = buttons().find((b) => b.textContent?.includes("Merge with the WARN"));
