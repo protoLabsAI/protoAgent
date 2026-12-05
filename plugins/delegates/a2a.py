@@ -1403,8 +1403,9 @@ class A2aAdapter(Adapter):
                         credential=credential,
                         session_id=d.origin_session_id,
                     )
-                # A background (detached) delegation carries no conversation key, so the room's
-                # ``late.collect`` never runs for it — yet its caller isn't holding a turn open
+                # A background (detached) delegation is never left to the room's ``late.collect``
+                # (it may carry the chat's conversation key since #5939, but ``detached`` keeps it
+                # out of ``remember_pending`` above) — yet its caller isn't holding a turn open
                 # either, so it can afford to keep waiting. Reuse the same read-only GetTask poll
                 # (``late.collect_task``) here, up to the same bounded window, and deliver the
                 # peer's REAL reply as the job result if it finishes rather than losing it to a

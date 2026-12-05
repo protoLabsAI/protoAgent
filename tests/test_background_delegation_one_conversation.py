@@ -1,22 +1,14 @@
 """Background delegations from one chat continue ONE conversation on the peer (#5939).
 
-The incident (2026-12-05, hub → projectManager): one chat sent projectManager six
-background delegations in a row. Each opened a NEW A2A context on the peer, so every
-request reached a projectManager that remembered none of the earlier ones — it described
-the same watch two ways, and when asked to update it, rewrote it and dropped the release
-check the earlier request had set up.
+The incident (2026-12-05, hub → projectManager): six background delegations from one chat
+opened six peer contexts, so each request reached a projectManager that remembered none of
+the earlier ones — it rewrote a watch and dropped the release check it had set up.
 
-These drive the real path (``delegate_to(background=True)`` → ``BackgroundManager`` → the
-A2A adapter) against a fake peer that, like a protoAgent peer, runs one turn per context at
-a time and queues a second message on a busy context behind the running turn. They pin that:
-
-* a second background request from the same chat continues the first one's conversation;
-* one sent while the first is still running joins it and runs after it — never beside it —
-  and each job still gets its OWN reply;
-* a request from a different chat gets a different conversation;
-* a background job that outlives its poll window and is collected late is not also handed
-  to the room's late collection (one reply, delivered once), and its conversation is
-  remembered again once it answers.
+Driven through ``delegate_to(background=True)`` → ``BackgroundManager`` → the A2A adapter
+against a fake peer that, like protoAgent, runs one turn per context and queues the rest.
+Pinned: a later request continues the chat's conversation (not another chat's, not with
+``fresh_session``); one sent while the first runs, or back to back, queues behind it and
+gets its own reply; a late-collected job is delivered once and keeps the conversation.
 """
 
 from __future__ import annotations
@@ -124,9 +116,9 @@ def wire(monkeypatch, tmp_path):
     conversations.reset()
 
 
-async def _send(delegate_to, query: str, *, session: str = "s-hub") -> str:
+async def _send(delegate_to, query: str, *, session: str = "s-hub", **kw) -> str:
     out = await delegate_to.coroutine(
-        target="projectManager", query=query, background=True, state={"session_id": session}
+        target="projectManager", query=query, background=True, state={"session_id": session}, **kw
     )
     assert "job `" in out, out
     return out.split("job `", 1)[1].split("`", 1)[0]
@@ -153,20 +145,23 @@ async def _acknowledged(store: BackgroundStore, job_id: str, timeout: float = 5.
     raise AssertionError(f"{job_id} was never acknowledged by the peer")
 
 
-def test_a_second_request_continues_the_first_ones_conversation(wire):
+@pytest.mark.parametrize(("second", "same"), [
+    ({}, True),  # the same chat continues the conversation
+    ({"session": "s-other"}, False),  # another chat has its own
+    ({"fresh_session": True}, False),  # an explicit fresh session opens a new one
+])
+def test_a_later_request_continues_the_chats_conversation(wire, second, same):
     mgr, install = wire
     peer = SerialPeer({"FIRST": (1, 0.01), "SECOND": (1, 0.01)})
     delegate_to = install(peer)
 
     async def run():
-        first = await _send(delegate_to, "FIRST: set up the merge watch")
-        assert (await _settled(mgr.store, first)).status == "completed"
-        second = await _send(delegate_to, "SECOND: add a release check to that watch")
-        assert (await _settled(mgr.store, second)).status == "completed"
+        await _settled(mgr.store, await _send(delegate_to, "FIRST: set up the merge watch"))
+        await _settled(mgr.store, await _send(delegate_to, "SECOND: add a release check", **second))
 
     asyncio.run(run())
-    assert peer.context_of("SECOND") == peer.context_of("FIRST")
-    assert peer.received[1]["message"]["contextId"] == peer.context_of("FIRST")
+    assert (peer.context_of("SECOND") == peer.context_of("FIRST")) is same
+    assert ("contextId" in peer.received[-1]["message"]) is same
 
 
 def test_a_request_sent_while_the_first_runs_queues_behind_it_and_gets_its_own_reply(wire):
@@ -179,6 +174,9 @@ def test_a_request_sent_while_the_first_runs_queues_behind_it_and_gets_its_own_r
         first = await _send(delegate_to, "FIRST: card the defect")
         await _acknowledged(mgr.store, first)
         second = await _send(delegate_to, "SECOND: also cover plugin_read_file")
+        # The case under test: the first request is still running when the second is sent.
+        assert mgr.store.get(first).status == "running"
+        assert "t-FIRST" in peer.running
         return await _settled(mgr.store, first), await _settled(mgr.store, second)
 
     first_job, second_job = asyncio.run(run())
@@ -190,19 +188,23 @@ def test_a_request_sent_while_the_first_runs_queues_behind_it_and_gets_its_own_r
     assert "t-SECOND done" in second_job.result and "t-FIRST" not in second_job.result
 
 
-def test_a_different_chat_gets_a_different_conversation(wire):
+def test_two_requests_sent_back_to_back_share_one_conversation(wire):
+    """Both sent in one turn, before the peer has accepted the first or named a conversation
+    for it: the second waits for the first to be accepted, then joins it."""
     mgr, install = wire
-    peer = SerialPeer({"FIRST": (1, 0.01), "OTHER": (1, 0.01)})
+    peer = SerialPeer({"FIRST": (4, 0.1), "SECOND": (1, 0.01)})
     delegate_to = install(peer)
 
     async def run():
-        first = await _send(delegate_to, "FIRST: from chat one", session="s-one")
-        await _settled(mgr.store, first)
-        other = await _send(delegate_to, "OTHER: from chat two", session="s-two")
-        await _settled(mgr.store, other)
+        first = await _send(delegate_to, "FIRST: card the defect")
+        second = await _send(delegate_to, "SECOND: and the other one")
+        return await _settled(mgr.store, first), await _settled(mgr.store, second)
 
-    asyncio.run(run())
-    assert peer.context_of("OTHER") != peer.context_of("FIRST")
+    first_job, second_job = asyncio.run(run())
+    assert peer.context_of("SECOND") == peer.context_of("FIRST")
+    assert peer.max_concurrent == 1
+    assert peer.order == ["t-FIRST", "t-SECOND"]
+    assert "t-FIRST done" in first_job.result and "t-SECOND done" in second_job.result
 
 
 def test_a_late_collected_job_is_delivered_once_and_keeps_the_conversation(wire, monkeypatch):
