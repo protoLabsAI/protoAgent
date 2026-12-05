@@ -2403,21 +2403,109 @@ async def test_js_fallback_resolves_a_label_through_the_shared_locator(monkeypat
     assert out == "Clicked Enter manually (JS fallback)"  # reported by the model's label
 
 
-async def test_js_fallback_refuses_a_ref_without_running_the_cli(monkeypatch):
-    """#4032 review: with `js_fallback` a `@ref` was silently a no-op — the fallback dispatches
-    the click via an in-page document.querySelector where "@e5" is invalid CSS and throws, the
-    throw was swallowed as 'not-found', and the CLI's ordinary success text still stood, so the
-    model believed a fallback ran that didn't. A ref is now refused up front (as browser_select
-    / browser_upload / browser_form_read refuse refs), before ANY subprocess."""
-    rec = []
-    monkeypatch.setattr(tools.subprocess, "Popen", fake_popen(out="(ok)", record=rec))
+_BOX = b'{"success":true,"data":{"x":10,"y":20,"width":200,"height":40}}'
+
+
+def _ref_fallback_popen(evals, record, procs, *, box=_BOX, box_err=b"", box_rc=0, jsclick=b'{"ok":true}'):
+    """A scripted CLI for ``browser_click(@ref, js_fallback=True)``: `--json get box` returns
+    ``box``; the Nth `eval --stdin` returns ``evals[N]`` (tag, fingerprint-before,
+    fingerprint-after) while any remain, then ``jsclick``; `click` returns ``(ok)``."""
+    state = {"evals": 0}
+
+    def _popen(argv, **kw):
+        record.append(list(argv))
+        if argv[1:2] == ["eval"]:
+            i = state["evals"]
+            state["evals"] += 1
+            p = _FakeProc(argv, out=evals[i] if i < len(evals) else jsclick)
+        elif argv[1:4] == ["--json", "get", "box"]:
+            p = _FakeProc(argv, out=box, err=box_err, rc=box_rc)
+        else:
+            p = _FakeProc(argv, out=b"(ok)")
+        procs.append(p)
+        return p
+
+    return _popen
+
+
+async def test_js_fallback_on_a_ref_resolves_it_in_page_and_dispatches(monkeypatch):
+    """A `@ref` (a MARKET-ROW custom element on Square) is resolved to its in-page element —
+    `get box`, then a hit-test that marks it `data-ab-click` — and the fingerprint and the
+    in-page click address that marker while the CLI click keeps the ref."""
+    rec, procs = [], []
+    fp = b'{"n":100,"ae":"BODY#.:","exp":"","sel":"false","chk":"","prs":""}'
+    monkeypatch.setattr(tools.subprocess, "Popen", _ref_fallback_popen([b'{"ok":true}', fp, fp], rec, procs))
     out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": True})
-    assert out.startswith("Error:") and "@ref" in out
-    assert rec == []  # a ref can't drive an in-page click — refuse before the CLI runs
-    # but the SAME ref still clicks fine on the plain CLI path (js_fallback off), unchanged
+    assert out == "Clicked @e5 (JS fallback)"
+    assert rec[0] == ["ab", "--json", "get", "box", "@e5"]
+    assert [a[1] for a in rec[1:]] == ["eval", "eval", "click", "eval", "eval"]
+    assert rec[3] == ["ab", "click", "@e5"]  # the CLI click still uses the ref
+    tag_js = procs[1].stdin.getvalue().decode()
+    assert "elementFromPoint" in tag_js and "shadowRoot" in tag_js and "data-ab-click" in tag_js
+    token = re.search(r'TOKEN = "([0-9a-f]+)"', tag_js).group(1)
+    marker = json.dumps(f'[data-ab-click="{token}"]')
+    for i in (2, 4, 5):  # fingerprint-before, fingerprint-after, js-click — all on the marker
+        js = procs[i].stdin.getvalue().decode()
+        assert marker in js and "@e5" not in js
+    assert "el.click()" in procs[5].stdin.getvalue().decode()
+
+
+async def test_js_fallback_on_a_ref_does_not_dispatch_when_the_click_worked(monkeypatch):
+    rec, procs = [], []
+    before = b'{"n":100,"ae":"","exp":"","sel":"","chk":"","prs":""}'
+    after = b'{"n":120,"ae":"","exp":"","sel":"","chk":"","prs":""}'
+    monkeypatch.setattr(tools.subprocess, "Popen", _ref_fallback_popen([b'{"ok":true}', before, after], rec, procs))
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": True})
+    assert out == "(ok)"
+    assert [a[1] for a in rec] == ["--json", "eval", "eval", "click", "eval"]  # no in-page click
+    assert not any("el.click()" in p.stdin.getvalue().decode() for p in procs if p.stdin is not None)
+
+
+async def test_js_fallback_aria_selected_flip_counts_as_a_change(monkeypatch):
+    """A row whose aria-selected flips false→true DID something — no second click."""
+    rec, procs = [], []
+    before = b'{"n":100,"ae":"","exp":"","sel":"false","chk":"","prs":""}'
+    after = b'{"n":100,"ae":"","exp":"","sel":"true","chk":"","prs":""}'
+    monkeypatch.setattr(tools.subprocess, "Popen", _ref_fallback_popen([b'{"ok":true}', before, after], rec, procs))
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": True})
+    assert out == "(ok)" and [a[1] for a in rec] == ["--json", "eval", "eval", "click", "eval"]
+    # the fingerprint really reads the selection attributes
+    fp_js = forms.fingerprint_js("#x")
+    assert "aria-selected" in fp_js and "aria-checked" in fp_js and "aria-pressed" in fp_js
+
+
+@pytest.mark.parametrize("reason", ["offscreen", "not-found", "mismatch"])
+async def test_js_fallback_on_a_ref_that_cannot_be_lined_up_is_an_error(monkeypatch, reason):
+    rec, procs = [], []
+    tag = json.dumps({"ok": False, "reason": reason}).encode()
+    monkeypatch.setattr(tools.subprocess, "Popen", _ref_fallback_popen([tag], rec, procs))
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": True})
+    assert out.startswith("Error:") and reason in out and "browser_snapshot" in out
+    assert [a[1] for a in rec] == ["--json", "eval"]  # no click of any kind
+
+
+async def test_js_fallback_on_a_stale_ref_keeps_the_stale_ref_message(monkeypatch):
+    rec, procs = [], []
+    monkeypatch.setattr(
+        tools.subprocess, "Popen",
+        _ref_fallback_popen([], rec, procs, box=b"", box_err=b"Unknown ref: e5", box_rc=1),
+    )
+    out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": True})
+    assert out.startswith("Error: @e5 is stale or unknown")
+    assert [a[1] for a in rec] == ["--json"]  # nothing clicked
+    # a ref still clicks fine on the plain CLI path (js_fallback off), unchanged
     rec.clear()
+    monkeypatch.setattr(tools.subprocess, "Popen", fake_popen(out="(ok)", record=rec))
     out = await _toolmap({"binary": "ab"})["browser_click"].ainvoke({"selector": "@e5", "js_fallback": False})
     assert out == "(ok)" and rec == [["ab", "click", "@e5"]]
+
+
+def test_tag_ref_target_js_embeds_box_and_token():
+    js = forms.tag_ref_target_js({"x": 1, "y": 2, "width": 3, "height": 4}, "abc")
+    assert '"width": 3.0' in js and 'TOKEN = "abc"' in js and "getBoundingClientRect" in js
+    assert forms.parse_ref_tag('{"ok":true}') == (True, "")
+    assert forms.parse_ref_tag('{"ok":false,"reason":"mismatch"}') == (False, "mismatch")
+    assert forms.parse_ref_tag("garbage") == (False, "unreadable")
 
 
 def test_fingerprint_js_and_js_click_js_ride_stdin_and_carry_the_selector():

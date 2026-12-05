@@ -2933,8 +2933,12 @@ _FINGERPRINT_DRIVER = r"""
                      + ':' + (ae.getAttribute ? (ae.getAttribute('name')||'') : '')) : '';
   var t = null;
   try { t = SEL ? document.querySelector(SEL) : null; } catch(e){ t = null; }
-  var exp = (t && t.getAttribute) ? (t.getAttribute('aria-expanded')||'') : '';
-  return JSON.stringify({n:n, ae:aeDesc, exp:exp});
+  var ga = function(a){ return (t && t.getAttribute) ? (t.getAttribute(a)||'') : ''; };
+  var exp = ga('aria-expanded');
+  // A selection change on a row / toggle (an option's aria-selected, a checkbox's
+  // aria-checked, a toggle button's aria-pressed) is the click DOING something too.
+  return JSON.stringify({n:n, ae:aeDesc, exp:exp, sel:ga('aria-selected'), chk:ga('aria-checked'),
+                         prs:ga('aria-pressed')});
 })()
 """
 
@@ -2948,6 +2952,8 @@ _JS_CLICK_DRIVER = r"""
   }
   // A bubbling mousedown/mouseup PLUS el.click() — the sequence Greenhouse's "Enter manually"
   // button needed. Never a keyboard commit (that lands on the wrong highlighted row, #4032 A2).
+  // A @ref target was found through a one-shot data-ab-click marker: drop it (best effort).
+  try { if(el.hasAttribute && el.hasAttribute('data-ab-click')) el.removeAttribute('data-ab-click'); } catch(e){}
   abFire('mousedown'); abFire('mouseup');
   if(typeof el.click === 'function'){ try { el.click(); } catch(e){ abFire('click'); } }
   else abFire('click');
@@ -2959,11 +2965,12 @@ _JS_CLICK_DRIVER = r"""
 def fingerprint_js(selector: str) -> str:
     """The script ``browser_click`` evals to fingerprint the page for its JS fallback: the
     element count, a descriptor of ``document.activeElement``, and ``selector``'s
-    ``aria-expanded`` — cheap, but enough to tell whether a CLI click actually DID anything.
-    ``selector`` is what the bd-12mo.1 resolver produced — a ``[data-ab-field="N"]`` tag or raw
-    CSS (``browser_click`` refuses a ``@ref`` on the fallback path, so the in-page
-    ``querySelector`` always has something resolvable to read ``aria-expanded`` from). Rides
-    ``eval --stdin`` (#3689)."""
+    ``aria-expanded`` / ``aria-selected`` / ``aria-checked`` / ``aria-pressed`` — cheap, but
+    enough to tell whether a CLI click actually DID anything (a custom-element row whose
+    selection flips counts). ``selector`` is what the bd-12mo.1 resolver produced — a
+    ``[data-ab-field="N"]`` tag or raw CSS — or, for a ``@ref``, the ``[data-ab-click="…"]``
+    marker ``tag_ref_target_js`` put on the ref's element, so the in-page ``querySelector``
+    always has something resolvable. Rides ``eval --stdin`` (#3689)."""
     return ("(function(){\nvar SEL = " + _js(selector) + ";\n"
             "return " + _FINGERPRINT_DRIVER.strip() + ";\n})()")
 
@@ -2972,8 +2979,9 @@ def js_click_js(selector: str) -> str:
     """The script ``browser_click`` evals for its JS fallback: resolve ``selector`` in the page
     and dispatch a bubbling ``mousedown``/``mouseup`` plus ``el.click()``. Returns
     ``{ok:true}``, or ``{ok:false, reason:'not-found'}`` when the element can't be resolved
-    in-page (it vanished between the fingerprint and the dispatch). ``browser_click`` refuses a
-    ``@ref`` before reaching here — a ref is invalid CSS in-page and would never resolve. Rides
+    in-page (it vanished between the fingerprint and the dispatch). A ``@ref`` never reaches
+    here raw — it is invalid CSS in-page — ``browser_click`` passes the ``[data-ab-click]``
+    marker ``tag_ref_target_js`` set, which this script removes before dispatching. Rides
     ``eval --stdin`` (#3689)."""
     return ("(function(){\nvar SEL = " + _js(selector) + ";\n"
             "return " + _JS_CLICK_DRIVER.strip() + ";\n})()")
@@ -3000,3 +3008,68 @@ def render_js_click(output: str, selector: str, cli_result: str) -> str:
     if isinstance(data, dict) and data.get("ok"):
         return f"Clicked {selector} (JS fallback)"
     return cli_result
+
+
+# ── a @ref for the JS fallback: resolve it to the in-page element ─────────────────────────
+# A ``@eN`` ref is the CLI's (accessibility-tree) handle — "@e5" is invalid CSS in-page. So for
+# ``browser_click(js_fallback=True)`` on a ref, the tool asks the CLI for the ref's box (``get
+# box``) and this script finds the element there: hit-test the box centre (descending through
+# open shadow roots, as gate._PROBE_JS's ``deep()`` does), walk up — crossing shadow hosts — to
+# the nearest interactive element (``interactive()``), check that element's rect really overlaps
+# the box, and mark it ``data-ab-click="<token>"`` so the fingerprint and the dispatch can
+# ``querySelector`` it. Any earlier marker is cleared first, so a run that never dispatched
+# leaves at most one stale attribute behind. Never focuses, scrolls or fires events.
+_TAG_REF_DRIVER = r"""
+(function(){
+  try {
+    var old = document.querySelectorAll('[data-ab-click]');
+    for (var i = 0; i < old.length; i++) old[i].removeAttribute('data-ab-click');
+  } catch(e){}
+  var up = function(n){ return n && (n.parentElement || (n.parentNode && n.parentNode.host) || null); };
+  var INTERACTIVE = 'button,a[href],input,select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=tab],[role=option],[role=switch],[role=checkbox],[role=radio],[role=row],[role=gridcell],[role=treeitem],[role=menuitemradio],[role=menuitemcheckbox]';
+  var interactive = function(el){ for (var n = el; n; n = up(n)) { if (n.nodeType === 1 && n.matches && n.matches(INTERACTIVE)) return n; } return el; };
+  var deep = function(x, y){ var el = document.elementFromPoint(x, y); while (el && el.shadowRoot) { var i = el.shadowRoot.elementFromPoint(x, y); if (!i || i === el) break; el = i; } return el; };
+  if (!(BOX.width > 0 && BOX.height > 0)) return JSON.stringify({ok:false, reason:'offscreen'});
+  var cx = BOX.x + BOX.width / 2, cy = BOX.y + BOX.height / 2;
+  if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) return JSON.stringify({ok:false, reason:'offscreen'});
+  var hit = deep(cx, cy);
+  if (!hit) return JSON.stringify({ok:false, reason:'not-found'});
+  var t = interactive(hit);
+  if (!t || !t.getBoundingClientRect || !t.setAttribute) return JSON.stringify({ok:false, reason:'not-found'});
+  var r = t.getBoundingClientRect();
+  var ix = Math.min(r.x + r.width, BOX.x + BOX.width) - Math.max(r.x, BOX.x);
+  var iy = Math.min(r.y + r.height, BOX.y + BOX.height) - Math.max(r.y, BOX.y);
+  if (!(ix > 0 && iy > 0)) return JSON.stringify({ok:false, reason:'mismatch'});
+  t.setAttribute('data-ab-click', TOKEN);
+  return JSON.stringify({ok:true, tag:(t.tagName||'').toLowerCase()});
+})()
+"""
+
+
+def ref_click_selector(token: str) -> str:
+    """The CSS that finds the element ``tag_ref_target_js(box, token)`` marked."""
+    return f'[data-ab-click="{token}"]'
+
+
+def tag_ref_target_js(box: dict, token: str) -> str:
+    """The script ``browser_click(js_fallback=True)`` evals on a ``@ref``: find the element at
+    the ref's ``box`` (from ``agent-browser --json get box``, parsed by ``gate.parse_box``) and
+    mark it ``data-ab-click="<token>"``. Returns ``{ok:true}`` or ``{ok:false, reason:
+    'offscreen'|'not-found'|'mismatch'}``. Values are JSON-embedded; rides ``eval --stdin``."""
+    b = {k: float((box or {}).get(k) or 0) for k in ("x", "y", "width", "height")}
+    return ("(function(){\nvar BOX = " + json.dumps(b) + ", TOKEN = " + _js(token) + ";\n"
+            "return " + _TAG_REF_DRIVER.strip() + ";\n})()")
+
+
+def parse_ref_tag(output: str) -> tuple[bool, str]:
+    """``tag_ref_target_js`` output → ``(ok, reason)``. An unreadable result is
+    ``(False, "unreadable")`` — never a fallback on a doubt. Never raises."""
+    try:
+        data = _loads(output)
+    except (ValueError, TypeError):
+        return False, "unreadable"
+    if not isinstance(data, dict):
+        return False, "unreadable"
+    if data.get("ok"):
+        return True, ""
+    return False, str(data.get("reason") or "not-found")
