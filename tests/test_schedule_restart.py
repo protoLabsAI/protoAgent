@@ -58,6 +58,8 @@ def test_unsupervised_returns_not_scheduled_and_does_not_arm(monkeypatch):
     from observability.audit import audit_logger
 
     monkeypatch.setattr(STATE, "restart_requested", False)
+    monkeypatch.setattr(STATE, "uvicorn_server", None)  # nothing would relaunch it
+    monkeypatch.delenv("PROTOAGENT_FLEET_TOKEN", raising=False)
     audit = Mock()
     monkeypatch.setattr(audit_logger, "log", audit)
 
