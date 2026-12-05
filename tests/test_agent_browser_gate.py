@@ -455,10 +455,20 @@ def _verbs(rec):
     return [args for args, _ in rec]
 
 
+def _gate_verbs(rec):
+    """The CLI calls minus browser_click's own no-change check (its @ref tag + fingerprint
+    evals) — what the gate and the click itself cost."""
+    gated = any("const MODE" in script for _, script in rec)  # a ref's probe starts with `get box`
+    return [args for args, script in rec
+            if not (args == ["eval", "--stdin"] and "const MODE" not in script)
+            and not (args[:3] == ["--json", "get", "box"] and not gated)]
+
+
 async def test_ungated_install_makes_no_extra_cli_calls(cli):
     rec, _ = cli
     out = await _tool({"confirm_actions": ""}, "browser_click").ainvoke({"selector": "@e7"})
-    assert out == "✓ Done" and _verbs(rec) == [["click", "@e7"]]
+    assert out == "✓ Done" and _gate_verbs(rec) == [["click", "@e7"]]
+    assert not any("const MODE" in script for _, script in rec)  # no gate probe ran
     rec.clear()
     await _tool({"confirm_actions": ""}, "browser_press").ainvoke({"key": "Enter"})
     await _tool({"confirm_actions": ""}, "browser_eval").ainvoke({"expression": "document.forms[0].submit()"})
@@ -488,8 +498,9 @@ async def test_non_submit_click_runs_after_one_probe(cli):
     rec, state = cli
     state["target"] = OTHER_BTN
     out = await _tool({}, "browser_click").ainvoke({"selector": "#addmore"})
-    assert out == "✓ Done"
-    assert _verbs(rec) == [["eval", "--stdin"], ["click", "#addmore"]]
+    assert out == "✓ Done"  # the fake's fingerprint is unreadable → the CLI text passes through
+    assert _gate_verbs(rec) == [["eval", "--stdin"], ["click", "#addmore"]]
+    assert sum("const MODE" in script for _, script in rec) == 1
 
 
 async def test_approved_submit_runs_and_declined_does_not(cli, monkeypatch):

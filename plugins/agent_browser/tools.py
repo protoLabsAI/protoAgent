@@ -287,6 +287,9 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
     # direction last re-probed. See _recheck.
     gap = {"up": bool(start_gap), "fail_at": float("-inf"), "ok_at": float("-inf")}
     gap_lock = threading.Lock()
+    # How many CLI launches have failed (missing/unstartable binary). browser_click's
+    # no-change check reads it to skip its pre-click evals once the CLI is known gone.
+    launch_failures = [0]
 
     def _recheck(*, failed: bool, force: bool = False) -> None:
         """Re-probe the setup when a call's outcome disagrees with the banner.
@@ -389,6 +392,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             # Surface it to the OPERATOR too, not just into the model's loop: the console
             # showed `warnings: []` while every browser call failed, which is the gap the
             # setup-gap seam exists for.
+            launch_failures[0] += 1
             _recheck(failed=True, force=True)
             return _launch_error(res.launch_error)
         out_bytes, err_bytes = res.out, res.err
@@ -873,9 +877,13 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         sel, err = await _resolve_field(selector)
         if err:
             return err
+        launches_failed = launch_failures[0]
         if (blocked := await _gate_click(sel, selector)):
             return blocked
         if not js_fallback:
+            if launch_failures[0] != launches_failed:
+                # The gate's probe could not even start the CLI: one click attempt, no cascade.
+                return await _ab("click", sel)
             return await _plain_click(sel, selector)
         in_page = sel
         if forms.is_ref(sel):
@@ -897,7 +905,10 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
     async def _plain_click(sel: str, shown: str) -> str:
         in_page = sel
         if forms.is_ref(sel):
+            launches_failed = launch_failures[0]
             in_page, _ = await _tag_ref(sel, shown)
+            if launch_failures[0] != launches_failed:
+                return await _ab("click", sel)  # the CLI is gone: no fingerprints to compare
             # A failed tag still permits page-level comparison (empty selector).
         script = forms.fingerprint_js(in_page, require_target=bool(in_page))
 

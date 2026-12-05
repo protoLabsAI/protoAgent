@@ -769,7 +769,9 @@ async def test_a_vanished_cli_bypasses_the_failure_rate_limit(monkeypatch):
 
     monkeypatch.setattr(tools.subprocess, "Popen", boom)
     await t["browser_click"].ainvoke({"selector": "@e9"})  # inside the window, but unambiguous
-    assert calls == ["r"] * 4  # box lookup, fingerprint and click each detect the vanished CLI
+    # The ref's box lookup detects the vanished CLI; the click is still tried once, but the
+    # no-change check's fingerprint evals are skipped — no cascade.
+    assert calls == ["r"] * 3
 
 
 async def test_a_failing_gap_refresh_never_breaks_the_tool(monkeypatch):
