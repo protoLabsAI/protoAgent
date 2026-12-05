@@ -20,7 +20,9 @@ import os
 import signal
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 from fastapi import Body, HTTPException, Request
 
 log = logging.getLogger("protoagent.server.restart")
@@ -53,8 +55,102 @@ def _coding_agent_dispatches() -> int | None:
         return None
 
 
+# Per-member readiness read bound (#5941). Members are read concurrently, so one
+# restart_readiness() call stays around this long however many members are running.
+_MEMBER_READINESS_TIMEOUT_S = 1.0
+
+
+def _member_label(ws: dict | None, port: object) -> str:
+    """The member's display label for a busy line — never its slug."""
+    if ws:
+        label = str(ws.get("label") or ws.get("name") or "").strip()
+        if label:
+            return label
+    return f"The fleet member on port {port}" if port else "A fleet member"
+
+
+def _member_busy(label: str, port: object, token: str) -> str | None:
+    """One member's readiness: ``None`` when it answers idle, else its busy line. Any
+    failure to read it (timeout, error status, bad JSON, no port) is busy — fail closed."""
+    try:
+        if not port:
+            raise ValueError("member has no port")
+        response = httpx.get(
+            f"http://127.0.0.1:{int(port)}/api/restart/readiness",
+            headers={"authorization": f"Bearer {token}"},
+            timeout=_MEMBER_READINESS_TIMEOUT_S,
+        )
+        response.raise_for_status()
+        readiness = response.json()
+        idle = readiness.get("idle") if isinstance(readiness, dict) else None
+    except Exception:  # noqa: BLE001 — an unreadable member is "busy", never "idle"
+        log.info("[restart] readiness of fleet member %s could not be read", label, exc_info=True)
+        return f"{label} could not be checked"
+    if idle is True:
+        return None
+    if idle is False:
+        return f"{label} is busy"
+    return f"{label} could not be checked"
+
+
+def _fleet_members_busy() -> list[str]:
+    """Busy lines for the running LOCAL fleet members a restart would stop (#5941).
+
+    A hub restart runs ``supervisor.shutdown_all()``, which stops every running local
+    member — so a when-idle restart must also wait for them. Each member is asked over
+    loopback for its own ``/api/restart/readiness`` with the fleet service token (the same
+    read ``ops.fleet.stop(when_idle=True)`` makes), concurrently and with a short timeout.
+    Remote members are never stopped by a hub restart, and with
+    ``PROTOAGENT_FLEET_KEEP_MEMBERS_ON_EXIT`` local members survive it, so neither is read.
+    Inside a member the hub fleet state is empty, so this is a no-op there."""
+    from graph.fleet import supervisor
+
+    if supervisor.keep_members_on_exit():
+        return []
+    try:
+        # Same liveness + pid-reuse filter shutdown_all() applies: exactly the members
+        # a restart would stop.
+        running = [
+            (key, rec)
+            for key, rec in supervisor._load_state().items()
+            if isinstance(rec, dict)
+            and supervisor._alive(rec.get("pid"))
+            and supervisor._is_our_agent(int(rec["pid"]))
+        ]
+    except Exception:  # noqa: BLE001 — an unreadable registry is "busy", never "idle"
+        log.warning("[restart] fleet member registry unreadable", exc_info=True)
+        return ["fleet members could not be checked"]
+    if not running:
+        return []
+    try:
+        from graph.workspaces import manager
+
+        workspaces = {str(ws.get("id") or ws.get("name")): ws for ws in manager.list_workspaces()}
+    except Exception:  # noqa: BLE001 — labels are cosmetic; the readiness reads still run
+        log.warning("[restart] workspace list unreadable; naming members by port", exc_info=True)
+        workspaces = {}
+    targets = []
+    for key, rec in running:
+        ws = workspaces.get(str(key))
+        port = rec.get("port") or (ws or {}).get("port")
+        targets.append((_member_label(ws, port), port))
+    try:
+        from graph.fleet.service_token import resolve_service_token
+
+        token = resolve_service_token()
+    except Exception:  # noqa: BLE001 — without the token no member can be read
+        log.warning("[restart] fleet service token unavailable", exc_info=True)
+        return [f"{label} could not be checked" for label, _ in targets]
+    with ThreadPoolExecutor(max_workers=min(len(targets), 16)) as pool:
+        results = list(pool.map(lambda t: _member_busy(t[0], t[1], token), targets))
+    return [line for line in results if line]
+
+
 def restart_readiness() -> dict:
-    """Read existing work registries; never infer idle from an unavailable store."""
+    """Read existing work registries; never infer idle from an unavailable store.
+
+    Also reads every running local fleet member a restart would stop (#5941), over HTTP —
+    async callers run this via ``asyncio.to_thread`` so those reads never block the loop."""
     from runtime.state import STATE
     from runtime.turn_activity import active_sessions
 
@@ -71,6 +167,7 @@ def restart_readiness() -> dict:
         busy.append("coding-agent dispatches could not be read")
     elif dispatches:
         busy.append(f"{dispatches} coding-agent dispatch{'es' if dispatches != 1 else ''} running")
+    busy.extend(_fleet_members_busy())
     supervised = STATE.uvicorn_server is not None or bool(os.environ.get("PROTOAGENT_FLEET_TOKEN"))
     return {
         "idle": not busy,
@@ -170,7 +267,8 @@ async def _wait_then_arm(wait_s: int) -> bool:
             if _shutdown_started():
                 log.info("[restart] shutdown already underway; restart abandoned")
                 return False
-            if restart_readiness()["idle"]:
+            # Off the loop: the readiness read queries running fleet members over HTTP.
+            if (await asyncio.to_thread(restart_readiness))["idle"]:
                 break
             await asyncio.sleep(1)
         else:
@@ -224,7 +322,7 @@ def register_runtime_control_routes(app) -> None:
 
     @router.get("/api/restart/readiness")
     async def _readiness():
-        return restart_readiness()
+        return await asyncio.to_thread(restart_readiness)
 
     @router.post("/api/restart")
     async def _restart(request: Request, body: dict = Body(default={})):
@@ -237,7 +335,7 @@ def register_runtime_control_routes(app) -> None:
         # Existing callers retain their graceful restart; Settings explicitly requests
         # the idle guard, rechecked here after the operator's confirmation.
         if when_idle:
-            readiness = restart_readiness()
+            readiness = await asyncio.to_thread(restart_readiness)
             if not readiness["supervised"]:
                 raise HTTPException(409, readiness["how_to"])
             if not readiness["idle"]:
