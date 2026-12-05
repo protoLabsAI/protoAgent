@@ -18,7 +18,6 @@
 // bubble is worse than no live view, so this failure mode is covered by construction.
 
 import { markForReveal } from "../chat/revealText";
-import { liveRoomBubbleId } from "../chat/roomBubble";
 import { liveMessageId } from "../chat/server-turn-store";
 import { placeServerTurnSteers } from "../chat/steerPlacement";
 import { delegationFromFrame } from "../lib/delegation";
@@ -179,7 +178,7 @@ export function applyProgressFrame(messages: ChatMessage[], frame: ProgressFrame
     });
   }
   if (frame.kind === "ask") {
-    const id = liveRoomBubbleId({ id: frame.id, addressedTo: frame.addressedTo }) ?? `background-${frame.id}`;
+    const id = `background-${frame.id}`;
     if (messages.some((message) => message.id === id)) return messages;
     return [
       ...messages,
@@ -195,7 +194,7 @@ export function applyProgressFrame(messages: ChatMessage[], frame: ProgressFrame
     ];
   }
   if (frame.kind === "room") {
-    const id = liveRoomBubbleId({ id: frame.id, author: { name: frame.author } }) ?? `background-room-${frame.id}`;
+    const id = `background-room-${frame.id}`;
     if (messages.some((message) => message.id === id)) return messages;
     // A complete reply landed on the live bus: let its bubble reveal progressively on mount
     // (#4247). Only on the fresh append — a duplicate frame hit the dedupe return above, so

@@ -1235,7 +1235,7 @@ export type RoomReply = {
   ok: boolean;
   /** The frame's id on the wire: a drained background reply's job id (`bg-…`), an ask's
    *  delegation id. The live bus publishes the same value as `message_id`, so the bubble a
-   *  durable read rebuilds can take the id the live one already has (backgroundBubbleId). */
+   *  durable read rebuilds can take the id the live one already has (liveRoomBubbleId). */
   id?: string;
   /** Set when a chain stopped here, and why (`self_mention` / `per_target_limit`). */
   stopped?: string;

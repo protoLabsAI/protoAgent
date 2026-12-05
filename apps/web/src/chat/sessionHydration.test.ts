@@ -2104,7 +2104,7 @@ describe("room replies survive a rebuild from durable turns", () => {
       { id: "u1", role: "user", content: "go ahead", status: "done" },
       { id: "a1", role: "assistant", content: "Told it to go ahead.", status: "done", taskId: "task-a" },
       { id: "background-room-bg-1", role: "assistant", content: "Both cards are ready.", author: { name: "projectManager" }, status: "done" },
-      { id: "background-ask-1", role: "assistant", content: "Dec 13 result.", addressedTo: "projectManager", status: "done" },
+      { id: "background-ask-run-1", role: "assistant", content: "Dec 13 result.", addressedTo: "projectManager", status: "done" },
     ];
     const drained = turn({
       task_id: "task-bg",
@@ -2112,7 +2112,7 @@ describe("room replies survive a rebuild from durable turns", () => {
       artifacts: [{ parts: [{ text: "Both cards are ready, and building." }] }],
       history: [
         room({ id: "bg-1", author: "projectManager", from: "assistant", text: "Both cards are ready.", ok: true }),
-        room({ id: "ask-1", addressed_to: "projectManager", text: "Dec 13 result.", summary: "Dec 13", background: true, job_id: "bg-2", ok: true }),
+        room({ id: "run-1", addressed_to: "projectManager", text: "Dec 13 result.", summary: "Dec 13", background: true, job_id: "bg-2", ok: true }),
       ],
     });
     const next = reconcileServerTurns(local, [turn({ task_id: "task-a" }), drained], null);
@@ -2138,6 +2138,13 @@ describe("room replies survive a rebuild from durable turns", () => {
     const next = reconcileServerTurns(old, [done], null);
     if (!next || next === "retry") throw new Error("expected a reconciled transcript");
     expect(next.filter((m) => m.content === "Both cards are ready.")).toHaveLength(1);
+  });
+
+  it("a failed participant reply rebuilds as failed, as it read live", () => {
+    const messages = messagesFromDurableTurn(
+      turn({ history: [room({ id: "bg-9", author: "projectManager", from: "assistant", text: "(failed: timeout)", ok: false })] }),
+    );
+    expect(messages.find((m) => m.id === "background-room-bg-9")?.status).toBe("error");
   });
 });
 
