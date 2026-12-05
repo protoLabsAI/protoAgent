@@ -1,0 +1,1 @@
+- **Plugin devkit identifies bundled plugins when file access is refused.** The error now gives the bundled source path, points to core file tools for reading and a protoAgent PR for changes, instead of suggesting a duplicate scaffold or an incorrect ID. Devkit file access remains limited to scaffolded or installed plugins.
