@@ -125,6 +125,23 @@ describe("settleResumedTurn", () => {
     expect(out[0].toolCalls).toHaveLength(1);
   });
 
+  it("settles the row a durable read drew instead of appending a second copy", () => {
+    const drawn: ChatMessage = {
+      id: "durable-task-9-assistant",
+      role: "assistant",
+      content: "partial",
+      toolCalls: [{ id: "t1", name: "fetch_url", input: "", output: "", status: "done" }],
+      status: "streaming",
+      taskId: "task-9",
+      durableSnapshotFallback: true,
+    };
+    const out = settleResumedTurn([drawn], render("Whole answer."), "background-resume", "unused");
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ id: "durable-task-9-assistant", content: "Whole answer.", status: "done" });
+    expect(out[0].outOfBand).toBeUndefined();
+    expect(out[0].toolCalls).toHaveLength(1);
+  });
+
   it("appends when the turn never previewed", () => {
     const out = settleResumedTurn([], render("Answer."), "scheduler", "new-id");
     expect(out.map((m) => [m.id, m.content, m.origin])).toEqual([["new-id", "Answer.", "scheduler"]]);

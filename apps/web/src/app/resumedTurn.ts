@@ -9,6 +9,7 @@
 // the reason sat unread in the task's terminal `status.message`.
 
 import {
+  drawnTurnIndex,
   effectiveOrigin,
   GOAL_RUN_ORIGIN,
   isLiveServerTurn,
@@ -162,7 +163,10 @@ export function settleResumedTurn(
     });
     return settleTurnBubbles(landed, liveId);
   }
-  const liveIdx = messages.findIndex((m) => isLiveServerTurn(m, render.taskId, render.session));
+  const previewIdx = messages.findIndex((m) => isLiveServerTurn(m, render.taskId, render.session));
+  // No preview, but a durable read already drew this turn: settle THAT row, never append the
+  // answer as a second copy of the same turn.
+  const liveIdx = previewIdx >= 0 ? previewIdx : drawnTurnIndex(messages, render.taskId, liveId);
   const live = liveIdx >= 0 ? messages[liveIdx] : null;
   const msg: ChatMessage = {
     id: live?.id ?? newId,

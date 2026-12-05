@@ -334,6 +334,32 @@ export function liveMessageId(taskId: string, session: string): string {
   return `server-turn-${taskId || session}`;
 }
 
+/** The index of a row this transcript ALREADY shows for server-fired task `taskId` that is
+ *  not its live preview — the turn's own (unauthored) assistant row a durable read drew,
+ *  e.g. when the chat was opened while the turn was still running — or -1. The last such
+ *  row: a turn split by an interjection ends on its trailing bubble.
+ *
+ *  A live frame or the turn's `chat.resumed` that finds no preview must fold into THIS row
+ *  rather than start a second one beside it: the same turn would otherwise render twice,
+ *  each copy with its own set of tool calls. */
+export function drawnTurnIndex(messages: ChatMessage[], taskId: string, liveId: string): number {
+  if (!taskId) return -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (
+      m.role === "assistant" &&
+      !m.author &&
+      m.taskId === taskId &&
+      m.id !== liveId &&
+      m.splitOf !== liveId &&
+      !m.id?.startsWith(`${liveId}:`)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 /** True when `msg` is the live preview for this server-fired turn — the message
  *  `chat.resumed` should REPLACE rather than append a second bubble beside. */
 export function isLiveServerTurn(msg: ChatMessage, taskId: string, session: string): boolean {
