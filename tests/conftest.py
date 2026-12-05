@@ -99,6 +99,21 @@ def _reset_host_teardown_flag(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_delegate_conversations():
+    """The a2a conversation map (``plugins.delegates.conversations``) is process-wide. Since
+    #5939 every background delegation from a chat learns its peer context there too, so one
+    test's conversation would otherwise be continued by the next test's "fresh" request."""
+    try:
+        from plugins.delegates import conversations
+    except ImportError:  # a lean install without the delegates plugin
+        yield
+        return
+    conversations.reset()
+    yield
+    conversations.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_model_list_cache():
     """Provider model lists are cached process-wide (graph.providers.model_cache), so
     one test's stubbed `/models` answer would otherwise be served to the next test."""
