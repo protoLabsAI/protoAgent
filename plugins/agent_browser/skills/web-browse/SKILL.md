@@ -113,8 +113,11 @@ Fill a form like this:
    "Attach" button) and verifies the attached filename.
 6. **If a click reports success but the page visibly does nothing, retry with
    `browser_click` and `js_fallback=true`.** It re-clicks the element in the page directly
-   (the Greenhouse "Enter manually" button needs this) and never clicks twice when the first
-   click already worked.
+   (the Greenhouse "Enter manually" button and custom-element rows like Square's service
+   list need this) and never clicks twice when the first click already worked — a row whose
+   selection changed counts as worked. It takes the same `@eN` ref, LABEL or CSS selector as
+   a plain click. If it says the ref is off-screen or covered, scroll it into view,
+   take a fresh `browser_snapshot`, and retry with the new ref.
 7. **When every field is set, read the form back with `browser_form_read` and diff each
    value against the answer you intended.** Fix any field that does not match before you
    consider the form done.

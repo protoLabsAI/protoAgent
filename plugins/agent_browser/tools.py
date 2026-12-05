@@ -854,27 +854,21 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         """Click an element by visible LABEL (form fields), `@eN` ref, or CSS selector (buttons/
         links: ref or CSS). Set `js_fallback=true` only when a click reports success but the
         page visibly does nothing: it re-clicks in-page only if the page looks unchanged, so an
-        action with no visible effect (e.g. a background request) can run twice. With
-        `js_fallback`, use a LABEL (form fields) or CSS selector (buttons/links) — a `@eN` ref is
-        refused."""
+        action with no visible effect (e.g. a background request) can run twice. `js_fallback`
+        works with a `@eN` ref, a LABEL or CSS; a ref must be on screen (else scroll it into
+        view, then take a fresh browser_snapshot)."""
         # js_fallback mechanics: fingerprint the page, do the normal CLI click, re-fingerprint, and only
         # if nothing changed dispatch an in-page click (bubbling mousedown/mouseup + el.click()), reported
-        # as `(JS fallback)`. Motivating case: the Greenhouse "Enter manually" button, custom controls
-        # that ignore a synthetic click. A @ref is CLI-resolved, not in-page, so it can't drive the
-        # fallback (browser_select/browser_upload/browser_form_read refuse refs for the same reason).
-        # The default (js_fallback off) is the plain CLI click; a ref works there. Labels are
-        # re-resolved in the page each call, so they survive re-renders.
-        # A @ref drives the JS fallback through an in-page document.querySelector, where "@e5"
-        # is invalid CSS and throws: the dispatch would do NOTHING while the CLI's success text
-        # stood, so the model would believe a fallback ran that didn't. Refuse a ref up front
-        # when a fallback is asked for (browser_select / browser_upload / browser_form_read
-        # refuse refs for the same reason); a ref still works for the plain CLI click below.
-        if js_fallback and forms.is_ref(selector):
-            return ("Error: browser_click can't run its JS fallback on a @ref — a ref is "
-                    "resolved by the CLI, not in the page, and the fallback dispatches the "
-                    "click in-page. Pass the button's visible LABEL or a CSS selector "
-                    "(browser_form_read lists the labels), or drop js_fallback to click the "
-                    "ref with the plain CLI.")
+        # as `(JS fallback)`. Motivating cases: the Greenhouse "Enter manually" button, and Square's
+        # MARKET-ROW custom-element options — controls that ignore a synthetic click.
+        # The default (js_fallback off) is the plain CLI click. Labels are re-resolved in the page
+        # each call, so they survive re-renders.
+        # A @ref is the CLI's handle — "@e5" is invalid CSS in-page — so for the fallback it is first
+        # resolved to the in-page element: the CLI's `get box` for the ref, then an in-page hit-test
+        # of the box centre that marks the element `data-ab-click="<token>"` (forms.tag_ref_target_js).
+        # The fingerprint and the in-page dispatch address that marker; the CLI click still uses the
+        # ref. A ref that can't be lined up (off-screen / covered / mismatched) is an Error — never a
+        # fallback reported that didn't run.
         sel, err = await _resolve_field(selector)
         if err:
             return err
@@ -882,17 +876,58 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             return blocked
         if not js_fallback:
             return await _ab("click", sel)
+        in_page = sel
+        if forms.is_ref(sel):
+            in_page, err = await _tag_ref(sel, selector)
+            if err:
+                return err
         # Fingerprint → CLI click → re-fingerprint. Only a click that moved NOTHING (and whose
         # fingerprints we could actually read) earns the in-page dispatch; see fingerprint_changed.
-        before = await _ab("eval", "--stdin", stdin=forms.fingerprint_js(sel))
+        before = await _ab("eval", "--stdin", stdin=forms.fingerprint_js(in_page))
         clicked = await _ab("click", sel)
         if clicked.startswith("Error:"):
             return clicked            # the CLI click itself failed — nothing to fall back from
-        after = await _ab("eval", "--stdin", stdin=forms.fingerprint_js(sel))
+        after = await _ab("eval", "--stdin", stdin=forms.fingerprint_js(in_page))
         if forms.fingerprint_changed(before, after):
             return clicked            # the click DID something (or we can't tell) — no second click
-        dispatched = await _ab("eval", "--stdin", stdin=forms.js_click_js(sel))
+        dispatched = await _ab("eval", "--stdin", stdin=forms.js_click_js(in_page))
         return forms.render_js_click(dispatched, selector, clicked)
+
+    _REF_TAG_WHY = {
+        "offscreen": "its box is off-screen (or has no size)",
+        "not-found": "nothing in the page sits at its box",
+        "mismatch": "the element at its box centre is not the ref's element (an overlay or another "
+                    "element covers it)",
+    }
+
+    async def _tag_ref(ref: str, shown: str) -> tuple[str, str]:
+        """Resolve a ``@eN`` ref to its in-page element for the JS fallback: the CLI's box for
+        the ref, then ``forms.tag_ref_target_js`` marks the element there. Returns
+        ``(marker_selector, "")`` or ``("", "Error: …")`` — a stale ref keeps its stale-ref
+        message (``_ab`` explains it)."""
+        box_out = await _ab("--json", "get", "box", ref)
+        if box_out.startswith("Error:"):
+            return "", box_out
+        box = gate.parse_box(box_out)
+        if box is None:
+            stale = _explain_stale_ref("Error: " + box_out)
+            if stale != "Error: " + box_out:
+                return "", stale
+            return "", (f"Error: browser_click couldn't read {shown}'s position, so its JS fallback "
+                        "did not run (no click was made). Run browser_snapshot again and retry with "
+                        "a fresh ref, or pass the element's visible LABEL or a CSS selector.")
+        token = secrets.token_hex(6)
+        tagged = await _ab("eval", "--stdin", stdin=forms.tag_ref_target_js(box, token))
+        if tagged.startswith("Error:"):
+            return "", tagged
+        ok, reason = forms.parse_ref_tag(tagged)
+        if ok:
+            return forms.ref_click_selector(token), ""
+        why = _REF_TAG_WHY.get(reason, f"the in-page lookup failed ({reason})")
+        return "", (f"Error: browser_click couldn't run its JS fallback on {shown}: {reason} — {why}. "
+                    "No click was made. Scroll it into view (browser_press PageDown/PageUp, or "
+                    "browser_eval with window.scrollBy), then take a fresh browser_snapshot and "
+                    "retry with the new ref.")
 
     @tool
     @_serialized
