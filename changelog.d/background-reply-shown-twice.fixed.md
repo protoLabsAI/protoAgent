@@ -1,0 +1,1 @@
+- **A background agent's reply no longer shows up twice in chat.** When a delegate answered in the background, the chat showed its reply (and the lead's next ask) live, then drew the same messages again under new ids once it re-read the conversation from the server. A rebuilt reply now takes the id its live copy already has, so the two collapse into one bubble.

@@ -13,6 +13,18 @@
 import { delegateTimelineMessage } from "../lib/delegateProgress";
 import type { ChatMessage, RoomReply } from "../lib/types";
 
+/** The id a server-fired turn's room frame renders under on the LIVE bus
+ *  (serverTurnProgress: an ask as `background-<id>`, a reply as `background-room-<id>`),
+ *  keyed by the frame's wire id — or undefined for a frame without one. A durable rebuild
+ *  of the same frame takes this id too, so the two copies are one bubble by id rather than
+ *  the live reply and its durable twin side by side. */
+export function liveRoomBubbleId(reply: Pick<RoomReply, "id" | "author" | "addressedTo">): string | undefined {
+  if (!reply.id) return undefined;
+  if (reply.author) return `background-room-${reply.id}`;
+  if (reply.addressedTo) return `background-${reply.id}`;
+  return undefined;
+}
+
 export function isEmptyPlaceholder(m: ChatMessage | undefined): boolean {
   return !m?.content && !m?.parts?.length && !m?.toolCalls?.length && !m?.reasoning;
 }

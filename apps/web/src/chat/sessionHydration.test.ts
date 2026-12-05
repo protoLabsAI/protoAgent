@@ -2096,6 +2096,49 @@ describe("room replies survive a rebuild from durable turns", () => {
     expect(messages[2].parts?.some((p) => p.kind === "tools")).toBe(true);
     expect(messages[3].content).toBe("The lead's summary.");
   });
+
+  it("a drained background turn read after its live bubbles landed shows each room frame once", () => {
+    // The live bus showed projectManager's reply and the lead's next ask under their wire ids;
+    // a later read draws the same frames from the durable turn. One bubble per frame, not two.
+    const local: ChatMessage[] = [
+      { id: "u1", role: "user", content: "go ahead", status: "done" },
+      { id: "a1", role: "assistant", content: "Told it to go ahead.", status: "done", taskId: "task-a" },
+      { id: "background-room-bg-1", role: "assistant", content: "Both cards are ready.", author: { name: "projectManager" }, status: "done" },
+      { id: "background-ask-1", role: "assistant", content: "Dec 13 result.", addressedTo: "projectManager", status: "done" },
+    ];
+    const drained = turn({
+      task_id: "task-bg",
+      text: "Both cards are ready, and building.",
+      artifacts: [{ parts: [{ text: "Both cards are ready, and building." }] }],
+      history: [
+        room({ id: "bg-1", author: "projectManager", from: "assistant", text: "Both cards are ready.", ok: true }),
+        room({ id: "ask-1", addressed_to: "projectManager", text: "Dec 13 result.", summary: "Dec 13", background: true, job_id: "bg-2", ok: true }),
+      ],
+    });
+    const next = reconcileServerTurns(local, [turn({ task_id: "task-a" }), drained], null);
+    if (!next || next === "retry") throw new Error("expected a reconciled transcript");
+    const count = (text: string) => next.filter((m) => m.content === text).length;
+    expect(count("Both cards are ready.")).toBe(1);
+    expect(count("Dec 13 result.")).toBe(1);
+    expect(next[next.length - 1]).toMatchObject({ content: "Both cards are ready, and building.", taskId: "task-bg" });
+  });
+
+  it("a turn redrawn over an older rebuild drops the room bubbles that rebuild drew", () => {
+    const running = turn({
+      task_id: "task-bg",
+      state: "TASK_STATE_WORKING",
+      status: { state: "TASK_STATE_WORKING" },
+      history: [room({ id: "bg-1", author: "projectManager", from: "assistant", text: "Both cards are ready.", ok: true })],
+    });
+    // A copy written before rebuilt room bubbles took their wire id.
+    const old = messagesFromDurableTurn(running).map((m) =>
+      m.id === "background-room-bg-1" ? { ...m, id: "durable-task-bg-assistant-room-0" } : m,
+    );
+    const done = turn({ ...running, state: "TASK_STATE_COMPLETED", status: { state: "TASK_STATE_COMPLETED" }, text: "ok", artifacts: [{ parts: [{ text: "ok" }] }] });
+    const next = reconcileServerTurns(old, [done], null);
+    if (!next || next === "retry") throw new Error("expected a reconciled transcript");
+    expect(next.filter((m) => m.content === "Both cards are ready.")).toHaveLength(1);
+  });
 });
 
 

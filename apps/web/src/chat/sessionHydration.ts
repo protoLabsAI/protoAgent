@@ -30,7 +30,7 @@ import {
 import { applyDelegateProgressTo } from "./delegateProgress";
 import { attachmentDisplay, displayWithoutThumbnailNames, validThumbnails } from "./imageThumbnails";
 import { rendersText, replaceText, textRuns } from "./parts";
-import { isEmptyPlaceholder, replyClaimsAnswer, roomReplyBubble } from "./roomBubble";
+import { isEmptyPlaceholder, liveRoomBubbleId, replyClaimsAnswer, roomReplyBubble } from "./roomBubble";
 import { clearServerTurnsFor, serverTurnStartedEpoch, serverTurnStartedEpochs } from "./server-turn-store";
 import { localTurnInFlight, reconcileSessionStatus } from "./sessionLiveness";
 import { isTaskCanceled, isTaskFailed, isTaskPaused, isTaskTerminal } from "./taskState";
@@ -186,7 +186,11 @@ export function messagesFromDurableTurn(turn: DurableChatTurn): ChatMessage[] {
       // A participant's reply / the lead's ask / the room's note, where it happened — the
       // live stream's insertRoomBubble split, rebuilt: the work before it freezes, the
       // bubble follows, the lead continues in a fresh one.
-      const bubble = roomReplyBubble(reply, `${anchorId}-room-${settled.length}`, {
+      // A server-fired turn's room frame already showed LIVE under its wire id (a drained
+      // background reply, a delegation's ask): the rebuild takes that id, so a read that
+      // draws this turn after the live bubbles landed replaces them instead of adding a
+      // second copy of each (dedupeMessages is by id).
+      const bubble = roomReplyBubble(reply, liveRoomBubbleId(reply) ?? `${anchorId}-room-${settled.length}`, {
         ...(repliedAt !== undefined ? { createdAt: repliedAt } : {}),
         turnTaskId: turn.task_id,
       });
@@ -542,8 +546,11 @@ export function reconcileServerTurns(
     if (!bubbles.length || !bubbles.every((message) => message.durableSnapshotFallback || settledByServer(message))) continue;
     const fresh = draw(turn);
     const freshIds = new Set(fresh.map((message) => message.id));
+    const roomPrefix = `durable-${turn.task_id}-assistant-room-`;
     const stale = (message: ChatMessage) =>
       (message.id !== undefined && freshIds.has(message.id)) ||
+      // A room bubble an earlier rebuild of this turn drew under its positional id.
+      !!message.id?.startsWith(roomPrefix) ||
       (isOwnTurnBubble(message) && message.taskId === turn.task_id);
     const at = messages.findIndex(stale);
     const before = messages.slice(0, at);
