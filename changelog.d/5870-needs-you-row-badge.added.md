@@ -1,0 +1,1 @@
+- **Needs you highlights high-priority decisions in quiet rows.** Pending high-priority decisions show a neutral “high priority” badge before the agent and age cue, with priority included in the accessible name. Refs #5870.

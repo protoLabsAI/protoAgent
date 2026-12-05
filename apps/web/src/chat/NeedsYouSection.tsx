@@ -9,7 +9,7 @@
  *  group, and a stopped goal keeps its Keep going / Drop the goal controls (work/sections/goals).
  *  No status dots, chevrons or dividers on any row. */
 import { useState } from "react";
-import { Button } from "@protolabsai/ui/primitives";
+import { Badge, Button } from "@protolabsai/ui/primitives";
 
 import { api } from "../lib/api";
 import type { GoalState, InboxItem, Task } from "../lib/types";
@@ -158,6 +158,7 @@ export function NeedsYouSection({ items, held, onHold, records, answer, mobile, 
         // Selecting it expands this same row into a DecisionCard in place — it never navigates.
         const asked = relTime(row.created_at).text;
         const cue = [row.agent || "An agent", asked && `asked ${asked}`].filter(Boolean).join(" · ");
+        const highPriority = row.state === "pending" && row.priority === "high";
         return (
           <button
             key={row.id}
@@ -165,11 +166,16 @@ export function NeedsYouSection({ items, held, onHold, records, answer, mobile, 
             className="chat-status-row"
             aria-expanded={false}
             title={row.question}
-            aria-label={[row.question, cue].filter(Boolean).join(". ")}
+            aria-label={highPriority ? ["High priority", row.question, cue].join(". ") : [row.question, cue].filter(Boolean).join(". ")}
             onClick={() => setExpanded((prev) => new Set(prev).add(row.id))}
           >
             <span className="chat-status-row__text">{row.question}</span>
-            {cue ? <span className="chat-status-row__cue">{cue}</span> : null}
+            {highPriority ? (
+              <span style={{ display: "flex", alignItems: "center", gap: "var(--pl-space-1_5)", minWidth: 0 }}>
+                <span style={{ flex: "none" }}><Badge>high priority</Badge></span>
+                <span className="chat-status-row__cue">{cue}</span>
+              </span>
+            ) : cue ? <span className="chat-status-row__cue">{cue}</span> : null}
           </button>
         );
       })}
