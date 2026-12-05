@@ -1,0 +1,1 @@
+- **High-priority pending decisions are labelled in expanded cards.** A neutral high priority badge and accessible-name prefix make urgent waiting decisions identifiable. Refs #5870.

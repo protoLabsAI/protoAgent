@@ -38,6 +38,8 @@ export type DecisionRow = {
   requires_pick?: boolean;
   created_at: string;
   state: DecisionState;
+  /** Absent on older servers; treated as normal. */
+  priority?: "low" | "normal" | "high";
   answer: string | null;
   answered_at: string | null;
   /** Optional expiry + the stated default; no expiry waits indefinitely. */

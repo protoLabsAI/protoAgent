@@ -500,9 +500,10 @@ export function DecisionCard({
   }
 
   const showExpiry = Boolean(decision.expires_at) && phase.kind === "idle" && !TERMINAL.has(decision.state);
+  const highPriority = decision.priority === "high" && decision.state === "pending";
 
   return (
-    <article aria-label={`${agent}: ${firstWords}`} className={contained ? "pl-card" : undefined} style={card}>
+    <article aria-label={`${highPriority ? "High priority. " : ""}${agent}: ${firstWords}`} className={contained ? "pl-card" : undefined} style={card}>
       <div style={metaRow}>
         <Avatar name={agent} size={20} />
         <strong style={agentName}>{agent}</strong>
@@ -511,6 +512,7 @@ export function DecisionCard({
         <Tooltip label={localStampTitle(decision.created_at)}>
           <span>asked {formatGivenAt(decision.created_at)}</span>
         </Tooltip>
+        {highPriority && <Badge>high priority</Badge>}
       </div>
 
       <p
