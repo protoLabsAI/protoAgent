@@ -113,35 +113,26 @@ def test_all_members_idle_is_the_same_as_today(hub):
     assert result["idle"] is True and result["busy"] == []
 
 
-def test_stopped_members_are_not_queried(hub):
-    _run(hub, "jobCoach-2e97", 101, 7873)
+def _stopped(hub, monkeypatch):
     hub.dead_pids.add(101)
-    hub.answers[7873] = {"idle": False}  # would be busy if it were read
-
-    result = runtime_routes.restart_readiness()
-
-    assert hub.calls == []
-    assert result["idle"] is True and result["busy"] == []
 
 
-def test_remote_members_are_not_queried(hub, monkeypatch):
+def _remote_only(hub, monkeypatch):
     # Remotes live in the remotes registry, never in fleet.json; a hub restart leaves them up.
-    monkeypatch.setattr(
-        supervisor,
-        "_load_remotes",
-        lambda: {"r1": {"id": "r1", "name": "Far Away", "url": "https://far.example", "token": "t"}},
-    )
-
-    result = runtime_routes.restart_readiness()
-
-    assert hub.calls == []
-    assert result["idle"] is True and result["busy"] == []
+    hub.state.clear()
+    remote = {"id": "r1", "name": "Far Away", "url": "https://far.example", "token": "t"}
+    monkeypatch.setattr(supervisor, "_load_remotes", lambda: {"r1": remote})
 
 
-def test_keep_members_on_exit_queries_no_member(hub, monkeypatch):
+def _keep_members(hub, monkeypatch):
     monkeypatch.setenv("PROTOAGENT_FLEET_KEEP_MEMBERS_ON_EXIT", "1")
+
+
+@pytest.mark.parametrize("setup", [_stopped, _remote_only, _keep_members])
+def test_skipped_members_are_not_queried(hub, monkeypatch, setup):
     _run(hub, "jobCoach-2e97", 101, 7873)
-    hub.answers[7873] = {"idle": False}
+    hub.answers[7873] = {"idle": False}  # would be busy if it were read
+    setup(hub, monkeypatch)
 
     result = runtime_routes.restart_readiness()
 
@@ -165,37 +156,20 @@ def test_inside_a_member_the_check_is_a_no_op(monkeypatch):
     assert runtime_routes.restart_readiness()["idle"] is True
 
 
-def test_members_are_read_concurrently(hub):
+def test_members_are_read_concurrently_and_each_busy_one_is_listed(hub):
     """Every member's read must be in flight at once (a serial loop would cost one timeout
     per member). A barrier only releases when all reads are waiting on it together."""
     for i, ws in enumerate(_WORKSPACES):
         _run(hub, ws["id"], 200 + i, ws["port"])
     barrier = threading.Barrier(len(_WORKSPACES), timeout=5)
-
-    def together():
-        barrier.wait()
-        return {"idle": True}
-
-    for ws in _WORKSPACES:
-        hub.answers[ws["port"]] = together
+    replies = {7873: {"idle": False}, 7874: {"idle": False}, 7880: 500}
+    for port, reply in replies.items():
+        hub.answers[port] = lambda reply=reply: (barrier.wait(), reply)[1]
 
     result = runtime_routes.restart_readiness()
 
-    assert len(hub.calls) == len(_WORKSPACES)
-    assert result["busy"] == [] and result["idle"] is True
-
-
-def test_mixed_members_list_each_busy_one(hub):
-    _run(hub, "jobCoach-2e97", 101, 7873)
-    _run(hub, "designSystem-9062", 102, 7874)  # no label → falls back to its name
-    _run(hub, "managingEditor-c042", 103, 7880)
-    hub.answers[7873] = {"idle": False}
-    hub.answers[7874] = {"idle": False}
-    hub.answers[7880] = httpx.ReadTimeout("slow")
-
-    busy = runtime_routes.restart_readiness()["busy"]
-
-    assert sorted(busy) == [
+    assert len(hub.calls) == len(_WORKSPACES) and result["idle"] is False
+    assert sorted(result["busy"]) == [  # designSystem has no label → falls back to its name
         "Job Coach is busy",
         "Managing Editor could not be checked",
         "designSystem is busy",
