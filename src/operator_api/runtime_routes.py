@@ -168,13 +168,18 @@ def restart_readiness() -> dict:
     elif dispatches:
         busy.append(f"{dispatches} coding-agent dispatch{'es' if dispatches != 1 else ''} running")
     busy.extend(_fleet_members_busy())
+    return {"idle": not busy, "busy": busy, **_supervision(), "boot_id": _BOOT_ID}
+
+
+def _supervision() -> dict:
+    """``supervised`` / ``how_to`` alone — no work registries, no member HTTP reads, so a
+    sync caller on the event loop (``schedule_restart``) can check it without blocking."""
+    from runtime.state import STATE
+
     supervised = STATE.uvicorn_server is not None or bool(os.environ.get("PROTOAGENT_FLEET_TOKEN"))
     return {
-        "idle": not busy,
-        "busy": busy,
         "supervised": supervised,
         "how_to": "" if supervised else "Stop the server and start it again the way you launched it.",
-        "boot_id": _BOOT_ID,
     }
 
 
@@ -304,9 +309,12 @@ def schedule_restart(reason: str, *, actor: str = "agent", wait_s: int = 600) ->
     abandons silently without arming if the wait times out or a shutdown is already under way
     (``STATE.restart_requested`` stays unset)."""
     audit_restart(None, reason, actor=actor)
-    readiness = restart_readiness()
-    if not readiness["supervised"]:
-        return {"scheduled": False, "reason": readiness["how_to"]}
+    # Only the supervision check here: this runs synchronously inside the async
+    # ``self_restart`` tool, and the full restart_readiness() reads fleet members over
+    # HTTP (#5941). The idle wait itself polls it off-loop in _wait_then_arm.
+    supervision = _supervision()
+    if not supervision["supervised"]:
+        return {"scheduled": False, "reason": supervision["how_to"]}
     asyncio.create_task(_wait_then_arm(wait_s))
     return {
         "scheduled": True,

@@ -247,3 +247,26 @@ def test_wait_then_arm_does_not_arm_while_a_member_is_busy(hub, monkeypatch):
     assert asyncio.run(runtime_routes._wait_then_arm(3)) is True
     assert STATE.restart_requested is True
     exited.assert_called_once()
+
+
+def test_schedule_restart_reads_no_member_on_the_event_loop(hub, monkeypatch):
+    """schedule_restart runs synchronously inside the async self_restart tool, so it must not
+    make the member HTTP reads itself — only the off-loop _wait_then_arm poll does."""
+    from observability.audit import audit_logger
+
+    monkeypatch.setattr(audit_logger, "log", lambda **_kw: None)
+    _run(hub, "jobCoach-2e97", 101, 7873)
+    hub.answers[7873] = {"idle": False}
+    created: list = []
+
+    def capture(coro):
+        created.append(coro)
+        coro.close()  # never driven here; the poll itself is covered above
+
+    monkeypatch.setattr(runtime_routes.asyncio, "create_task", capture)
+
+    result = runtime_routes.schedule_restart("plugin updated", actor="agent")
+
+    assert result["scheduled"] is True
+    assert hub.calls == []  # no member read happened synchronously
+    assert len(created) == 1
