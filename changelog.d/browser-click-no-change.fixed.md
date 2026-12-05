@@ -1,0 +1,1 @@
+- **Browser clicks report when nothing changed.** Plain clicks now compare page and target state after a brief wait and suggest `js_fallback=true` when no change is detected, instead of passing through misleading CLI success text.

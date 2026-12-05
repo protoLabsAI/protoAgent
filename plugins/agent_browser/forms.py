@@ -2933,12 +2933,13 @@ _FINGERPRINT_DRIVER = r"""
                      + ':' + (ae.getAttribute ? (ae.getAttribute('name')||'') : '')) : '';
   var t = null;
   try { t = SEL ? document.querySelector(SEL) : null; } catch(e){ t = null; }
+  if (REQUIRE_TARGET && !t) throw new Error('Click target is stale');
   var ga = function(a){ return (t && t.getAttribute) ? (t.getAttribute(a)||'') : ''; };
   var exp = ga('aria-expanded');
   // A selection change on a row / toggle (an option's aria-selected, a checkbox's
   // aria-checked, a toggle button's aria-pressed) is the click DOING something too.
   return JSON.stringify({n:n, ae:aeDesc, exp:exp, sel:ga('aria-selected'), chk:ga('aria-checked'),
-                         prs:ga('aria-pressed')});
+                         prs:ga('aria-pressed'), url:window.location.href});
 })()
 """
 
@@ -2962,17 +2963,19 @@ _JS_CLICK_DRIVER = r"""
 """
 
 
-def fingerprint_js(selector: str) -> str:
-    """The script ``browser_click`` evals to fingerprint the page for its JS fallback: the
-    element count, a descriptor of ``document.activeElement``, and ``selector``'s
+def fingerprint_js(selector: str, *, require_target: bool = False) -> str:
+    """The script ``browser_click`` evals to fingerprint the page around a click: the
+    page URL, element count, a descriptor of ``document.activeElement``, and ``selector``'s
     ``aria-expanded`` / ``aria-selected`` / ``aria-checked`` / ``aria-pressed`` — cheap, but
     enough to tell whether a CLI click actually DID anything (a custom-element row whose
     selection flips counts). ``selector`` is what the bd-12mo.1 resolver produced — a
     ``[data-ab-field="N"]`` tag or raw CSS — or, for a ``@ref``, the ``[data-ab-click="…"]``
     marker ``tag_ref_target_js`` put on the ref's element, so the in-page ``querySelector``
-    always has something resolvable. Rides ``eval --stdin`` (#3689)."""
+    always has something resolvable. An empty selector compares page-level signals only;
+    ``require_target`` makes a vanished target an unreadable fingerprint.
+    Rides ``eval --stdin`` (#3689)."""
     return ("(function(){\nvar SEL = " + _js(selector) + ";\n"
-            "return " + _FINGERPRINT_DRIVER.strip() + ";\n})()")
+            "var REQUIRE_TARGET = " + _js(require_target) + ";\nreturn " + _FINGERPRINT_DRIVER.strip() + ";\n})()")
 
 
 def js_click_js(selector: str) -> str:
