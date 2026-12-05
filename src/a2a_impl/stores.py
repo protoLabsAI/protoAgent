@@ -1492,24 +1492,65 @@ async def reconcile_interrupted_tasks(
     from their LangGraph checkpoint and, when safe, resumed against the original
     thread and task handle (``server/interrupted_turns.py`` + the scheduler's D7
     recovery). Interactive chat turns carry no claim, so they keep this failure.
+
+    Every row this pass fails also ends on a :data:`RESTART_NOTICE_TEXT` answer artifact
+    (``{task_id}-restart-notice``, #5832), appended after anything it already produced.
+    Spared ids and ``input_required``/``auth_required`` pauses are not touched, and a
+    second pass finds nothing left to fail, so the notice lands once.
     """
     now = now or datetime.now(UTC)
     blob = _interrupted_status_blob(now)
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     spare = {str(t) for t in spare_task_ids if t}
-    stmt = (
-        update(TaskModel)
+    query = (
+        select(TaskModel.id, TaskModel.artifacts)
         .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-        .values(status=blob, last_updated=now)
     )
     if spare:
-        stmt = stmt.where(TaskModel.id.notin_(sorted(spare)))
+        query = query.where(TaskModel.id.notin_(sorted(spare)))
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
+    reconciled = 0
     async with session_maker() as session:
-        result = await session.execute(stmt)
+        # Per row, not one bulk UPDATE: each failed turn also gains the restart notice as
+        # its LAST answer artifact (#5832), appended to whatever it already streamed. The
+        # transcript the console rebuilds reads artifacts, not the status message, so
+        # without it a restart-killed turn just ends on its tool cards. Same plain
+        # ``artifacts`` column ``finalize_interrupted_task`` writes.
+        for row in (await session.execute(query)).all():
+            artifacts = _with_restart_notice(row.id, row.artifacts)
+            result = await session.execute(
+                update(TaskModel)
+                .where(TaskModel.id == row.id)
+                .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
+                .values(status=blob, artifacts=artifacts, last_updated=now)
+            )
+            reconciled += result.rowcount or 0
         await session.commit()
-        return result.rowcount or 0
+    return reconciled
+
+
+#: The answer text a restart-failed chat turn ends on (#5832) — what the operator reads
+#: in the turn's bubble instead of a transcript that just stops on its tool cards.
+RESTART_NOTICE_TEXT = (
+    "A restart cut this turn off. Its last tool calls may or may not have run, "
+    "so check their results before repeating them."
+)
+
+
+def _restart_notice_id(task_id: str) -> str:
+    # Never ``{task_id}-answer`` / ``-answer-resumed-*``: those are the answer legs
+    # ``finalize_interrupted_task`` finds and replaces.
+    return f"{task_id}-restart-notice"
+
+
+def _with_restart_notice(task_id: str, artifacts) -> list:
+    """``artifacts`` (kept whole, in order) with the restart notice appended once."""
+    out = list(artifacts or [])
+    notice_id = _restart_notice_id(task_id)
+    if not any(isinstance(a, dict) and a.get("artifactId") == notice_id for a in out):
+        out.append({"artifactId": notice_id, "parts": [{"text": RESTART_NOTICE_TEXT}]})
+    return out
 
 
 async def interrupted_nonterminal_tasks(engine: AsyncEngine, task_ids) -> set[str]:
