@@ -166,7 +166,7 @@ def request_user_input(title: str, steps: list[dict], description: str = "") -> 
 def request_decision(question: str, options: list[str | dict], context: str = "",
                      expires_in_minutes: int | None = None, default_option: str | None = None,
                      default_action: str | None = None, requires_pick: bool = False,
-                     state: Annotated[Any, InjectedState] = None) -> str:
+                     state: Annotated[Any, InjectedState] = None, priority: str = "normal") -> str:
     # Maintainer notes (kept out of the model-facing docstring): the ask never pauses the
     # turn (#5678 slice 10 removed the old ``interrupt()`` path). The tool writes a no-pause
     # record to the durable decisions ledger (graph/decisions.py: a thread, an empty
@@ -193,6 +193,7 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
     is an optional verb phrase describing that action, valid only with expiry.
     Set ``requires_pick=True`` for approvals that must use an option instead of typed text.
     At most one option may carry ``recommended: true``.
+    Set ``priority`` to low, normal, or high; use high only when a late answer causes real harm.
     """
     from graph.decisions import DecisionError, normalize_options
 
@@ -200,6 +201,8 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
     if legacy is not _NO_RESUME:
         return _legacy_answer(legacy, state)
     try:
+        if priority not in ("low", "normal", "high"):
+            raise DecisionError("priority must be low, normal or high")
         opts = normalize_options(options)
         if (expires_in_minutes is None) != (default_option is None):
             raise DecisionError("pass both expires_in_minutes and default_option, or neither")
@@ -214,6 +217,7 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
     return _record_unpaused_decision(
         state, question, options, context=context, expires_in_minutes=expires_in_minutes,
         default_option=default_option, default_action=default_action, requires_pick=requires_pick,
+        priority=priority,
     )
 
 

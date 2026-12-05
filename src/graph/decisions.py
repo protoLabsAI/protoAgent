@@ -173,6 +173,7 @@ class Decision:
     reminded_at: str | None = None
     # When the answer reached the agent as a new turn; None until delivered.
     delivered_at: str | None = None
+    priority: str = "normal"
 
     def option_label(self, option: str | None) -> str | None:
         return next(
@@ -220,6 +221,7 @@ class Decision:
             requires_pick=bool(row["requires_pick"]),
             reminded_at=row["reminded_at"],
             delivered_at=row["delivered_at"],
+            priority=row["priority"] if "priority" in row.keys() and row["priority"] in ("low", "normal", "high") else "normal",
         )
 
 
@@ -376,6 +378,8 @@ class DecisionStore:
                     db.execute(f"ALTER TABLE decisions ADD COLUMN {column} TEXT")
             if "requires_pick" not in columns:
                 db.execute("ALTER TABLE decisions ADD COLUMN requires_pick INTEGER NOT NULL DEFAULT 0")
+            if "priority" not in columns:
+                db.execute("ALTER TABLE decisions ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
             for column in ("reminded_at", "delivered_at"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE decisions ADD COLUMN {column} TEXT")
@@ -403,6 +407,7 @@ class DecisionStore:
         expires_in_minutes: int | None = None,
         default_action: str | None = None,
         requires_pick: bool = False,
+        priority: str = "normal",
     ) -> Decision:
         """Record a new pending decision. ``options`` is the tool's raw ``list[str | dict]``
         (normalized here). Publishes ``decision.changed`` with ``state="pending"``.
@@ -463,6 +468,7 @@ class DecisionStore:
                     default_option=default_option,
                     default_action=default_action[:MAX_QUESTION_CHARS] if default_action else None,
                     requires_pick=bool(requires_pick),
+                    priority=priority,
                 )
                 db.execute(
                     "INSERT INTO decisions (id, session_id, agent, question, options, created_at, state, "
@@ -483,8 +489,8 @@ class DecisionStore:
                 )
                 db.execute(
                     "UPDATE decisions SET thread_id = ?, interrupt_id = ?, context = ?, default_action = ?, "
-                    "requires_pick = ? WHERE id = ?",
-                    (rec.thread_id, rec.interrupt_id, rec.context, rec.default_action, int(rec.requires_pick), rec.id),
+                    "requires_pick = ?, priority = ? WHERE id = ?",
+                    (rec.thread_id, rec.interrupt_id, rec.context, rec.default_action, int(rec.requires_pick), rec.priority, rec.id),
                 )
                 db.commit()
             finally:
@@ -519,7 +525,7 @@ class DecisionStore:
         return Decision.from_row(row) if row is not None else None
 
     def list(self, *, state: str | None = None, session_id: str | None = None, limit: int = 200) -> list[Decision]:
-        """Pending decisions by soonest expiry, then undated oldest first; history newest first."""
+        """Pending decisions by priority, then soonest expiry and oldest; history newest first."""
         where = []
         params: list = []
         if state:
@@ -534,6 +540,8 @@ class DecisionStore:
             try:
                 rows = db.execute(
                     f"SELECT * FROM decisions{clause} ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END, "
+                    "CASE WHEN state = 'pending' THEN CASE priority "
+                    "WHEN 'high' THEN 0 WHEN 'low' THEN 2 ELSE 1 END END, "
                     "CASE WHEN state = 'pending' THEN expires_at IS NULL END, "
                     "CASE WHEN state = 'pending' THEN julianday(expires_at) END, "
                     "CASE WHEN state = 'pending' THEN created_at END, created_at DESC, id DESC LIMIT ?",
