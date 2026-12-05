@@ -133,13 +133,31 @@ describe("settleResumedTurn", () => {
       toolCalls: [{ id: "t1", name: "fetch_url", input: "", output: "", status: "done" }],
       status: "streaming",
       taskId: "task-9",
+      reasoning: "weighed the sources",
       durableSnapshotFallback: true,
     };
     const out = settleResumedTurn([drawn], render("Whole answer."), "background-resume", "unused");
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ id: "durable-task-9-assistant", content: "Whole answer.", status: "done" });
     expect(out[0].outOfBand).toBeUndefined();
+    expect(out[0].durableSnapshotFallback).toBeUndefined();
+    expect(out[0].reasoning).toBe("weighed the sources");
     expect(out[0].toolCalls).toHaveLength(1);
+  });
+
+  it("settles a drawn turn an interjection split without repeating its first half", () => {
+    const anchor = "durable-task-9-assistant";
+    const before: ChatMessage = {
+      id: `${anchor}-0`, role: "assistant", content: "First half.", status: "done", taskId: "task-9", splitOf: anchor,
+    };
+    const steer: ChatMessage = { id: "i1", role: "user", content: "also check X", status: "done" };
+    const after: ChatMessage = {
+      id: anchor, role: "assistant", content: "", status: "streaming", taskId: "task-9",
+      reasoning: "thinking", durableSnapshotFallback: true,
+    };
+    const out = settleResumedTurn([before, steer, after], render("First half. Second half."), "background-resume", "x");
+    expect(out.filter((m) => m.role === "assistant").map((m) => m.content).join(" ")).toBe("First half. Second half.");
+    expect(out).toHaveLength(3);
   });
 
   it("appends when the turn never previewed", () => {
