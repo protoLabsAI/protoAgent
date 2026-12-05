@@ -13,6 +13,19 @@
 import { delegateTimelineMessage } from "../lib/delegateProgress";
 import type { ChatMessage, RoomReply } from "../lib/types";
 
+/** The id a server-fired turn's room frame renders under on the LIVE bus, rebuilt from the
+ *  durable frame — or undefined when it can't be. serverTurnProgress draws a reply as
+ *  `background-room-<message_id>` and an ask as `background-<message_id>`, where the server
+ *  (a2a.py `_publish_progress`) sends a reply's `message_id` as the frame's own `id` and an
+ *  ask's as `ask-<id, else job_id>`. A durable rebuild of the same frame takes this id too,
+ *  so the two copies are one bubble by id rather than the live one and its durable twin. */
+export function liveRoomBubbleId(reply: Pick<RoomReply, "id" | "author" | "addressedTo" | "delegation">): string | undefined {
+  if (reply.author) return reply.id ? `background-room-${reply.id}` : undefined;
+  const askKey = reply.id || reply.delegation?.jobId;
+  if (reply.addressedTo && askKey) return `background-ask-${askKey}`;
+  return undefined;
+}
+
 export function isEmptyPlaceholder(m: ChatMessage | undefined): boolean {
   return !m?.content && !m?.parts?.length && !m?.toolCalls?.length && !m?.reasoning;
 }
@@ -100,7 +113,8 @@ export function roomReplyBubble(
     // calls between it — instead of the narration alone, which reads in jumps.
     ...(reply.timeline ? delegateTimelineMessage(reply.timeline, id) : {}),
     ...(opts.createdAt !== undefined ? { createdAt: opts.createdAt } : {}),
-    status: "done",
+    // A failed participant reply reads as failed, as its live bubble did (serverTurnProgress).
+    status: reply.author && !reply.ok ? "error" : "done",
     ...(reply.author ? { author: reply.author } : {}),
     ...(reply.addressedTo ? { addressedTo: reply.addressedTo } : {}),
     ...(reply.delegation ? { delegation: reply.delegation } : {}),

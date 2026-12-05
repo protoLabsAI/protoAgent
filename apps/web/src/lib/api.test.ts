@@ -485,6 +485,15 @@ describe("roomReplyFromParts", () => {
     expect(reply?.delegation).toBeUndefined();
   });
 
+  it("keeps the frame's wire id, and leaves it off when the frame has none", () => {
+    const reply = roomReplyFromParts([
+      { metadata: { mimeType: ROOM_MIME }, data: { id: "bg-b67978975314", author: "projectManager", text: "ready" } },
+    ]);
+    expect(reply?.id).toBe("bg-b67978975314");
+    const bare = roomReplyFromParts([{ metadata: { mimeType: ROOM_MIME }, data: { author: "proto", text: "x" } }]);
+    expect(bare && "id" in bare).toBe(false);
+  });
+
   it("reads the server's claim that the turn's answer restates this reply", () => {
     // #3449 — an `@`-addressed turn publishes ONE answer twice: this bubble, and the
     // canonical answer artifact composed from it for consumers that can't render

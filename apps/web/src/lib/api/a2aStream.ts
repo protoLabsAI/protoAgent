@@ -363,6 +363,7 @@ export function roomReplyFromParts(parts?: RawPart[]): RoomReply | null {
     from: typeof d.from === "string" ? d.from : "operator",
     text: typeof d.text === "string" ? d.text : "",
     ok: d.ok !== false,
+    ...(typeof d.id === "string" && d.id ? { id: d.id } : {}),
     stopped: typeof d.stopped === "string" ? d.stopped : undefined,
     delegation: addressedTo ? delegationFromFrame(d) : undefined,
     // Both claims are the KEY's presence (#3449) — the server omits them rather than
