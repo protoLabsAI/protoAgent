@@ -153,6 +153,7 @@ def test_fallback_emits_event(monkeypatch):
     assert received[0]["event"] == "model.fallback"
     assert received[0]["data"] == {
         "primary_error": "RuntimeError",
+        "primary_error_message": "primary down",
         "fallback_model": "fallback-a",
         "fallback_index": 0,
         "skipped_blocked": [],
@@ -177,6 +178,7 @@ def test_fallback_async_path_emits_event(monkeypatch):
             "model.fallback",
             {
                 "primary_error": "TimeoutError",
+                "primary_error_message": "primary down",
                 "fallback_model": "fallback-a",
                 "fallback_index": 0,
                 "skipped_blocked": [],

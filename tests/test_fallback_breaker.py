@@ -177,3 +177,92 @@ def test_sdk_timeout_trips():
     mw = ObservableModelFallbackMiddleware(_Model("cloud"))
     mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=exc))
     assert "primary" in agent._breaker
+
+
+# ── provider error text on failover (#5949) ─────────────────────────────────────
+
+
+class _BadRequest(Exception):
+    """The Anthropic ``BadRequestError`` shape: the cause lives in ``body``."""
+
+    def __init__(self, message: str):
+        super().__init__("Error code: 400")
+        self.body = {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+
+
+def _published(monkeypatch):
+    from graph.plugins.host import HOST
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(HOST, "publish", lambda topic, data: events.append((topic, data)))
+    return events
+
+
+def _failover_line(caplog) -> str:
+    return next(r.getMessage() for r in caplog.records if "Primary model failed" in r.getMessage())
+
+
+def test_failover_logs_and_publishes_provider_body_message(monkeypatch, caplog):
+    events = _published(monkeypatch)
+    mw = ObservableModelFallbackMiddleware(_Model("cloud"))
+    exc = _BadRequest("messages: text content blocks must be non-empty")
+    with caplog.at_level("WARNING", logger="graph.agent"):
+        assert mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=exc)) == "cloud"
+    line = _failover_line(caplog)
+    assert "_BadRequest" in line and "messages: text content blocks must be non-empty" in line
+    (topic, data), = events
+    assert topic == "model.fallback"
+    assert data["primary_error"] == "_BadRequest"
+    assert data["primary_error_message"] == "messages: text content blocks must be non-empty"
+
+
+def test_failover_plain_exception_uses_str(monkeypatch, caplog):
+    events = _published(monkeypatch)
+    mw = ObservableModelFallbackMiddleware(_Model("cloud"))
+    with caplog.at_level("WARNING", logger="graph.agent"):
+        mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=RuntimeError("boom")))
+    line = _failover_line(caplog)
+    assert "RuntimeError" in line and "boom" in line
+    assert events[0][1]["primary_error"] == "RuntimeError"
+    assert events[0][1]["primary_error_message"] == "boom"
+
+
+def test_failover_message_is_redacted_and_bounded(monkeypatch, caplog):
+    events = _published(monkeypatch)
+    secret = "sk-ant-api03-" + "A1b2C3d4E5" * 4
+    mw = ObservableModelFallbackMiddleware(_Model("cloud"))
+    with caplog.at_level("WARNING", logger="graph.agent"):
+        mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=_BadRequest(f"bad key {secret}")))
+        mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=_BadRequest("x" * 5000)))
+    assert secret not in caplog.text
+    assert all(secret not in data["primary_error_message"] for _, data in events)
+    assert events[0][1]["primary_error_message"].startswith("bad key")
+    clipped = events[1][1]["primary_error_message"]
+    assert len(clipped) == 500 and clipped.endswith("…")
+    assert "x" * 501 not in caplog.text
+
+
+def test_failover_survives_a_failing_message_extraction(monkeypatch, caplog):
+    events = _published(monkeypatch)
+
+    class _Hostile(RuntimeError):
+        @property
+        def body(self):
+            raise ValueError("no body for you")
+
+        def __str__(self):
+            raise ValueError("no str either")
+
+    mw = ObservableModelFallbackMiddleware(_Model("cloud"))
+    with caplog.at_level("WARNING", logger="graph.agent"):
+        assert mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=_Hostile())) == "cloud"
+    assert _failover_line(caplog).endswith("trying fallback models: _Hostile")
+    assert events[0][1]["primary_error"] == "_Hostile"
+    assert events[0][1]["primary_error_message"] == ""
+
+
+def test_breaker_warning_names_the_provider_message(caplog):
+    mw = ObservableModelFallbackMiddleware(_Model("cloud"))
+    with caplog.at_level("WARNING", logger="graph.agent"):
+        mw.wrap_model_call(_Req(_Model("primary")), _handler([], primary_exc=StreamStallTimeout("went silent")))
+    assert any("unavailable (StreamStallTimeout: went silent)" in r.getMessage() for r in caplog.records)

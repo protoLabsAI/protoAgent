@@ -70,6 +70,36 @@ def _model_label(model) -> str:
     return getattr(model, "model_name", None) or getattr(model, "model", None) or model.__class__.__name__
 
 
+def _provider_error_message(exc: BaseException) -> str:
+    """The provider's own error text for ``exc``, redacted and bounded — "" on any failure.
+
+    An Anthropic ``BadRequestError`` keeps the cause in ``body["error"]["message"]``
+    (e.g. ``messages: text content blocks must be non-empty``); anything else falls back to
+    ``str(exc)``. The text goes through ``safe_error_text`` so a log line or bus event never
+    carries an echoed credential or an unbounded body (#5949).
+    """
+    try:
+        message = None
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict) and error.get("message"):
+                message = error["message"]
+        if message is None:
+            message = str(exc)
+        from observability.error_text import safe_error_text
+
+        return safe_error_text(message)
+    except Exception:  # noqa: BLE001 — diagnostics must never break the failover
+        return ""
+
+
+def _describe_primary_error(exc: BaseException) -> str:
+    """``<Class>: <message>``, or just ``<Class>`` when no message could be extracted."""
+    message = _provider_error_message(exc)
+    return f"{exc.__class__.__name__}: {message}" if message else exc.__class__.__name__
+
+
 def _emit_fallback_event(
     primary_exc: Exception, fallback_model, index: int, skipped_blocked: list[str] | None = None
 ) -> None:
@@ -91,6 +121,7 @@ def _emit_fallback_event(
                 "model.fallback",
                 {
                     "primary_error": primary_exc.__class__.__name__,
+                    "primary_error_message": _provider_error_message(primary_exc),
                     "fallback_model": _model_label(fallback_model),
                     "fallback_index": index,
                     "skipped_blocked": list(skipped_blocked or []),
@@ -285,7 +316,7 @@ class ObservableModelFallbackMiddleware(ModelFallbackMiddleware):
     def _on_primary_failure(self, request, primary_exc: Exception) -> None:
         logger.warning(
             "Primary model failed, trying fallback models: %s",
-            primary_exc.__class__.__name__,
+            _describe_primary_error(primary_exc),
         )
         if self.models and _is_unavailable(primary_exc):
             name = _breaker_key(request.model)
@@ -293,7 +324,7 @@ class ObservableModelFallbackMiddleware(ModelFallbackMiddleware):
             logger.warning(
                 "[routing] primary %s unavailable (%s) — routing straight to fallbacks for %.0fs (#5257)",
                 name,
-                primary_exc.__class__.__name__,
+                _describe_primary_error(primary_exc),
                 cooloff,
             )
 
