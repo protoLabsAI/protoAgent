@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.267.1",
+    "date": "2026-12-06",
+    "changes": [
+      "A reply an agent runs on its own no longer shows up twice in chat (#5948)."
+    ]
+  },
+  {
     "version": "v0.267.0",
     "date": "2026-12-05",
     "changes": [
