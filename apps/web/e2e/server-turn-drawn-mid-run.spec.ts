@@ -101,13 +101,15 @@ test("a running server turn drawn from the store renders once when its live fram
   await expect.poll(() => turnReads, { timeout: 20_000 }).toBeGreaterThan(0);
 
   // Now the turn's first live output arrives on the bus — after it was drawn.
+  // `turn.started` goes LAST in the batch: the frames are folded in order, so once its
+  // activity row shows, the progress frames before it have landed (and, before the fix,
+  // opened a second bubble — which also hides that row, so the wait fails there too).
   release([
-    { topic: "turn.started", data: { session_id: SESSION, task_id: TASK, origin: "background-resume" } },
     { topic: "chat.progress", data: { session_id: SESSION, task_id: TASK, phase: "tool_start", tool: "fetch_url", tool_call_id: "tc-1" } },
     { topic: "chat.progress", data: { session_id: SESSION, task_id: TASK, phase: "text", text: LIVE_TEXT } },
+    { topic: "turn.started", data: { session_id: SESSION, task_id: TASK, origin: "background-resume" } },
   ]);
-  // Give the frames time to land (and, before the fix, to open a second bubble).
-  await page.waitForTimeout(1500);
+  await expect(page.locator(`${SLOT} .chat-server-turn`)).toBeVisible();
   await expect(ROWS(page)).toHaveCount(2);
   expect(await page.locator(SLOT).getByText(LIVE_TEXT).count()).toBeLessThanOrEqual(1);
 
