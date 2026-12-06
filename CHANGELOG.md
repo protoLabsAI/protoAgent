@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.1] - 2026-12-06
+
+### Fixed
+- **A reply an agent runs on its own no longer shows up twice in chat (#5948).** Some replies run without a message from you, like one that picks up a finished background job. If you opened the chat while one was running, the console drew it from the server's record and then started a second, live copy beside it. The copies showed different tool calls, so it looked like two answers. The live updates and the final answer now land on the copy that's already there.
+
 ## [0.267.0] - 2026-12-05
 
 ### Added
