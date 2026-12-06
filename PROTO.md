@@ -104,7 +104,7 @@ when your change touches those surfaces. The full breakdown:
 | Lint | `ruff check .` (pinned `ruff==0.15.10`) |
 | Import contracts | `lint-imports` (pinned `import-linter==2.11`) |
 | Attribution in sync | `python scripts/gen_attribution.py --check` (regenerate with `uv sync && uv run python scripts/gen_attribution.py` after a dep bump) |
-| Test policy | `python scripts/check_test_policy.py` — budgets the tests **your change** adds (250 lines free, then 2 test lines per Python source line, 1.5 for the console, 5 new Playwright tests) and counts down banned test shapes. What gets a test and what does not, and the `test-budget` label for a change that needs more: [Test policy](docs/dev/testing.md). Read it before writing tests |
+| Test policy | `python scripts/check_test_policy.py` — budgets the tests **your change** adds (250 lines free, then 2 test lines per Python source line, 1.5 for the console, 5 new Playwright tests) and counts down banned test shapes. What gets a test and what does not, and the `test-budget` label for a change that needs more: [Test policy](docs/dev/testing.md). Read it before writing tests. After writing tests and before finishing, run `python scripts/check_test_policy.py` to see the budget used and remaining; use `--budget` for a quick change-budget-only check |
 | Python tests | `python -m pytest tests/ -q` — CI adds `-n auto` (`pytest-xdist==3.8.0`), so tests must not depend on file order or leak process-global state (reset it in `tests/conftest.py`) |
 | Lean-image smoke | `python scripts/live_smoke.py` |
 | Web unit | `npm run test:unit --workspace @protoagent/web` |

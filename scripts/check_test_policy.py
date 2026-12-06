@@ -5,6 +5,7 @@ The rules live in ``docs/dev/testing.md``. ``scripts/gate.py`` runs this with th
 checks, so CI's Lint job enforces it.
 
     python scripts/check_test_policy.py            # check; exit 1 on a violation
+    python scripts/check_test_policy.py --budget   # change budget only (fast local check)
     python scripts/check_test_policy.py --tighten  # lower every burndown to today's count
 
 Two kinds of check, both with limits in ``tests/test_policy_baseline.json``:
@@ -23,7 +24,7 @@ A change that genuinely needs more tests than its budget (a hardening or coverag
 takes the ``test-budget`` label and says why in the PR description; CI then reports
 the numbers without failing. Locally: ``TEST_POLICY_ALLOW=1``.
 
-Stdlib only. The one subprocess is ``git diff`` for the change budget; with no git or
+Stdlib only. Git subprocesses measure the change budget; with no git or
 no base it is skipped with a notice, never failed.
 """
 
@@ -158,9 +159,26 @@ def change_delta(base: str | None = None) -> dict[str, int] | None:
     numstat = _git("diff", "--numstat", fork) if fork else None
     if numstat is None:
         return None
-    delta = {"py_test": 0, "py_source": 0, "web_test": 0, "web_source": 0, "e2e_tests": 0}
-    for line in numstat.splitlines():
-        added, removed, path = (line.split("\t") + ["", ""])[:3]
+    untracked = _git("ls-files", "--others", "--exclude-standard", "-z")
+    if untracked is None:
+        return None
+    records = [(line.split("\t") + ["", ""])[:3] for line in numstat.splitlines()]
+    untracked_e2e = 0
+    for path in untracked.split("\0"):
+        if not path.endswith((".py", ".ts", ".tsx")) or not path.startswith(
+            ("tests/", WEB_SRC + "/", WEB_E2E + "/", *(r + "/" for r in PY_SOURCE_ROOTS))
+        ):
+            continue
+        file = REPO / path
+        data = os.fsencode(os.readlink(file)) if file.is_symlink() else file.read_bytes()
+        if b"\0" in data[:8000]:  # match git's binary detection
+            continue
+        lines = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+        records.append([str(lines), "0", path])
+        if path.startswith(WEB_E2E + "/"):
+            untracked_e2e += len(_WEB_CASE.findall(data.decode("utf-8", errors="replace")))
+    delta = {"py_test": 0, "py_source": 0, "web_test": 0, "web_source": 0, "e2e_tests": untracked_e2e}
+    for added, removed, path in records:
         if not added.isdigit():  # binary
             continue
         net, name = int(added) - int(removed), path.rsplit("/", 1)[-1]
@@ -177,26 +195,36 @@ def change_delta(base: str | None = None) -> dict[str, int] | None:
     return delta
 
 
+def allowed_budgets(delta: dict[str, int], limits: dict[str, float]) -> dict[str, float]:
+    """Allowed test lines/cases, shared by reporting and enforcement."""
+    return {
+        "py_test": max(limits["free_test_lines"], int(limits["py_test_lines_per_source_line"] * max(delta["py_source"], 0))),
+        "web_test": max(limits["free_test_lines"], int(limits["web_unit_test_lines_per_source_line"] * max(delta["web_source"], 0))),
+        "e2e_tests": limits["e2e_tests"],
+    }
+
+
 def change_violations(delta: dict[str, int], limits: dict[str, float]) -> list[str]:
     """One message per budget this change's own diff is over."""
     out = []
     free = limits["free_test_lines"]
+    budgets = allowed_budgets(delta, limits)
     for key, label, ratio_key in (
         ("py", "Python", "py_test_lines_per_source_line"),
         ("web", "console unit", "web_unit_test_lines_per_source_line"),
     ):
         tests, source = delta[f"{key}_test"], max(delta[f"{key}_source"], 0)
-        allowed = max(free, int(limits[ratio_key] * source))
+        allowed = budgets[f"{key}_test"]
         if tests > allowed:
             out.append(
                 f"this change adds {tests} {label} test lines for {source} source lines; its budget is "
                 f"{allowed} ({limits[ratio_key]:g}x source, or {free:g} free) — cut {tests - allowed}: "
                 + FIXES["py" if key == "py" else "web_unit"]
             )
-    if delta["e2e_tests"] > limits["e2e_tests"]:
+    if delta["e2e_tests"] > budgets["e2e_tests"]:
         out.append(
             f"this change adds {delta['e2e_tests']} Playwright tests; its budget is "
-            f"{limits['e2e_tests']:g} — {FIXES['e2e']}"
+            f"{budgets['e2e_tests']:g} — {FIXES['e2e']}"
         )
     return out
 
@@ -210,10 +238,12 @@ def tightened(actual: dict[str, float], ceilings: dict[str, float]) -> dict[str,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tighten", action="store_true", help="lower every burndown to today's count")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--budget", action="store_true", help="check only the change budget, skipping burndowns")
+    mode.add_argument("--tighten", action="store_true", help="lower every burndown to today's count")
     args = parser.parse_args(argv)
 
-    actual = measure()
+    actual = {} if args.budget else measure()
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     if args.tighten:
         baseline["burndown"] = tightened(actual, baseline["burndown"])
@@ -236,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
             f"console tests {delta['web_test']:+d} / source {delta['web_source']:+d}, "
             f"Playwright tests {delta['e2e_tests']:+d}"
         )
+        budgets = allowed_budgets(delta, baseline["per_change"])
+        for key, label in (("py_test", "Python tests"), ("web_test", "console unit tests"), ("e2e_tests", "Playwright tests")):
+            used, allowed = delta[key], budgets[key]
+            print(f"test-policy: budget {label} {used} used of {allowed:g} ({allowed - used:g} left)")
         over = change_violations(delta, baseline["per_change"])
         if over and os.environ.get("TEST_POLICY_ALLOW") == "1":
             for message in over:
