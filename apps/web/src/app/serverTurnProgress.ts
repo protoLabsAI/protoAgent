@@ -18,7 +18,7 @@
 // bubble is worse than no live view, so this failure mode is covered by construction.
 
 import { markForReveal } from "../chat/revealText";
-import { liveMessageId } from "../chat/server-turn-store";
+import { drawnTurnIndex, liveMessageId } from "../chat/server-turn-store";
 import { placeServerTurnSteers } from "../chat/steerPlacement";
 import { delegationFromFrame } from "../lib/delegation";
 import type { ChatMessage, ChatPart, ConsumedSteer, Delegation, ToolCall } from "../lib/types";
@@ -215,6 +215,10 @@ export function applyProgressFrame(messages: ChatMessage[], frame: ProgressFrame
   }
   const id = liveMessageId(frame.taskId, frame.session);
   const idx = messages.findIndex((m) => m.id === id);
+  // No preview, but the transcript already shows this turn (a durable read drew it while it
+  // was running): that row has a producer of its own — the slot's reattach, then the turn's
+  // `chat.resumed` — so a bus frame must not start a second copy of the turn beside it.
+  if (idx < 0 && drawnTurnIndex(messages, frame.taskId, id) >= 0) return messages;
   const base: ChatMessage =
     idx >= 0
       ? messages[idx]

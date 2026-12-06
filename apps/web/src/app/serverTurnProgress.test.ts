@@ -114,6 +114,23 @@ describe("applyProgressFrame", () => {
     });
   });
 
+  it("starts no second copy of a turn a durable read already drew", () => {
+    // The chat was opened while this server-fired turn ran: hydration drew it from the
+    // server's record. A bus frame for the same task must not open a preview beside it.
+    const drawn: ChatMessage = {
+      id: "durable-task-1-assistant",
+      role: "assistant",
+      content: "partial",
+      status: "streaming",
+      taskId: "task-1",
+      durableSnapshotFallback: true,
+    };
+    expect(applyProgressFrame([drawn], text("more"))).toEqual([drawn]);
+    expect(applyProgressFrame([drawn], tool("t1", "fetch_url"))).toEqual([drawn]);
+    // Another task's frame still previews as before.
+    expect(applyProgressFrame([drawn], text("other", "task-2"))).toHaveLength(2);
+  });
+
   it("grows the SAME message across frames — never a bubble per chunk", () => {
     let msgs: ChatMessage[] = [];
     msgs = applyProgressFrame(msgs, text("Three dice "));

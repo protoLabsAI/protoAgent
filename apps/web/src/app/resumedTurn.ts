@@ -9,6 +9,7 @@
 // the reason sat unread in the task's terminal `status.message`.
 
 import {
+  drawnTurnIndex,
   effectiveOrigin,
   GOAL_RUN_ORIGIN,
   isLiveServerTurn,
@@ -144,7 +145,14 @@ export function settleResumedTurn(
   origin: string | undefined,
   newId: string,
 ): ChatMessage[] {
-  const liveId = liveMessageId(render.taskId, render.session);
+  const previewId = liveMessageId(render.taskId, render.session);
+  // The turn's anchor: its live preview, or — when there is none — the row a durable read
+  // already drew for this task (a chat opened while the turn ran), so the answer settles
+  // THAT turn, split halves and all, instead of landing as a second copy of it.
+  const hasPreview = messages.some((m) => m.id === previewId || m.splitOf === previewId);
+  const drawnIdx = hasPreview ? -1 : drawnTurnIndex(messages, render.taskId, previewId);
+  const drawn = drawnIdx >= 0 ? messages[drawnIdx] : null;
+  const liveId = drawn ? (drawn.splitOf ?? drawn.id ?? previewId) : previewId;
   const turn = turnBubbleIndexes(messages, liveId);
   if (turn.length > 1) {
     const streamedParts = messages.find((message) => message.id === liveId)?.parts;
@@ -162,9 +170,13 @@ export function settleResumedTurn(
     });
     return settleTurnBubbles(landed, liveId);
   }
-  const liveIdx = messages.findIndex((m) => isLiveServerTurn(m, render.taskId, render.session));
+  const previewIdx = messages.findIndex((m) => isLiveServerTurn(m, render.taskId, render.session));
+  const liveIdx = previewIdx >= 0 ? previewIdx : drawnIdx;
   const live = liveIdx >= 0 ? messages[liveIdx] : null;
   const msg: ChatMessage = {
+    // A drawn row keeps what hydration put on it (reasoning, components, its decision);
+    // a preview is rebuilt as before.
+    ...(drawn ? { ...drawn, parts: undefined, durableSnapshotFallback: undefined } : {}),
     id: live?.id ?? newId,
     role: "assistant",
     content: render.content,
