@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.2] - 2026-12-06
+
+### Changed
+- **See remaining test budgets while writing tests (#5953).** The test-policy check reports used, allowed and remaining budgets, includes untracked files, and offers `--budget` to skip the burndown scan. Refs #5951.
+
+### Fixed
+- **A primary model that fails over to a fallback now records the provider's error message (#5952).** The "Primary model failed, trying fallback models" warning (and the primary-unavailable breaker warning) now names the provider's own error text after the exception class — for an Anthropic 400 that is the body's `error.message`, such as `messages: text content blocks must be non-empty` — and the `model.fallback` event gains a `primary_error_message` field alongside the unchanged `primary_error` class name. The text is redacted and clipped to 500 characters, so the cause of a quietly-failing primary is visible without reproducing it. Fixes #5949.
+
 ## [0.267.1] - 2026-12-06
 
 ### Fixed

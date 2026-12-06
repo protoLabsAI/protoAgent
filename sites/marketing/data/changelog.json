@@ -1,5 +1,13 @@
 [
   {
+    "version": "v0.267.2",
+    "date": "2026-12-06",
+    "changes": [
+      "See remaining test budgets while writing tests (#5953).",
+      "A primary model that fails over to a fallback now records the provider's error message (#5952)."
+    ]
+  },
+  {
     "version": "v0.267.1",
     "date": "2026-12-06",
     "changes": [
