@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.267.3",
+    "date": "2026-12-07",
+    "changes": [
+      "A browser left open for hours no longer freezes (#5955)."
+    ]
+  },
+  {
     "version": "v0.267.2",
     "date": "2026-12-06",
     "changes": [
