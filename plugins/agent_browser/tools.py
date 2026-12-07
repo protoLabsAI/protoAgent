@@ -184,7 +184,7 @@ _RECHECK_AFTER_SUCCESS_S = 10.0
 _PAGE_HAS_CONTENT_JS = "+!!(document.body && (document.body.innerText.trim() || document.body.children.length))"
 
 
-# A stale/unknown `@eN` ref. The CLI (0.27.1, cli/src/native/element.rs) says `Unknown ref: eN`
+# A stale/unknown `@eN` ref. The CLI (0.27.1 and 0.45.0, cli/src/native/element.rs) says `Unknown ref: eN`
 # when the ref isn't in the current ref map (no snapshot issued it, or a newer snapshot replaced
 # it), and `Could not locate element with role=… name=…` when the cached node is gone AND its
 # role+name re-query found nothing (the page re-rendered). Raw, neither tells the model what to
@@ -816,7 +816,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         elif text:
             argv = ["wait", "--text", text, "--timeout", ms]
         elif url:
-            # CLI 0.27.1 matches `location.href.includes(url)` — a plain substring, despite the
+            # CLI 0.27.1 matches `location.href.includes(url)` (a plain substring still matches on 0.45.0) — a plain substring, despite the
             # README's `**/dash` example — so a glob would never match. Strip edge globs; refuse
             # an inner one rather than wait the full timeout for nothing.
             pat = url.strip().strip("*")
@@ -1244,7 +1244,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         vision); pass that to `save_file_artifact` to show it. `path`: optional filename/relative
         path inside this plugin's capture directory (blank = auto-named); outside it is refused.
         `full_page`: the whole scrollable page; `annotate`: draw numbered `@eN` ref labels."""
-        # Two unnamed captures never overwrite each other. CLI 0.27.1: `--full` is a screenshot
+        # Two unnamed captures never overwrite each other. CLI 0.27.1 and 0.45.0: `--full` is a screenshot
         # option; `--annotate` is a GLOBAL flag (it labels interactive elements [N] = @eN, prints
         # the legend, and caches those refs so the action tools can use them at once).
         return await _capture("screenshot", path, "page.png", view=True,

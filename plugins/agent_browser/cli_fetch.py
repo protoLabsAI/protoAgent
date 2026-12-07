@@ -21,14 +21,16 @@ Never at boot: enabling the plugin isn't using it. Chrome is a different matter 
 ~150 MB install runs only from its own button (``chrome_install``), never from a tool call.
 
 **The pin.** ``CLI_VERSION`` is the release the plugin is verified against: its argv option
-guard (``runtime.bad_operand``) and its ``doctor --json`` reading were checked on 0.27.1.
-Move it DELIBERATELY, with the sha256s — never to "latest".
+guard (``runtime.bad_operand``) and its ``doctor --json`` reading were checked on 0.27.1 and
+re-checked on 0.45.0 (#5451: 0.27.1 never drained Chrome's stderr after launch, so a
+long-open browser froze once that pipe filled; fixed upstream in 0.38.2, #2003). Move it
+DELIBERATELY, with the sha256s — never to "latest".
 
 **The checksums are pinned HERE because upstream publishes none.** A vercel-labs/agent-browser
 release is the seven raw executables and nothing else: no ``SHA256SUMS``, no per-asset
 ``.sha256``, no signature. Each sha256 below was computed by downloading the asset
-(2026-09-12) and cross-checked against the digest GitHub's release API reports for that asset
-(``gh release view v0.27.1 -R vercel-labs/agent-browser --json assets``) — two independent
+(2026-12-07, for 0.45.0) and cross-checked against the digest GitHub's release API reports for that asset
+(``gh release view v0.45.0 -R vercel-labs/agent-browser --json assets``) — two independent
 reads that agree. The assets are raw binaries, not archives, so there's no extraction step:
 the verified bytes ARE the installed file.
 
@@ -87,24 +89,24 @@ from pathlib import Path
 log = logging.getLogger("protoagent.plugins.agent_browser")
 
 # ── the pin ──────────────────────────────────────────────────────────────────────
-CLI_VERSION = "0.27.1"
+CLI_VERSION = "0.45.0"
 RELEASE_URL = "https://github.com/vercel-labs/agent-browser/releases/download/v{version}/{asset}"
 # platform key → (release asset, sha256 of that asset). Keys are upstream's own
 # `<os>-<arch>` naming, exactly as its npm postinstall computes it (`linux-musl` on musl).
 ASSETS: dict[str, tuple[str, str]] = {
-    "darwin-arm64": ("agent-browser-darwin-arm64", "5ff18a2f0c7d4c662d638b8ac5ce434b589be5f6bde8b8fe7e25c3658e2bcbf9"),
-    "darwin-x64": ("agent-browser-darwin-x64", "de70b31d7dc86f3ad2f9df016b5109306079569de61c8825f836c12a34d4f1d7"),
-    "linux-x64": ("agent-browser-linux-x64", "95ff8224a971698d9df8add26f1f571027c35f9003e3067c53e54d154b5b1ea1"),
-    "linux-arm64": ("agent-browser-linux-arm64", "ab93f04ca217e6ff73832c900a43c4b88f14239d6bf11fb8ba90478d99b84b3d"),
+    "darwin-arm64": ("agent-browser-darwin-arm64", "bdd665cddefcc61488e0ffe383d7aee33d47b7a6b5b36dc75ae10d1e827826f7"),
+    "darwin-x64": ("agent-browser-darwin-x64", "4696167af4c90394c1cd1da78d461f39bd074d3e0d686ac57cf67b29e28b2171"),
+    "linux-x64": ("agent-browser-linux-x64", "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087"),
+    "linux-arm64": ("agent-browser-linux-arm64", "dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224"),
     "linux-musl-x64": (
         "agent-browser-linux-musl-x64",
-        "7fb2f2cb1d503b4af55b337af2bf379da0c85655aa0ea3685e80c39bd0aaf1fd",
+        "2f546d64dcf5faca94b8b98effa78233ffe25de1d7b78c8392ac444e6e9858b3",
     ),
     "linux-musl-arm64": (
         "agent-browser-linux-musl-arm64",
-        "807c1c386e4cc21dc4e1f8ee747a40650a5f560ed21dc25054464bc2f6fb52df",
+        "d219949cf44801cc9146fd346849970d858458eec8f49bcfe53c475f7c392fb3",
     ),
-    "win32-x64": ("agent-browser-win32-x64.exe", "ac88ef4261ccae30d047506a8c45d465f6c7b7a96743189131e6fb0b841bc3b1"),
+    "win32-x64": ("agent-browser-win32-x64.exe", "191a4a04bed6fbecc0260eb0fe73f1ab3779a9595bb74e414606b4f57a0ff120"),
 }
 # Download bounds (see "Slow is not dead" above): an overall CEILING, a per-read IDLE timeout,
 # and how long a tool call waits on a first-use download before answering.
