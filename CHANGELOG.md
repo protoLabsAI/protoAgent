@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.3] - 2026-12-07
+
+### Fixed
+- **A browser left open for hours no longer freezes (#5955).** The agent browser now uses agent-browser 0.45.0 instead of 0.27.1. On 0.27.1, nothing read Chrome's log output after Chrome had started, so once about 16 KB of logs piled up, Chrome stopped responding (a headed window needed a force quit; a headless one just stopped answering). Upstream fixed that in 0.38.2. The setting "never shut down an idle browser" is now passed explicitly, because newer agent-browser releases otherwise close a headless browser after an hour without commands. That would have closed the operator's signed-in main browser while they watched it in the panel. If `agent-browser` is on your PATH (it wins over the plugin's own download), upgrade it: `npm i -g agent-browser@0.45.0`. Fixes #5451.
+
 ## [0.267.2] - 2026-12-06
 
 ### Changed
