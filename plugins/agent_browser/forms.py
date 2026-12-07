@@ -268,7 +268,7 @@ def _loads(output: str):
     """``json.loads`` tolerant of the CLI's extra string layer.
 
     Every in-page script here ends ``return JSON.stringify({...})`` — so the value handed
-    back to the CLI is a STRING. ``agent-browser eval`` (pinned 0.27.1) serialises the
+    back to the CLI is a STRING. ``agent-browser eval`` (0.27.1, re-checked on 0.45.0) serialises the
     completion value for output: a returned *object* prints as JSON, but a returned *string*
     prints JSON-ENCODED — one layer deeper than the mocked unit tests feed (they pass the
     single-encoded JSON verbatim). Live, ``json.loads`` therefore yields the inner JSON text

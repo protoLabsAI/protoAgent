@@ -1,6 +1,6 @@
 """Untrusted-content boundaries around page-derived tool output.
 
-The CLI's ``--content-boundaries`` (agent-browser 0.27.1, ``cli/src/output.rs``) wraps the
+The CLI's ``--content-boundaries`` (agent-browser 0.27.1, re-checked on 0.45.0, ``cli/src/output.rs``) wraps the
 output of ``snapshot`` / ``get text`` / ``get html`` / ``eval`` in::
 
     --- AGENT_BROWSER_PAGE_CONTENT nonce=<32 hex, CSPRNG, per CLI process> origin=<page URL> ---

@@ -42,7 +42,7 @@ consumer that parses a result takes the text between the markers (`boundaries.st
 Nothing to install by hand:
 
 - **The `agent-browser` CLI downloads itself.** With none on PATH, the first browser command
-  fetches the **pinned** upstream release for this platform (v0.27.1), from the
+  fetches the **pinned** upstream release for this platform (v0.45.0), from the
   vercel-labs/agent-browser GitHub release. The install is refused unless the download's
   SHA-256 matches the value pinned in `cli_fetch.py`, then it is moved into place
   atomically. It lands in the machine-wide cache, `<box root>/cache/agent-browser/<version>/`.

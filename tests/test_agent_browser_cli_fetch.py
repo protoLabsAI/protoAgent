@@ -136,7 +136,7 @@ def _cli_env(
     def _run(args, **kw):
         verb = args[1:2]
         if verb == ["--version"]:
-            return types.SimpleNamespace(returncode=0, stdout="agent-browser 0.27.1", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout="agent-browser 0.45.0", stderr="")
         if verb == ["doctor"]:
             payload = json.dumps(
                 {"checks": [{"id": "chrome.installed", "status": state["chrome"], "message": state["msg"]}]}
@@ -195,12 +195,12 @@ def test_every_upstream_asset_is_pinned_with_its_own_sha256():
 
 
 def test_the_pin_is_the_version_the_plugin_is_verified_against():
-    """0.27.1 is the release the argv guard and the doctor-JSON reading were checked on
+    """0.45.0 is the release the argv guard and the doctor-JSON reading were (re-)checked on
     (runtime.bad_operand's docstring) — move it deliberately, never to "latest"."""
-    assert cli_fetch.CLI_VERSION == "0.27.1"
-    assert "verified on 0.27.1" in (ROOT / "runtime.py").read_text(encoding="utf-8")
+    assert cli_fetch.CLI_VERSION == "0.45.0"
+    assert "verified on 0.27.1 and again on 0.45.0" in (ROOT / "runtime.py").read_text(encoding="utf-8")
     assert cli_fetch.fetch_spec("darwin-arm64").url == (
-        "https://github.com/vercel-labs/agent-browser/releases/download/v0.27.1/agent-browser-darwin-arm64"
+        "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-darwin-arm64"
     )
 
 
@@ -224,8 +224,8 @@ def test_platform_keys_follow_upstreams_asset_naming(system, machine, musl, key)
 
 
 def test_windows_gets_an_exe_and_the_path_is_keyed_by_version(tmp_path):
-    assert cli_fetch.fetched_path("win32-x64", base=tmp_path) == tmp_path / "0.27.1" / "agent-browser.exe"
-    assert cli_fetch.fetched_path("linux-x64", base=tmp_path) == tmp_path / "0.27.1" / "agent-browser"
+    assert cli_fetch.fetched_path("win32-x64", base=tmp_path) == tmp_path / "0.45.0" / "agent-browser.exe"
+    assert cli_fetch.fetched_path("linux-x64", base=tmp_path) == tmp_path / "0.45.0" / "agent-browser"
 
 
 def test_the_cache_is_the_hosts_box_tier_cache_dir(monkeypatch):
@@ -239,7 +239,7 @@ def test_the_cache_is_the_hosts_box_tier_cache_dir(monkeypatch):
 
 
 def test_install_verifies_then_installs_atomically(tmp_path):
-    dest = tmp_path / "0.27.1" / "agent-browser"
+    dest = tmp_path / "0.45.0" / "agent-browser"
     assert cli_fetch.install(_spec(), dest, downloader=lambda url, timeout: PAYLOAD) == dest
     assert dest.read_bytes() == PAYLOAD
     if os.name != "nt":
@@ -250,7 +250,7 @@ def test_install_verifies_then_installs_atomically(tmp_path):
 def test_a_flipped_byte_is_refused_and_nothing_is_installed(tmp_path):
     corrupt = bytearray(PAYLOAD)
     corrupt[len(corrupt) // 2] ^= 0x01
-    dest = tmp_path / "0.27.1" / "agent-browser"
+    dest = tmp_path / "0.45.0" / "agent-browser"
     with pytest.raises(cli_fetch.ChecksumError, match="sha256 mismatch"):
         cli_fetch.install(_spec(), dest, downloader=lambda url, timeout: bytes(corrupt))
     assert not dest.exists()
@@ -258,7 +258,7 @@ def test_a_flipped_byte_is_refused_and_nothing_is_installed(tmp_path):
 
 
 def test_a_corrupt_download_never_touches_a_good_install(tmp_path):
-    dest = tmp_path / "0.27.1" / "agent-browser"
+    dest = tmp_path / "0.45.0" / "agent-browser"
     cli_fetch.install(_spec(), dest, downloader=lambda url, timeout: PAYLOAD)
     with pytest.raises(cli_fetch.ChecksumError):
         cli_fetch.install(_spec(), dest, downloader=lambda url, timeout: PAYLOAD[:-1] + b"X")
@@ -271,7 +271,7 @@ def test_a_failure_after_the_temp_is_written_leaves_no_temp(monkeypatch, tmp_pat
         raise OSError("disk full")
 
     monkeypatch.setattr(cli_fetch, "_replace", disk_full)
-    dest = tmp_path / "0.27.1" / "agent-browser"
+    dest = tmp_path / "0.45.0" / "agent-browser"
     with pytest.raises(OSError, match="disk full"):
         cli_fetch.install(_spec(), dest, downloader=lambda url, timeout: PAYLOAD)
     assert list(dest.parent.iterdir()) == []
@@ -458,7 +458,7 @@ def test_a_missing_cli_offers_download_and_configure_buttons_the_host_keeps(monk
     reg = _registry()
     preflight.report(reg, {})
     msg = reg.setup_gaps[preflight.CLI_GAP]
-    assert "v0.27.1" in msg and "checksum-verified" in msg and "npm i -g agent-browser" in msg
+    assert "v0.45.0" in msg and "checksum-verified" in msg and "npm i -g agent-browser" in msg
     assert len(msg) <= setup_gaps.MAX_MESSAGE_CHARS
     assert _host_actions(reg.setup_gap_actions[preflight.CLI_GAP]) == [
         {"kind": "plugin_setup", "target": "agent_browser", "step": "download-cli", "label": "Download agent-browser"},
@@ -473,7 +473,7 @@ def test_while_downloading_the_banner_has_no_button_and_a_failure_offers_retry(m
     holder.state.update(state="fetching", started=time.time())
     reg = _registry()
     preflight.report(reg, {})
-    assert "downloading the agent-browser CLI v0.27.1" in reg.setup_gaps[preflight.CLI_GAP]
+    assert "downloading the agent-browser CLI v0.45.0" in reg.setup_gaps[preflight.CLI_GAP]
     assert preflight.CLI_GAP not in reg.setup_gap_actions  # nothing to double-click
 
     holder.state.update(state="failed", error="OSError: connection reset by peer")

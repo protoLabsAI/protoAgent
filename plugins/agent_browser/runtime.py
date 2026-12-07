@@ -159,7 +159,7 @@ WORKAROUND = {
 def bad_operand(**values) -> str | None:
     """Reject a caller-supplied argv element the CLI would take as one of ITS options.
 
-    The CLI scans the whole argv for options — verified on 0.27.1: ``fill '#q' '--help'``
+    The CLI scans the whole argv for options — verified on 0.27.1 and again on 0.45.0: ``fill '#q' '--help'``
     prints help instead of filling, and ``--headed`` / ``--allow-file-access`` /
     ``--profile=…`` in a value would change how a first launch happens, so model-, page- or
     toolbar-chosen text could set a launch flag (CWE-88). But it only swallows what LOOKS
@@ -170,8 +170,9 @@ def bad_operand(**values) -> str | None:
     Deliberately the grammar, not the CLI's current option list: an option upstream adds
     tomorrow is refused today. The price is that flag-shaped text the CLI happens not to know
     (``--foo``, ``-x=1``) is refused too, and the message says how to enter it anyway. The CLI
-    has no ``--`` end-of-options escape (``open -- --help`` still prints help), so refusing is
-    the only lever. ONE copy, used by the tools and by the panel's ``/nav`` route: the panel
+    had no ``--`` end-of-options escape on 0.27.1; 0.45.0 honours ``--`` (``open -- --help``
+    navigates to "--help"), but still reads options anywhere before it (re-checked on 0.45.0:
+    ``fill '#q' '--help'`` still prints help), so the guard stays. ONE copy, used by the tools and by the panel's ``/nav`` route: the panel
     once had none. Returns an error string, or None.
     """
     for what, value in values.items():
@@ -271,22 +272,30 @@ def cli_env(session: str, idle_ms: int = 0) -> dict[str, str]:
     """The environment for one `agent-browser` subprocess: a COPY of this process's env with
     the session pinned (never a mutation of ``os.environ``, which is process-global and would
     race between concurrent chats), plus ``AGENT_BROWSER_IDLE_TIMEOUT_MS`` when a reaper is
-    configured. Verified in the 0.27.1 source: the daemon reads that var ONCE, when it is
+    configured. Verified in the 0.45.0 source: the daemon reads that var ONCE, when it is
     spawned, and exits — closing its Chrome — after that many ms with no command; every
     command resets the timer. So it applies to the next daemon this session starts, not to
-    one already running. 0 leaves the var as the process env has it (unset = never)."""
+    one already running.
+
+    0 ("never") is sent as an explicit ``"0"``: since upstream #1605 (0.33) an UNSET var
+    means a 1-hour default reaper for headless browsers, which would close the operator's
+    signed-in main browser under the panel (whose screencast is not a daemon command). A
+    value already in the process env still wins, so an operator's own setting (or the test
+    suite's dead-man's switch) is kept."""
     import os
 
     env = {**os.environ, "AGENT_BROWSER_SESSION": session}
     if idle_ms > 0:
         env["AGENT_BROWSER_IDLE_TIMEOUT_MS"] = str(int(idle_ms))
+    else:
+        env.setdefault("AGENT_BROWSER_IDLE_TIMEOUT_MS", "0")
     return env
 
 
 # ── a `profile` dir can back ONE browser ─────────────────────────────────────────
 # Chrome holds a `SingletonLock` in a user-data-dir; a second Chrome on the same dir exits
 # 21 ("Failed to create a ProcessSingleton for your profile directory. … Aborting now to
-# avoid profile corruption"). Verified live on 0.27.1: with `profile: /some/dir`, the
+# avoid profile corruption"). Verified live on 0.27.1 (and 0.45.0): with `profile: /some/dir`, the
 # second session's `open` fails with that in a long stderr whose cause sits past the
 # tools' 500-char error cut. That's every second chat under per_session, or a second
 # instance pointed at the same dir. (A Chrome profile NAME like "Default" is copied to a

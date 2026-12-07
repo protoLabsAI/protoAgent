@@ -1753,7 +1753,9 @@ async def test_shared_scope_pins_the_instance_session_through_an_env_copy(monkey
     assert argv == ["ab", "--content-boundaries", "snapshot", "-i", "-c"]  # argv unchanged
     assert env["AGENT_BROWSER_SESSION"] == rt.instance_session_name() != "default"
     assert env.get("PATH") == os.environ.get("PATH")  # a copy, not a replacement
-    assert "AGENT_BROWSER_IDLE_TIMEOUT_MS" not in env  # the main session never reaps by default
+    # The main session never reaps by default — said as an explicit "0", because an unset var
+    # means the CLI's own 1-hour reaper since agent-browser 0.33 (#1605).
+    assert env["AGENT_BROWSER_IDLE_TIMEOUT_MS"] == "0"
     assert tools._session_key() == rt.instance_session_name()
     monkeypatch.setenv("AGENT_BROWSER_SESSION", "opname")
     assert tools._session_key() == "opname"
@@ -2083,8 +2085,19 @@ async def test_the_idle_reaper_rides_the_child_env(monkeypatch, cfg, chat_ms, ma
     main_env = records[-1][1]
     assert chat_env["AGENT_BROWSER_SESSION"] == rt.chat_session_name("chat-A")
     assert main_env["AGENT_BROWSER_SESSION"] == rt.instance_session_name()
-    assert chat_env.get("AGENT_BROWSER_IDLE_TIMEOUT_MS") == (str(chat_ms) if chat_ms else None)
-    assert main_env.get("AGENT_BROWSER_IDLE_TIMEOUT_MS") == (str(main_ms) if main_ms else None)
+    # "never" (0) is sent as "0", not left unset: unset is the CLI's 1-hour default reaper.
+    assert chat_env.get("AGENT_BROWSER_IDLE_TIMEOUT_MS") == (str(chat_ms) if chat_ms else "0")
+    assert main_env.get("AGENT_BROWSER_IDLE_TIMEOUT_MS") == (str(main_ms) if main_ms else "0")
+
+
+def test_never_reap_keeps_an_idle_timeout_already_in_the_process_env(monkeypatch):
+    """An operator's own AGENT_BROWSER_IDLE_TIMEOUT_MS (or the suite's dead-man's switch)
+    still wins over the plugin's explicit "never"; a configured reaper still overrides it."""
+    monkeypatch.setenv("AGENT_BROWSER_IDLE_TIMEOUT_MS", "180000")
+    assert rt.cli_env("s", 0)["AGENT_BROWSER_IDLE_TIMEOUT_MS"] == "180000"
+    assert rt.cli_env("s", 5000)["AGENT_BROWSER_IDLE_TIMEOUT_MS"] == "5000"
+    monkeypatch.delenv("AGENT_BROWSER_IDLE_TIMEOUT_MS")
+    assert rt.cli_env("s", 0)["AGENT_BROWSER_IDLE_TIMEOUT_MS"] == "0"
 
 
 def test_the_panel_uses_the_main_sessions_reaper(monkeypatch):
