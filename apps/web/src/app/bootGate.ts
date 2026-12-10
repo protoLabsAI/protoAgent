@@ -12,6 +12,26 @@
 export const BOOT_STUCK_MS = 45_000;
 export const BOOT_FAILED_MS = 120_000;
 
+/** Whether the focused member's probe failures mean it's DOWN (gate on a recovery screen) —
+ *  after `failureCount >= 6` straight failures (~6s at the 1s retry delay):
+ *   - a 409 (the hub says a LOCAL peer isn't running) → down ("notRunning");
+ *   - an uncoded proxy 502 (the hub couldn't connect) → down ("unreachable") only for a known
+ *     REMOTE member. A local peer whose process is alive but still booting (plugins load and
+ *     the graph compiles before uvicorn binds — ~9s on warBoss) answers the very same 502;
+ *     counting it flashed "the remote member didn't answer" for a few seconds on every cold
+ *     open of a local agent. A local peer stays on the normal Starting → stuck → failed path.
+ *  `isRemote` comes from the hub's fleet roster; unknown (roster not loaded) counts as local,
+ *  so a remote's verdict waits for the roster rather than mislabeling a booting local peer. */
+export function memberDown(s: {
+  notRunning: boolean;
+  proxy502: boolean;
+  isRemote: boolean;
+  failureCount: number;
+}): { down: boolean; unreachable: boolean } {
+  const unreachable = s.isRemote && s.proxy502;
+  return { down: (s.notRunning || unreachable) && s.failureCount >= 6, unreachable };
+}
+
 export type BootGatePhase =
   | "memberAuth" // a focused REMOTE member's stored token is wrong/missing (its probe 401s)
   | "unreachable" // a focused REMOTE member's box is offline / URL wrong (its probe 502s)

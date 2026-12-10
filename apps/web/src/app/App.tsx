@@ -28,7 +28,7 @@ import { ServerTurnWatch } from "./ServerTurnWatch";
 import { BackgroundJobs } from "./BackgroundJobs";
 import { useDecisions } from "../decisions/useDecisions";
 import { ProtoLabsIcon } from "./ProtoLabsIcon";
-import { bootGatePhase, bootGateReady, BOOT_STUCK_MS, BOOT_FAILED_MS } from "./bootGate";
+import { bootGatePhase, bootGateReady, memberDown, BOOT_STUCK_MS, BOOT_FAILED_MS } from "./bootGate";
 import { markBoot, logBootTimings } from "../lib/bootTiming";
 import { cacheAgentName } from "../lib/agentNameCache";
 import { dedupeRailById } from "./rail";
@@ -124,7 +124,7 @@ import { withSharedDecisions, workGroups } from "../work/workGroups";
 import "../work/sections";
 import { invalidateAllAfterSetup } from "../setup/finish";
 import { SetupWizard } from "../setup/SetupWizard";
-import { hostRuntimeStatusQuery, installedPluginsQuery, pluginUpdatesQuery, refreshGoalsOnEvent, runtimeStatusQuery } from "../lib/queries";
+import { fleetQuery, hostRuntimeStatusQuery, installedPluginsQuery, pluginUpdatesQuery, refreshGoalsOnEvent, runtimeStatusQuery } from "../lib/queries";
 import { buildViews } from "../lib/viewRegistry";
 import { applyNavIntent, openView, useForwardedPaletteNotices, usePaletteRegistry } from "./usePaletteRegistry";
 import type { NavIntent } from "./usePaletteRegistry";
@@ -235,13 +235,22 @@ export function App() {
   // while refetchInterval keeps polling, so a slow-to-bind sidecar never flashes "isn't responding".
   const bootFailed = !runtime && runtimeQ.isError && bootTimedOut;
   const focusedSlug = currentSlug();
-  const agentDown =
-    focusedSlug !== "host" &&
-    !runtime &&
-    (isAgentNotRunning(runtimeQ.failureReason) || isAgentUnreachable(runtimeQ.failureReason)) &&
-    runtimeQ.failureCount >= 6;
+  // The hub's fleet roster says whether the focused member is a REMOTE: only then does a proxy
+  // 502 mean "unreachable" — a booting LOCAL peer answers the same 502 until it binds (see
+  // memberDown). Hub-scoped, shares the switcher's cache; only polled while a member is booting.
+  const fleetQ = useQuery({ ...fleetQuery(), enabled: focusedSlug !== "host" && !runtime });
+  const focusedIsRemote = (fleetQ.data?.agents ?? []).some(
+    (a) => !a.host && a.id === focusedSlug && Boolean(a.remote),
+  );
+  const member = memberDown({
+    notRunning: isAgentNotRunning(runtimeQ.failureReason),
+    proxy502: isAgentUnreachable(runtimeQ.failureReason),
+    isRemote: focusedIsRemote,
+    failureCount: runtimeQ.failureCount,
+  });
+  const agentDown = focusedSlug !== "host" && !runtime && member.down;
   const memberAuthFailed = focusedSlug !== "host" && !runtime && is401(runtimeQ.failureReason);
-  const agentUnreachable = isAgentUnreachable(runtimeQ.failureReason);
+  const agentUnreachable = member.unreachable;
   const authNeeded = useSyncExternalStore(subscribeAuth, authRequired);
   const bootName = brandName(runtime?.identity?.name);
   const [bootStuck, setBootStuck] = useState(false);
