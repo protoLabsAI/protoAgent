@@ -22,10 +22,14 @@ so the graph and middleware treat it like any other model.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import shutil
 import subprocess
 import time
+from pathlib import Path
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -179,10 +183,47 @@ def _reset_token_cache() -> None:
     _token_cache = None
 
 
+_INSTALL_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def _claude_code_version_from_install(cmd: str) -> str | None:
+    """The installed Claude Code version read off disk — WITHOUT executing the CLI.
+
+    The native installer symlinks ``~/.local/bin/claude`` → ``…/claude/versions/<version>``;
+    an npm install resolves to ``…/@anthropic-ai/claude-code/cli.js`` with its
+    ``package.json`` beside it. Executing ``claude --version`` instead stalled every
+    anthropic-oauth agent's boot by the full 5s timeout on the first start after Claude Code
+    auto-updated: macOS scans a freshly installed ~300 MB binary on its first exec (measured
+    ~4s), and that first exec landed inside graph compile (warBoss/threeDee 5.3–6.2s vs ~0.7s).
+    None when neither layout matches — the caller then falls back to running the CLI."""
+    found = shutil.which(cmd)
+    if not found:
+        return None
+    real = Path(os.path.realpath(found))
+    if _INSTALL_VERSION_RE.match(real.name):
+        return real.name
+    for parent in (real.parent, real.parent.parent):
+        try:
+            doc = json.loads((parent / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict) or doc.get("name") != "@anthropic-ai/claude-code":
+            continue
+        version = doc.get("version")
+        if isinstance(version, str) and _INSTALL_VERSION_RE.match(version):
+            return version
+    return None
+
+
 def _claude_code_version() -> str:
     global _version_cache
     if _version_cache is not None:
         return _version_cache
+    for cmd in ("claude", "claude-code"):
+        installed = _claude_code_version_from_install(cmd)
+        if installed:
+            _version_cache = installed
+            return installed
     for cmd in ("claude", "claude-code"):
         try:
             out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=5)
