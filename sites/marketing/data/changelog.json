@@ -1,5 +1,13 @@
 [
   {
+    "version": "v0.267.4",
+    "date": "2026-12-10",
+    "changes": [
+      "Agents on the Claude sign-in no longer take 5 extra seconds to start after Claude Code updates itself (#5961).",
+      "Opening a local fleet agent no longer flashes \"Agent … is unreachable\" while it starts (#5960)."
+    ]
+  },
+  {
     "version": "v0.267.3",
     "date": "2026-12-07",
     "changes": [
