@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.4] - 2026-12-10
+
+### Fixed
+- **Agents on the Claude sign-in no longer take 5 extra seconds to start after Claude Code updates itself (#5961).** To build its User-Agent header, the provider ran `claude --version` while building the agent. The first time macOS runs a newly installed Claude Code binary (about 300 MB) it scans it first, which took about 4 seconds here and often longer on a busy machine. That ran past the 5-second timeout, so the first start of each agent after a Claude Code update took 5.3–6.2s instead of about 0.7s. Opening a local agent then flashed an "unreachable" screen before it loaded. The provider now reads the version from where Claude Code is installed (the native installer's `versions/<version>` file, or npm's `package.json`). It runs the CLI only when neither of those is found.
+
+- **Opening a local fleet agent no longer flashes "Agent … is unreachable" while it starts (#5960).** A local member's process is up a few seconds before it starts listening (plugins load and the graph compiles first, about 9s for warBoss). During that window the hub answers its status check with the same 502 it uses for an offline remote, so after six failed checks the console showed "This remote member didn't answer", then loaded normally a moment later. The console now checks the hub's fleet roster and shows that screen only for remote members. A local agent that's still booting stays on "Starting…".
+
 ## [0.267.3] - 2026-12-07
 
 ### Fixed
