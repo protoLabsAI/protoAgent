@@ -96,21 +96,14 @@ describe("bootGateReady — when the shell shows instead of the gate", () => {
 describe("memberDown — when a focused member's probe failures gate the console", () => {
   const BASE = { notRunning: false, proxy502: false, isRemote: false, failureCount: 6 };
 
-  it("a booting LOCAL peer's proxy 502 is not 'unreachable' — it stays on Starting", () => {
+  it.each([
     // warBoss: pid alive, port not bound for ~9s while the graph compiles → hub answers 502.
-    expect(memberDown({ ...BASE, proxy502: true, failureCount: 9 })).toEqual({ down: false, unreachable: false });
-  });
-
-  it("a REMOTE member's persistent proxy 502 is unreachable", () => {
-    expect(memberDown({ ...BASE, proxy502: true, isRemote: true })).toEqual({ down: true, unreachable: true });
-  });
-
-  it("a local peer's 409 is down (notRunning), never unreachable", () => {
-    expect(memberDown({ ...BASE, notRunning: true })).toEqual({ down: true, unreachable: false });
-  });
-
-  it("nothing is down before six straight failures", () => {
-    expect(memberDown({ ...BASE, proxy502: true, isRemote: true, failureCount: 5 }).down).toBe(false);
-    expect(memberDown({ ...BASE, notRunning: true, failureCount: 5 }).down).toBe(false);
+    ["a booting LOCAL peer's 502 stays on Starting", { proxy502: true, failureCount: 9 }, { down: false, unreachable: false }],
+    ["a REMOTE member's persistent 502 is unreachable", { proxy502: true, isRemote: true }, { down: true, unreachable: true }],
+    ["a local peer's 409 is down (notRunning), never unreachable", { notRunning: true }, { down: true, unreachable: false }],
+    ["a remote 502 isn't down before six failures", { proxy502: true, isRemote: true, failureCount: 5 }, { down: false, unreachable: true }],
+    ["a 409 isn't down before six failures", { notRunning: true, failureCount: 5 }, { down: false, unreachable: false }],
+  ])("%s", (_label, input, expected) => {
+    expect(memberDown({ ...BASE, ...input })).toEqual(expected);
   });
 });
