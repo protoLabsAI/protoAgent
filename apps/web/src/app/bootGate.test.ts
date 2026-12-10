@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
 
-import { bootGatePhase, bootGateReady, BOOT_STUCK_MS, BOOT_FAILED_MS } from "./bootGate";
+import { bootGatePhase, bootGateReady, memberDown, BOOT_STUCK_MS, BOOT_FAILED_MS } from "./bootGate";
 
 const NONE = {
   memberAuthFailed: false,
@@ -90,5 +90,20 @@ describe("bootGateReady — when the shell shows instead of the gate", () => {
     // graph_auth_error, so it fell through every other ready condition and stranded the
     // visitor on the full-screen loader. It's an intentional state: open the console.
     expect(bootGateReady({ ...DOWN, exploreMode: true })).toBe(true);
+  });
+});
+
+describe("memberDown — when a focused member's probe failures gate the console", () => {
+  const BASE = { notRunning: false, proxy502: false, isRemote: false, failureCount: 6 };
+
+  it.each([
+    // warBoss: pid alive, port not bound for ~9s while the graph compiles → hub answers 502.
+    ["a booting LOCAL peer's 502 stays on Starting", { proxy502: true, failureCount: 9 }, { down: false, unreachable: false }],
+    ["a REMOTE member's persistent 502 is unreachable", { proxy502: true, isRemote: true }, { down: true, unreachable: true }],
+    ["a local peer's 409 is down (notRunning), never unreachable", { notRunning: true }, { down: true, unreachable: false }],
+    ["a remote 502 isn't down before six failures", { proxy502: true, isRemote: true, failureCount: 5 }, { down: false, unreachable: true }],
+    ["a 409 isn't down before six failures", { notRunning: true, failureCount: 5 }, { down: false, unreachable: false }],
+  ])("%s", (_label, input, expected) => {
+    expect(memberDown({ ...BASE, ...input })).toEqual(expected);
   });
 });
