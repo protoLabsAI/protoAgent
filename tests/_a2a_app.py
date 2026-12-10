@@ -82,8 +82,12 @@ def send_msg(client, text="hi", rpc_id="r1"):
     )
 
 
-async def poll_terminal(client, task_id, *, tries=60):
-    for _ in range(tries):
+async def poll_terminal(client, task_id, *, timeout_s=15.0):
+    # A wall-clock deadline, not a try count: 60 tries x 30ms (1.8s) flaked on a loaded
+    # Windows runner (v0.267.4 release PR, test_private_session_reads::test_summary).
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while loop.time() < deadline:
         g = await client.post(
             "/a2a",
             headers=A2A_HEADERS,
