@@ -469,28 +469,43 @@ def _resolve_anthropic_oauth_locked() -> AnthropicOAuthCreds:
             provider="anthropic-oauth",
         )
 
+    # A store that can no longer be refreshed must not strand the agent while Claude Code
+    # holds a live login: the caller keeps presenting the dead token, every call 401s as
+    # "revoked", and the agent runs on its fallback model for days (desktop fleet, 2026-12-12
+    # to 2026-12-15, #5967). Fall through to the borrowed login; raise the store's error only when
+    # there is nothing else to use. The store is left in place for an explicit re-sign-in.
+    store_error: OAuthCredentialError | None = None
     store = _read_anthropic_store()
     if store:
         access = str(store["access_token"]).strip()
         expires_at = store.get("expires_at")
         expiring = isinstance(expires_at, (int, float)) and expires_at <= _now() + _ANTHROPIC_REFRESH_SKEW_S
-        if expiring:
-            refresh_token = str(store.get("refresh_token", "") or "").strip()
-            if not refresh_token:
-                raise OAuthCredentialError(
-                    "protoAgent's stored Claude OAuth token has expired and cannot be refreshed. Sign in again.",
-                    provider="anthropic-oauth",
-                )
-            refreshed = _refresh_anthropic_tokens(refresh_token)
-            # A refresh may not return a new refresh_token — keep the old one.
-            refreshed.setdefault("refresh_token", refresh_token)
-            _write_anthropic_store(refreshed)
-            return AnthropicOAuthCreds(access_token=str(refreshed["access_token"]).strip(), source="instance_store")
-        return AnthropicOAuthCreds(
-            access_token=access,
-            source="instance_store",
-            expires_at=expires_at if isinstance(expires_at, (int, float)) else None,
-        )
+        if not expiring:
+            return AnthropicOAuthCreds(
+                access_token=access,
+                source="instance_store",
+                expires_at=expires_at if isinstance(expires_at, (int, float)) else None,
+            )
+        refresh_token = str(store.get("refresh_token", "") or "").strip()
+        if not refresh_token:
+            store_error = OAuthCredentialError(
+                "protoAgent's stored Claude OAuth token has expired and cannot be refreshed. Sign in again.",
+                provider="anthropic-oauth",
+            )
+        else:
+            try:
+                refreshed = _refresh_anthropic_tokens(refresh_token)
+            except OAuthCredentialError as exc:
+                if not exc.relogin:
+                    # A 429/5xx on the refresh is transient: the stored login is still
+                    # the operator's choice, so don't switch accounts over an outage.
+                    raise
+                store_error = exc
+            else:
+                # A refresh may not return a new refresh_token — keep the old one.
+                refreshed.setdefault("refresh_token", refresh_token)
+                _write_anthropic_store(refreshed)
+                return AnthropicOAuthCreds(access_token=str(refreshed["access_token"]).strip(), source="instance_store")
 
     borrowed_expired = False
     for source, doc in (
@@ -511,7 +526,17 @@ def _resolve_anthropic_oauth_locked() -> AnthropicOAuthCreds:
         else:
             creds = None
         if creds:
+            if store_error is not None:
+                log.warning(
+                    "[anthropic-oauth] protoAgent's stored Claude login is dead (%s) — using Claude Code's "
+                    "%s login instead; sign in again from the console to replace the stored one",
+                    store_error,
+                    source,
+                )
             return creds
+
+    if store_error is not None:
+        raise store_error
 
     if borrowed_expired:
         raise OAuthCredentialError(
