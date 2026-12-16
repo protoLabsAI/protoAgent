@@ -118,6 +118,43 @@ def test_anthropic_oauth_missing_raises(monkeypatch, tmp_path):
     assert ei.value.provider == "anthropic-oauth"
 
 
+def _dead_anthropic_store(monkeypatch):
+    """A stored console login whose refresh token Anthropic now rejects (HTTP 400)."""
+    monkeypatch.setattr(
+        oauth_mod,
+        "_read_anthropic_store",
+        lambda: {"access_token": "store-dead", "refresh_token": "r-dead", "expires_at": time.time() - 3600},
+    )
+
+    def _rejected(refresh_token, **kw):
+        raise OAuthCredentialError("Claude token refresh failed (HTTP 400). Sign in again.", provider="anthropic-oauth")
+
+    monkeypatch.setattr(oauth_mod, "_refresh_anthropic_tokens", _rejected)
+    monkeypatch.setattr(oauth_mod, "_write_anthropic_store", lambda tokens: pytest.fail("nothing to write"))
+
+
+def test_anthropic_dead_store_falls_through_to_live_keychain(monkeypatch, tmp_path):
+    """A store that can't refresh must not strand the agent on its fallback model (12-12 → 12-15)."""
+    _dead_anthropic_store(monkeypatch)
+    monkeypatch.setattr(oauth_mod, "_CLAUDE_CREDS_FILE", tmp_path / "nope.json")
+    live = {"claudeAiOauth": {"accessToken": "kc-live", "expiresAt": (time.time() + 3600) * 1000}}
+    monkeypatch.setattr(oauth_mod, "_read_claude_keychain", lambda: live)
+
+    creds = resolve_anthropic_oauth()
+
+    assert creds.access_token == "kc-live"
+    assert creds.source == "keychain"
+
+
+def test_anthropic_dead_store_with_no_borrowed_login_raises_the_store_error(monkeypatch, tmp_path):
+    _dead_anthropic_store(monkeypatch)
+    monkeypatch.setattr(oauth_mod, "_CLAUDE_CREDS_FILE", tmp_path / "nope.json")
+
+    with pytest.raises(OAuthCredentialError) as ei:
+        resolve_anthropic_oauth()
+    assert "HTTP 400" in str(ei.value)
+
+
 def test_create_llm_anthropic_oauth_uses_bearer(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "cc-BEARER")
     cfg = LangGraphConfig(model_provider="anthropic-oauth", model_name="claude-sonnet-4-5")
