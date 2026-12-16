@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.267.5",
+    "date": "2026-12-16",
+    "changes": [
+      "An agent whose stored Claude sign-in can no longer refresh now uses your Claude Code login instead of the backup model (#5967)"
+    ]
+  },
+  {
     "version": "v0.267.4",
     "date": "2026-12-10",
     "changes": [
