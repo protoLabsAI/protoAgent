@@ -105,6 +105,9 @@ def _anthropic_status() -> OAuthStatus:
             "",
             durability=DURABILITY_STATIC,
         )
+    # An expired store that can't refresh doesn't hide a live Claude Code login: the
+    # resolver falls through to it (#5967), so status must report what calls will use.
+    dead_store: OAuthStatus | None = None
     store = _oauth._read_anthropic_store()
     if store:
         exp = _epoch(store.get("expires_at"))
@@ -112,7 +115,7 @@ def _anthropic_status() -> OAuthStatus:
         detail = "Claude subscription (signed in here)"
         if exp is not None and exp <= _oauth._now():
             if not refreshable:
-                return OAuthStatus(
+                dead_store = OAuthStatus(
                     "anthropic-oauth",
                     False,
                     "instance_store",
@@ -122,17 +125,19 @@ def _anthropic_status() -> OAuthStatus:
                     refreshable=False,
                     durability=DURABILITY_STATIC,
                 )
-            detail += " (token will refresh on use)"
-        return OAuthStatus(
-            "anthropic-oauth",
-            True,
-            "instance_store",
-            detail,
-            "",
-            expires_at=exp,
-            refreshable=refreshable,
-            durability=DURABILITY_MANAGED if refreshable else DURABILITY_STATIC,
-        )
+        if dead_store is None:
+            if exp is not None and exp <= _oauth._now():
+                detail += " (token will refresh on use)"
+            return OAuthStatus(
+                "anthropic-oauth",
+                True,
+                "instance_store",
+                detail,
+                "",
+                expires_at=exp,
+                refreshable=refreshable,
+                durability=DURABILITY_MANAGED if refreshable else DURABILITY_STATIC,
+            )
     # File on Linux/WSL; the Keychain item on macOS — same document shape.
     expired_borrowed: OAuthStatus | None = None
     for source, doc in (
@@ -170,6 +175,8 @@ def _anthropic_status() -> OAuthStatus:
                 refreshable=False,
                 durability=DURABILITY_BORROWED,
             )
+    if dead_store is not None:
+        return dead_store
     if expired_borrowed is not None:
         return expired_borrowed
     return OAuthStatus("anthropic-oauth", False, "", "", _SIGN_IN_HINTS["anthropic-oauth"])

@@ -118,7 +118,7 @@ def test_anthropic_oauth_missing_raises(monkeypatch, tmp_path):
     assert ei.value.provider == "anthropic-oauth"
 
 
-def _dead_anthropic_store(monkeypatch):
+def _dead_anthropic_store(monkeypatch, *, status=400):
     """A stored console login whose refresh token Anthropic now rejects (HTTP 400)."""
     monkeypatch.setattr(
         oauth_mod,
@@ -127,14 +127,18 @@ def _dead_anthropic_store(monkeypatch):
     )
 
     def _rejected(refresh_token, **kw):
-        raise OAuthCredentialError("Claude token refresh failed (HTTP 400). Sign in again.", provider="anthropic-oauth")
+        raise OAuthCredentialError(
+            f"Claude token refresh failed (HTTP {status}). Sign in again.",
+            provider="anthropic-oauth",
+            relogin=status in {400, 401, 403},
+        )
 
     monkeypatch.setattr(oauth_mod, "_refresh_anthropic_tokens", _rejected)
     monkeypatch.setattr(oauth_mod, "_write_anthropic_store", lambda tokens: pytest.fail("nothing to write"))
 
 
 def test_anthropic_dead_store_falls_through_to_live_keychain(monkeypatch, tmp_path):
-    """A store that can't refresh must not strand the agent on its fallback model (12-12 → 12-15)."""
+    """A store that can't refresh must not strand the agent on its fallback model (desktop fleet 2026-12-12 to 2026-12-15, #5967)."""
     _dead_anthropic_store(monkeypatch)
     monkeypatch.setattr(oauth_mod, "_CLAUDE_CREDS_FILE", tmp_path / "nope.json")
     live = {"claudeAiOauth": {"accessToken": "kc-live", "expiresAt": (time.time() + 3600) * 1000}}
@@ -153,6 +157,31 @@ def test_anthropic_dead_store_with_no_borrowed_login_raises_the_store_error(monk
     with pytest.raises(OAuthCredentialError) as ei:
         resolve_anthropic_oauth()
     assert "HTTP 400" in str(ei.value)
+
+
+def _live_keychain(monkeypatch, tmp_path):
+    monkeypatch.setattr(oauth_mod, "_CLAUDE_CREDS_FILE", tmp_path / "nope.json")
+    live = {"claudeAiOauth": {"accessToken": "kc-live", "expiresAt": (time.time() + 3600) * 1000}}
+    monkeypatch.setattr(oauth_mod, "_read_claude_keychain", lambda: live)
+
+
+def test_anthropic_transient_refresh_failure_does_not_switch_accounts(monkeypatch, tmp_path):
+    """A 429/5xx on the refresh is an outage, not a dead login: keep the operator's store."""
+    _dead_anthropic_store(monkeypatch, status=503)
+    _live_keychain(monkeypatch, tmp_path)
+
+    with pytest.raises(OAuthCredentialError) as ei:
+        resolve_anthropic_oauth()
+    assert "HTTP 503" in str(ei.value)
+
+
+def test_anthropic_unrefreshable_store_falls_through_to_live_keychain(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        oauth_mod, "_read_anthropic_store", lambda: {"access_token": "store-dead", "expires_at": time.time() - 3600}
+    )
+    _live_keychain(monkeypatch, tmp_path)
+
+    assert resolve_anthropic_oauth().access_token == "kc-live"
 
 
 def test_create_llm_anthropic_oauth_uses_bearer(monkeypatch):
@@ -2108,3 +2137,19 @@ def test_codex_sends_no_cache_key_without_a_session():
         )
         assert "prompt_cache_key" not in out.model_settings
         assert out.model_settings["instructions"]  # the ADR 0097 behaviour is untouched
+
+
+def test_oauth_status_reports_the_live_borrowed_login_behind_a_dead_store(monkeypatch, tmp_path):
+    """Status says what calls will actually use (#5967), not the dead store in front of it."""
+    from graph.providers import discovery
+
+    monkeypatch.setattr(
+        oauth_mod, "_read_anthropic_store", lambda: {"access_token": "store-dead", "expires_at": time.time() - 3600}
+    )
+    monkeypatch.setattr(oauth_mod, "_CLAUDE_CREDS_FILE", tmp_path / "nope.json")
+    assert discovery.oauth_status("anthropic-oauth").signed_in is False
+
+    _live_keychain(monkeypatch, tmp_path)
+    status = discovery.oauth_status("anthropic-oauth")
+    assert status.signed_in is True
+    assert status.source == "keychain"

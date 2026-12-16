@@ -471,8 +471,8 @@ def _resolve_anthropic_oauth_locked() -> AnthropicOAuthCreds:
 
     # A store that can no longer be refreshed must not strand the agent while Claude Code
     # holds a live login: the caller keeps presenting the dead token, every call 401s as
-    # "revoked", and the agent runs on its fallback model for days (12-12 → 12-15 on the
-    # desktop fleet). Fall through to the borrowed login; raise the store's error only when
+    # "revoked", and the agent runs on its fallback model for days (desktop fleet, 2026-12-12
+    # to 2026-12-15, #5967). Fall through to the borrowed login; raise the store's error only when
     # there is nothing else to use. The store is left in place for an explicit re-sign-in.
     store_error: OAuthCredentialError | None = None
     store = _read_anthropic_store()
@@ -496,6 +496,10 @@ def _resolve_anthropic_oauth_locked() -> AnthropicOAuthCreds:
             try:
                 refreshed = _refresh_anthropic_tokens(refresh_token)
             except OAuthCredentialError as exc:
+                if not exc.relogin:
+                    # A 429/5xx on the refresh is transient: the stored login is still
+                    # the operator's choice, so don't switch accounts over an outage.
+                    raise
                 store_error = exc
             else:
                 # A refresh may not return a new refresh_token — keep the old one.
