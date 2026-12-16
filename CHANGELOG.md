@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.267.5] - 2026-12-16
+
+### Fixed
+- **An agent whose stored Claude sign-in can no longer refresh now uses your Claude Code login instead of the backup model (#5967)**
+  If the Claude sign-in saved in protoAgent stopped refreshing, every request carried the dead
+  token. The agent then ran on its backup model until someone noticed: three days on the desktop
+  fleet in December. Now it uses the Claude Code login on the machine, logs a warning that says
+  to sign in again, and reports the original error only when there is no login to use.
+
 ## [0.267.4] - 2026-12-10
 
 ### Fixed
