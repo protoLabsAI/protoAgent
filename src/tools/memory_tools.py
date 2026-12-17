@@ -226,6 +226,8 @@ def _tool_ingest_message(exc) -> str:
         return f"Unsupported source type: {detail}"
     if kind == "too_large":
         return f"Too large to ingest: {detail}"
+    if kind == "too_little_text":
+        return f"Nothing ingested — {detail} (try another URL or a saved copy)."
     if kind == "empty":
         return "Nothing ingested — no text could be extracted from that source."
     if kind == "no_source":

@@ -10,7 +10,7 @@ import pytest
 from ingestion import ExtractResult, MissingDependency, UnsupportedSource
 
 from ops import OpContext, registry
-from ops.knowledge import IngestError, IngestSource, ingest, ingest_preview
+from ops.knowledge import MIN_URL_INGEST_CHARS, IngestError, IngestSource, ingest, ingest_preview
 
 
 class _FakeStore:
@@ -31,14 +31,14 @@ def _ctx(store=None):
 
 async def test_ingest_url_stores_and_returns_result(monkeypatch):
     monkeypatch.setattr(
-        ingestion, "extract_url", lambda url, **kw: ExtractResult(text="body", title="T", source_type="html")
+        ingestion, "extract_url", lambda url, **kw: ExtractResult(text="x" * MIN_URL_INGEST_CHARS, title="T", source_type="html")
     )
     store = _FakeStore()
     res = await ingest(IngestSource.from_url("https://x/post"), domain="research", ctx=_ctx(store))
-    assert res.ids == [1, 2, 3] and res.chunks == 3 and res.chars == 4
+    assert res.ids == [1, 2, 3] and res.chunks == 3 and res.chars == MIN_URL_INGEST_CHARS
     assert res.title == "T" and res.source_type == "html" and res.source == "https://x/post"
     content, kw = store.docs[0]
-    assert content == "body" and kw["domain"] == "research" and kw["source"] == "https://x/post"
+    assert content == "x" * MIN_URL_INGEST_CHARS and kw["domain"] == "research" and kw["source"] == "https://x/post"
 
 
 async def test_ingest_title_override_wins_over_extracted():
@@ -90,7 +90,7 @@ async def test_ingest_no_source_raises():
 
 async def test_ingest_empty_when_nothing_lands(monkeypatch):
     monkeypatch.setattr(
-        ingestion, "extract_url", lambda url, **kw: ExtractResult(text="body", title=None, source_type="html")
+        ingestion, "extract_url", lambda url, **kw: ExtractResult(text="x" * MIN_URL_INGEST_CHARS, title=None, source_type="html")
     )
     store = _FakeStore()
     store.add_document = lambda content, **kw: []  # store rejected / produced no chunks
@@ -133,3 +133,33 @@ def test_registry_seeds_read_write_metadata():
     assert reg["knowledge.ingest"].mutates is True
     assert reg["knowledge.ingest_preview"].mutates is False  # dry run — admissible to read-only
     assert reg["knowledge.ingest"].summary  # non-empty one-liner for the catalog
+
+
+@pytest.mark.parametrize("text", ["abcdef", "  abcdef  ", "", " " * 100, "x" * (MIN_URL_INGEST_CHARS - 1)])
+async def test_short_url_rejected_before_store(monkeypatch, text):
+    from unittest.mock import Mock
+
+    async def extract(source, ctx):
+        return ExtractResult(text=text, title=None, source_type="html"), source.url
+
+    monkeypatch.setattr("ops.knowledge._extract", extract)
+    write = Mock()
+    monkeypatch.setattr("knowledge.add_document", write)
+    store = _FakeStore()
+    with pytest.raises(IngestError, match=str(len(text.strip()))) as exc:
+        await ingest(IngestSource.from_url("https://example.com"), ctx=_ctx(store))
+    assert exc.value.kind == "too_little_text"
+    assert "empty or blocked" in str(exc.value)
+    write.assert_not_called()
+    assert store.docs == []
+
+
+@pytest.mark.parametrize("kind", ["text", "path"])
+async def test_short_non_url_still_ingests(tmp_path, kind):
+    path = tmp_path / "note.txt"
+    path.write_text("abcdef")
+    source = IngestSource.from_path(str(path)) if kind == "path" else IngestSource.from_text("abcdef")
+    store = _FakeStore()
+    result = await ingest(source, ctx=_ctx(store))
+    assert result.chars == 6
+    assert store.docs[0][0] == "abcdef"
