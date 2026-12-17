@@ -56,7 +56,7 @@ from langgraph.prebuilt import InjectedState
 
 from graph.sdk import multimodal_tool_result
 
-from . import boundaries, cli_fetch, forms, gate, preflight, runner, runtime, storage, walls
+from . import boundaries, cli_fetch, display, forms, gate, preflight, runner, runtime, storage, walls
 from .runtime import bad_operand, flag, launch_flags, number
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
@@ -641,7 +641,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                            f"Check the page with browser_snapshot (or browser_open a URL), then retry.")
             if failed:
                 storage.discard(temp)
-                return out
+                return display.explain_capture_timeout(out, verb)
             try:
                 storage.commit(temp, target)
             except OSError as e:
@@ -675,6 +675,9 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         if (bad := _bad_operand(url=url)):
             return bad
         flags = launch_flags(cfg)
+        # On a Mac whose display is asleep, a browser launched now can never capture
+        # (display.py). Wake the display first; it's a no-op when it's on or off macOS.
+        await asyncio.to_thread(display.wake_if_asleep)
         if not url:
             return await _ab(*flags, "open")
         return await _wall_check(await _ab(*flags, "open", url), url)

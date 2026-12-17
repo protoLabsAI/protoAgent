@@ -109,6 +109,7 @@ cli_fetch = _mod("cli_fetch")
 boundaries = _mod("boundaries")
 walls = _mod("walls")
 chrome_install = _mod("chrome_install")
+display = _mod("display")
 
 
 @pytest.fixture(autouse=True)
@@ -127,6 +128,8 @@ def _no_real_cli_fetch(monkeypatch, tmp_path):
     cli_fetch.reset_state()
     chrome_install.reset_state()
     monkeypatch.setitem(rt._CHROME, "major", 0)
+    # The real check reads this Mac's display; a test must never wake it (or depend on it).
+    monkeypatch.setattr(display, "asleep", lambda: False)
     yield
     cli_fetch.reset_state()
     chrome_install.reset_state()
@@ -256,6 +259,66 @@ async def test_open_passes_url_and_curated_launch_flags(monkeypatch):
         "open",
         "https://x.com",
     ]
+
+
+async def test_open_wakes_a_sleeping_display_before_the_browser_launches(monkeypatch):
+    """A Chrome launched while the Mac's display sleeps never captures (display.py); the
+    wake must come BEFORE the launching `open`, and be skipped when the display is on."""
+    rec = []
+    state = {"asleep": True}
+    base = fake_popen(record=rec)
+
+    def popen(argv, **kw):
+        if argv[0] == "caffeinate":
+            state["asleep"] = False
+        return base(argv, **kw)
+
+    monkeypatch.setattr(tools.subprocess, "Popen", popen)
+    monkeypatch.setattr(display, "asleep", lambda: state["asleep"])
+    t = _toolmap({"binary": "ab"})
+    await t["browser_open"].ainvoke({"url": "https://x.com"})
+    assert rec[0] == ["caffeinate", "-u", "-t", "2"]
+    assert rec[1][-2:] == ["open", "https://x.com"]
+
+    rec.clear()  # display on: no wake, the launch goes first
+    await t["browser_open"].ainvoke({"url": "https://x.com"})
+    assert not any(a[0] == "caffeinate" for a in rec) and rec[0][-1] == "https://x.com"
+
+
+_CAPTURE_TIMEOUT = (
+    "✗ Failed to read: Resource temporarily unavailable (os error 35) (the command reached the "
+    "daemon but no response came back; it may or may not have run, so it was not retried)"
+)
+
+
+async def test_a_capture_timeout_on_a_mac_says_to_reopen_the_browser(monkeypatch):
+    monkeypatch.setattr(display, "_is_mac", lambda: True)
+    ok = _writing_popen(data=None)
+
+    def popen(argv, **kw):  # the page is open and readable; only the capture hangs
+        if argv[1] == "screenshot":
+            return _FakeProc(argv, err=_CAPTURE_TIMEOUT.encode(), rc=1)
+        return ok(argv, **kw)
+
+    monkeypatch.setattr(tools.subprocess, "Popen", popen)
+    out = await _toolmap({"binary": "ab"})["browser_screenshot"].ainvoke({"path": "shot.png"})
+    assert out.startswith("Error: browser_screenshot timed out")
+    assert "display went to sleep" in out and "browser_close" in out and "browser_open" in out
+    assert "os error 35" in out  # the CLI's own words stay, for whoever debugs it next
+    assert "Saved to" not in out
+
+
+def test_capture_timeout_text_is_left_alone_off_macos_and_for_other_errors(monkeypatch):
+    monkeypatch.setattr(display, "_is_mac", lambda: False)
+    assert display.explain_capture_timeout("Error: x " + _CAPTURE_TIMEOUT, "pdf").startswith("Error: x")
+    monkeypatch.setattr(display, "_is_mac", lambda: True)
+    assert display.explain_capture_timeout("Error: no page open", "pdf") == "Error: no page open"
+
+
+def test_display_checks_do_nothing_off_macos(monkeypatch):
+    monkeypatch.undo()  # drop the autouse stub: exercise the real check
+    monkeypatch.setattr(display, "_is_mac", lambda: False)
+    assert display.asleep() is False and display.wake_if_asleep() is False
 
 
 async def test_open_blank_url_omits_it(monkeypatch):
