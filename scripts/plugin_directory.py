@@ -47,6 +47,9 @@ APP_CATALOG = ROOT / "config" / "plugin-catalog.json"
 MARKETING_JSON = ROOT / "sites" / "marketing" / "data" / "plugins.json"
 
 ORG = "https://github.com/protoLabsAI"
+# A repo under this prefix is first-party; anything else is third-party and must say so
+# (``official: false``) so the catalog never labels outside code official (#5966).
+_ORG_REPO_PREFIX = f"{ORG}/"
 TREE = f"{ORG}/protoAgent/tree/main/plugins"
 SITE = "https://agent.protolabs.studio"  # where the site's root-relative docs links live
 
@@ -88,6 +91,12 @@ def load(path: Path = DIRECTORY) -> list[dict]:
             raise SystemExit(f"plugin-directory: {eid}: unknown status {status!r}")
         if bool(e.get("bundled")) == bool(e.get("repo")):
             raise SystemExit(f"plugin-directory: {eid}: exactly one of bundled/repo is required")
+        repo = e.get("repo")
+        if repo and not str(repo).startswith(_ORG_REPO_PREFIX) and e.get("official", True) is not False:
+            raise SystemExit(
+                f"plugin-directory: {eid}: repo {repo!r} is outside protoLabsAI — a third-party "
+                "entry must set `official: false` (and is reviewed by maintainers before listing)"
+            )
     return entries
 
 
