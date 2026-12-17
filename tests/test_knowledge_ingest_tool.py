@@ -61,13 +61,13 @@ async def test_knowledge_ingest_url_routes_through_engine(monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "extract_url",
-        lambda url, **kw: ExtractResult(text="article body", title="An Article", source_type="html"),
+        lambda url, **kw: ExtractResult(text="article body" * 10, title="An Article", source_type="html"),
     )
     out = await _ingest_tool(store).ainvoke({"source": "https://example.com/post", "collection": "research"})
 
     assert "An Article" in out and "html" in out and "research" in out
     content, kw = store.docs[0]
-    assert content == "article body"
+    assert content == "article body" * 10
     assert kw["domain"] == "research"
     assert kw["source"] == "https://example.com/post"
     assert kw["heading"] == "An Article"
@@ -144,14 +144,14 @@ async def test_background_work_coroutine_actually_ingests(monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "extract_url",
-        lambda url, **kw: ExtractResult(text="transcript body", title="Talk", source_type="youtube"),
+        lambda url, **kw: ExtractResult(text="transcript body" * 10, title="Talk", source_type="youtube"),
     )
     await _ingest_tool_bg(store, mgr).ainvoke({"source": "https://youtu.be/abc", "collection": "talks"})
 
     result = await mgr.spawned[0]["work"]()  # run the detached coroutine
     assert "Talk" in result and "youtube" in result and "talks" in result
     content, kw = store.docs[0]
-    assert content == "transcript body" and kw["domain"] == "talks"
+    assert content == "transcript body" * 10 and kw["domain"] == "talks"
 
 
 async def test_small_text_file_ingests_inline(tmp_path, monkeypatch):
@@ -191,3 +191,21 @@ async def test_large_text_file_goes_background(tmp_path):
     out = await _ingest_tool_bg(store, mgr).ainvoke({"source": str(f)})
 
     assert "background" in out.lower() and len(mgr.spawned) == 1
+
+
+async def test_short_url_returns_error_status(monkeypatch):
+    store = _FakeStore()
+    monkeypatch.setattr(
+        ingestion, "extract_url",
+        lambda url, **kw: ExtractResult(text="abcdef", title=None, source_type="html"),
+    )
+    out = await _ingest_tool(store).ainvoke({
+        "type": "tool_call", "id": "short-url", "name": "knowledge_ingest",
+        "args": {"source": "https://example.com/blocked"},
+    })
+    assert out.status == "error"
+    assert "Nothing ingested" in out.content
+    assert "6 characters" in out.content
+    assert "empty or blocked" in out.content
+    assert "saved copy" in out.content
+    assert store.docs == []

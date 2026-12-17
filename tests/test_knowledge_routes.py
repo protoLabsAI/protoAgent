@@ -442,7 +442,7 @@ def test_ingest_url(monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "extract_url",
-        lambda u, **kw: ExtractResult(text="fetched article body", title="Article", source_type="html"),
+        lambda u, **kw: ExtractResult(text="fetched article body" * 10, title="Article", source_type="html"),
     )
     c = _client(monkeypatch, knowledge=ks)
     body = c.post("/api/knowledge/ingest", data={"url": "https://example.com/post"}).json()
@@ -508,7 +508,7 @@ def test_ingest_preview_url_no_persist(monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "extract_url",
-        lambda u, **kw: ExtractResult(text="fetched article body", title="Article", source_type="html"),
+        lambda u, **kw: ExtractResult(text="fetched article body" * 10, title="Article", source_type="html"),
     )
     ks = _IngestKS()
     c = _client(monkeypatch, knowledge=ks)

@@ -19,10 +19,13 @@ from pathlib import Path
 from ops import OpContext, op
 
 
+MIN_URL_INGEST_CHARS = 100
+
+
 class IngestError(Exception):
     """An expected, legible ingest failure. ``kind`` is a stable token the adapters map:
     ``no_source`` / ``not_found`` / ``missing_dependency`` / ``unsupported`` / ``too_large``
-    / ``extraction`` / ``empty``. ``str(err)`` is the underlying detail (safe to show)."""
+    / ``extraction`` / ``empty`` / ``too_little_text``. ``str(err)`` is the underlying detail (safe to show)."""
 
     def __init__(self, detail: str, *, kind: str):
         super().__init__(detail)
@@ -190,6 +193,14 @@ async def ingest(
     result, origin = await _extract(source, ctx)
     if result is None:
         raise IngestError("provide a url, a file, or text to ingest", kind="no_source")
+
+    if source.url and source.text is None:
+        chars = len(result.text.strip())
+        if chars < MIN_URL_INGEST_CHARS:
+            raise IngestError(
+                f"The page yielded only {chars} characters of text; it was probably empty or blocked",
+                kind="too_little_text",
+            )
 
     heading = (title or "").strip() or result.title or None
     dom = (domain or "general").strip() or "general"
