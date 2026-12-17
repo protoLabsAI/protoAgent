@@ -32,6 +32,11 @@
 #   bundled   (optional)  true = ships in-tree under plugins/<id> (source link derived);
 #                         mutually exclusive with repo
 #   repo      (required unless bundled)  the external git URL — install URL + source link
+#   official  (optional, default true)  shown as "official" in Discover + on the site card.
+#                         MUST be `false` for any repo outside https://github.com/protoLabsAI/
+#                         — load() rejects a third-party entry that omits it or sets it true.
+#                         Third-party entries are reviewed by maintainers (the code of a
+#                         tagged release) before the listing is merged.
 #   enable    (optional)  the `plugin enable <id>` name (bundled entries default to id)
 #   adds      (optional)  contribution chips for the site card (tool/skill/view/…)
 #   docs      (optional)  docs link; defaults: bundled → /docs/guides/plugins,

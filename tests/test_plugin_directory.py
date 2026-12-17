@@ -246,8 +246,8 @@ def test_every_external_entry_keys_onto_its_scraped_card() -> None:
             "bundled": True,
             "repo": "https://github.com/protoLabsAI/x-plugin",
         },  # both
-        {"id": "x", "name": "X", "category": "T", "tagline": "t", "repo": "r", "status": "wat"},
-        {"id": "x", "category": "T", "tagline": "t", "repo": "r"},  # no name
+        {"id": "x", "name": "X", "category": "T", "tagline": "t", "repo": "https://github.com/protoLabsAI/x", "status": "wat"},
+        {"id": "x", "category": "T", "tagline": "t", "repo": "https://github.com/protoLabsAI/x"},  # no name
     ],
 )
 def test_invalid_entries_are_rejected(bad: dict, tmp_path: Path) -> None:
@@ -258,11 +258,62 @@ def test_invalid_entries_are_rejected(bad: dict, tmp_path: Path) -> None:
 
 
 def test_duplicate_ids_are_rejected(tmp_path: Path) -> None:
-    e = {"id": "x", "name": "X", "category": "T", "tagline": "t", "repo": "r"}
+    e = {"id": "x", "name": "X", "category": "T", "tagline": "t", "repo": "https://github.com/protoLabsAI/x"}
     f = tmp_path / "dir.yaml"
     f.write_text(json.dumps({"plugins": [e, dict(e)]}), encoding="utf-8")
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="duplicate id"):
         pd.load(f)
+
+
+# ── third-party entries must say they aren't official (#5966) ───────────────────────
+
+
+def _third_party(tmp_path: Path, **extra: object) -> Path:
+    e = {
+        "id": "cloudbrowser",
+        "name": "Cloudbrowser",
+        "category": "Browser",
+        "tagline": "t",
+        "repo": "https://github.com/cloudbrowser-vendor/cloudbrowser-plugin",
+        **extra,
+    }
+    f = tmp_path / "dir.yaml"
+    f.write_text(json.dumps({"plugins": [e]}), encoding="utf-8")
+    return f
+
+
+@pytest.mark.parametrize("extra", [{}, {"official": True}], ids=["omitted", "true"])
+def test_third_party_repo_must_set_official_false(extra: dict, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match=r"cloudbrowser: .*official: false"):
+        pd.load(_third_party(tmp_path, **extra))
+
+
+def test_a_lookalike_org_prefix_is_still_third_party(tmp_path: Path) -> None:
+    f = _third_party(tmp_path, repo="https://github.com/protoLabsAI-evil/x-plugin")
+    with pytest.raises(SystemExit, match="cloudbrowser"):
+        pd.load(f)
+
+
+def test_third_party_entry_with_official_false_is_listed_unofficial(tmp_path: Path) -> None:
+    entries = pd.load(_third_party(tmp_path, official=False))
+    app = json.loads(pd.render_app(entries))["plugins"]
+    assert [(p["id"], p["official"]) for p in app] == [("cloudbrowser", False)]
+    site = json.loads(pd.render_site(entries))
+    assert [(e["id"], e["official"]) for e in site] == [("cloudbrowser", False)]
+
+
+def test_first_party_and_bundled_entries_default_official(tmp_path: Path) -> None:
+    base = {"name": "X", "category": "T", "tagline": "t"}
+    doc = {
+        "plugins": [
+            {"id": "org", "repo": "https://github.com/protoLabsAI/org-plugin", **base},
+            {"id": "inside", "bundled": True, **base},
+        ]
+    }
+    f = tmp_path / "dir.yaml"
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    app = json.loads(pd.render_app(pd.load(f)))["plugins"]
+    assert {p["id"]: p["official"] for p in app} == {"org": True, "inside": True}
 
 
 # ── archetype-repo registry (census Fork B) ─────────────────────────────────────────

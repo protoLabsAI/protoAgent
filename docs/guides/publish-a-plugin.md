@@ -210,6 +210,14 @@ Anyone can install your plugin from its git URL once it's a public repo. To make
    built for one setup or no longer maintained keeps its row with the appropriate status
    rather than being removed. A hidden row also drops the card the site would
    otherwise auto-discover from the repo's topic.
+4. **Third-party authors: set `official: false`.** A plugin whose repo lives outside
+   `github.com/protoLabsAI` is third-party, and its entry must say so — the build
+   (`load()` in `scripts/plugin_directory.py`) rejects an outside `repo` that omits
+   `official` or sets it `true`, so the catalog never labels outside code official.
+   Point `repo` at your repo and tag a release: maintainers review the code of that
+   tagged release before merging the listing. Installing from a non-official source
+   shows the operator a one-time trust confirmation
+   ([ADR 0071 D3](/adr/0071-plugin-permissions-trust-model)) before the plugin installs.
 
 ## When a plugin moves into core (`supersedes`)
 
