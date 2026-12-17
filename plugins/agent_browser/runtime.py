@@ -163,8 +163,9 @@ def bad_operand(**values) -> str | None:
     prints help instead of filling, and ``--headed`` / ``--allow-file-access`` /
     ``--profile=…`` in a value would change how a first launch happens, so model-, page- or
     toolbar-chosen text could set a launch flag (CWE-88). But it only swallows what LOOKS
-    like an option: ``-5``, ``-$50.00``, ``- buy milk``, a lone ``-`` or ``--`` all go through
-    untouched, and ``eval '-1'`` returns -1. So the rule is the option grammar — a dash, then
+    like an option: ``-5``, ``-$50.00``, ``- buy milk`` and a lone ``-`` go through
+    untouched, and ``eval '-1'`` returns -1 (a lone ``--`` passes the guard too; 0.45.0 reads it
+    as end-of-options, so ``fill`` enters "" — browser_fill's read-back reports that). So the rule is the option grammar — a dash, then
     a letter (``OPTION_LIKE``) — not "starts with a dash".
 
     Deliberately the grammar, not the CLI's current option list: an option upstream adds
