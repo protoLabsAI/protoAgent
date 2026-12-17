@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.268.0",
+    "date": "2026-12-17",
+    "changes": [
+      "Third-party plugin directory entries must be marked official: false (#5969).",
+      "A browser screenshot of a slow page now fails fast or falls back to the viewport (#5974).",
+      "Knowledge ingestion rejects empty or blocked web pages (#5973).",
+      "Browser screenshots work on a Mac whose display is asleep (#5970)."
+    ]
+  },
+  {
     "version": "v0.267.5",
     "date": "2026-12-16",
     "changes": [
