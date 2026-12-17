@@ -71,6 +71,21 @@ _UPLOAD_POLL_S = 0.25
 # read timeout (cli/src/connection.rs) or the CLI re-sends it; 25 s is the CLI's own documented
 # safe default for actions. It is further capped below the plugin's `timeout_s` (see the tools).
 _WAIT_MAX_S = 25.0
+# browser_screenshot's own time limit (#5971). A capture of a loaded, live page normally takes a
+# second or two; one that hasn't finished in 15 s is waiting on something that may never settle
+# (web fonts still loading, a running animation, a very tall page for a full-page capture), and
+# the plugin-wide `timeout_s` (60 s) only let it fail after a minute — twice, when the agent
+# retried. It is passed to the CLI as AGENT_BROWSER_DEFAULT_TIMEOUT (the daemon's own limit) and,
+# with _CAPTURE_GRACE_S on top, bounds the subprocess, so a capture can't hang past ~20 s either
+# way. Capped below `timeout_s` like browser_wait. `browser_pdf` keeps the plugin-wide limit.
+_CAPTURE_TIMEOUT_S = 15.0
+_CAPTURE_GRACE_S = 5.0
+# What a stuck capture reports about the page: is it still loading fonts, and how tall is it.
+_CAPTURE_PROBE_JS = (
+    "(() => { const d = document.documentElement || {}; "
+    "return 'fonts ' + ((document.fonts && document.fonts.status) || 'unknown') + "
+    "', page height ' + (d.scrollHeight || 0) + 'px, viewport height ' + (window.innerHeight || 0) + 'px'; })()"
+)
 _LOAD_STATES = ("load", "domcontentloaded", "networkidle")
 # A Cloudflare-style JS challenge usually clears itself in a few seconds: browser_open
 # re-probes a TRANSIENT wall this many times, this far apart (~5s), before reporting it.
@@ -248,6 +263,9 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
     # browser_wait's cap: 25 s, and always below the subprocess timeout so the daemon reports
     # its own timeout before we kill the CLI (a killed CLI leaves the daemon still waiting).
     wait_cap_s = max(0.5, min(_WAIT_MAX_S, timeout - 2.0))
+    # browser_screenshot's limits (_CAPTURE_TIMEOUT_S): the daemon's, then the subprocess's.
+    capture_cap_s = max(0.5, min(_CAPTURE_TIMEOUT_S, timeout - 2.0))
+    capture_proc_s = min(timeout, capture_cap_s + _CAPTURE_GRACE_S)
     # Page-derived output reaches the model inside the CLI's untrusted-content markers (see
     # boundaries.py); the bot-wall / sign-in-wall check after browser_open (walls.py).
     bounded = flag(cfg, "content_boundaries", True)
@@ -353,7 +371,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                 f"node on PATH. The console's setup banner says so too.")
 
     def _run(*args: str, stdin: str | None = None, truncate: str = "",
-             env_extra: dict | None = None) -> str:
+             env_extra: dict | None = None, timeout_s: float | None = None) -> str:
         """Run `agent-browser <args>` and return stdout, or a readable error.
 
         The subprocess itself runs in ``runner.run`` (byte cap, process-group kill, bounded
@@ -365,7 +383,9 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         child is reaped — no zombies.
 
         `env_extra` is merged over the child's env for this one call (browser_wait's
-        per-call AGENT_BROWSER_DEFAULT_TIMEOUT); it never touches os.environ.
+        per-call AGENT_BROWSER_DEFAULT_TIMEOUT); it never touches os.environ. `timeout_s`, when
+        given, replaces the plugin-wide subprocess timeout for this one call (browser_screenshot's
+        shorter bound).
 
         `stdin`, when given, is fed to the child on its standard input — the path
         `browser_eval` takes so the JS goes to `agent-browser eval --stdin` rather than
@@ -381,13 +401,14 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         # of the env (runtime.cli_env) — never a mutation of os.environ, which is
         # process-global and would race across concurrent sessions. Both scopes: leaving it
         # to inheritance put every instance on the machine on the CLI's one "default" Chrome.
+        limit = timeout if timeout_s is None else timeout_s
         session = _session_key()
         is_chat = scope == "per_session" and session != _shared_session_name()
         child_env = runtime.cli_env(session, chat_idle_ms if is_chat else main_idle_ms)
         # The subprocess mechanics — byte cap, process-group kill, bounded joins, the stdin
         # feeder — live in runner.run, shared with the plugin client (client.py).
         res = runner.run([exe, *args], env={**child_env, **env_extra} if env_extra else child_env,
-                         timeout=timeout, max_bytes=max_bytes, stdin=stdin)
+                         timeout=limit, max_bytes=max_bytes, stdin=stdin)
         if res.launch_error is not None:
             # Surface it to the OPERATOR too, not just into the model's loop: the console
             # showed `warnings: []` while every browser call failed, which is the gap the
@@ -399,7 +420,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         timed_out, overflow = res.timed_out, res.overflow
 
         if timed_out:
-            return f"Error: `agent-browser {' '.join(args)}` timed out after {timeout:g}s"
+            return f"Error: `agent-browser {' '.join(args)}` timed out after {limit:g}s"
         if overflow:
             if truncate and out_bytes.strip():
                 _recheck(failed=False)
@@ -438,8 +459,9 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                 f"not read; narrow it with {hint}]")
 
     async def _ab(*args: str, stdin: str | None = None, truncate: str = "",
-                  env_extra: dict | None = None) -> str:
-        out = await asyncio.to_thread(_run, *args, stdin=stdin, truncate=truncate, env_extra=env_extra)
+                  env_extra: dict | None = None, timeout_s: float | None = None) -> str:
+        out = await asyncio.to_thread(_run, *args, stdin=stdin, truncate=truncate, env_extra=env_extra,
+                                      timeout_s=timeout_s)
         return _explain_stale_ref(out) if out.startswith("Error:") else out
 
     async def _page(*args: str, stdin: str | None = None, truncate: str = "") -> str:
@@ -568,8 +590,29 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         target = await _target_of(sel)
         return await _enforce("click", gate.classify_click(target), tool="browser_click", selector=shown, target=target)
 
+    def _capture_timed_out(out: str) -> bool:
+        """Did a capture fail by running out of time (ours, the daemon's or the CLI's IPC read)?"""
+        low = out.lower()
+        return "timed out" in low or "timeout" in low or display._READ_TIMEOUT.lower() in low
+
+    async def _capture_stuck(verb: str, tried_full: bool) -> str:
+        """The fast, explained error for a capture of a live page that didn't finish (#5971)."""
+        # Best-effort: what the page is doing now. Bounded short; any failure just drops it.
+        seen = await _ab("eval", "--stdin", stdin=_CAPTURE_PROBE_JS, timeout_s=min(timeout, 5.0))
+        seen = (seen.splitlines() or [""])[0].strip().strip('"')
+        state = f" The page reports: {seen}." if seen and not seen.startswith("Error:") and len(seen) < 200 else ""
+        what = ("the full-page capture and the viewport-only retry both" if tried_full
+                else "the capture")
+        return (f"Error: browser_{verb} did not finish: {what} ran past the {capture_cap_s:g}s "
+                "screenshot limit, so nothing was saved (any existing file with that name is "
+                "unchanged). The browser and page are still alive — this is the page, not a "
+                "crash. Likely it was waiting on web fonts still loading, running animations, or "
+                f"(for full_page) a very tall page.{state} Read the page with browser_get_text "
+                "or browser_eval instead; to try another capture, wait for the page to settle "
+                "(browser_wait) and call browser_screenshot without full_page.")
+
     async def _capture(verb: str, path: str, default_name: str, *, view: bool = False,
-                       pre: tuple = (), post: tuple = ()) -> str:
+                       pre: tuple = (), post: tuple = (), bounded_time: bool = False) -> str:
         """Run a file-producing command (``screenshot`` / ``pdf``) inside the fence.
 
         The fence is resolved BEFORE the subprocess, so a rejected path never reaches
@@ -593,6 +636,11 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         blank ~860-byte PDF of ``about:blank``. But ``about:blank`` isn't necessarily EMPTY —
         an agent can write a report into it with ``browser_eval`` — so the check is on the
         page's content, and the URL only decides whether that check is needed.
+
+        ``bounded_time`` (browser_screenshot, #5971): the run gets the short capture limit
+        (``_CAPTURE_TIMEOUT_S``) instead of the plugin-wide one; a timed-out ``--full`` capture is
+        retried once viewport-only (saved with a note saying so), and a capture that still times
+        out returns a fast, explained error. Each attempt keeps the guarantees above.
         """
         try:
             target = await asyncio.to_thread(
@@ -616,32 +664,48 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                         "it to a file and open its file:// URL — or write it into this blank page "
                         f"with browser_eval — then call browser_{verb} again.")
 
+        # A timed-out full-page capture gets ONE viewport-only retry (bounded_time only).
+        attempts = [post]
+        if bounded_time and "--full" in post:
+            attempts.append(tuple(a for a in post if a != "--full"))
+        limits = ({"env_extra": {"AGENT_BROWSER_DEFAULT_TIMEOUT": str(int(capture_cap_s * 1000))},
+                   "timeout_s": capture_proc_s} if bounded_time else {})
+        fell_back = False
         with storage.in_flight(target):
-            temp = storage.temp_path_for(target)
-            try:
-                # `pre` = global flags before the verb (--annotate), `post` = verb options (--full).
-                out = await _ab(*pre, verb, *post, str(temp))
-            except BaseException:
-                # Cancelled mid-capture: the target was never touched. Drop our temp; if the
-                # CLI writes it after we've gone, the next prune sweeps the orphan.
-                storage.discard(temp)
-                raise
-            failed = out.startswith("Error:")
-            size = -1
-            if not failed:
+            for i, opts in enumerate(attempts):
+                temp = storage.temp_path_for(target)
                 try:
-                    size = temp.stat().st_size
-                except OSError:
-                    size = -1
-                if size <= 0:
-                    failed = True
-                    out = (f"Error: `agent-browser {verb}` reported success but wrote "
-                           f"{'an empty file' if size == 0 else 'no file'}, so nothing was saved"
-                           f"{' and ' + target.name + ' is unchanged' if target.exists() else ''}. "
-                           f"Check the page with browser_snapshot (or browser_open a URL), then retry.")
-            if failed:
+                    # `pre` = global flags before the verb (--annotate), `post` = verb options (--full).
+                    out = await _ab(*pre, verb, *opts, str(temp), **limits)
+                except BaseException:
+                    # Cancelled mid-capture: the target was never touched. Drop our temp; if the
+                    # CLI writes it after we've gone, the next prune sweeps the orphan.
+                    storage.discard(temp)
+                    raise
+                failed = out.startswith("Error:")
+                size = -1
+                if not failed:
+                    try:
+                        size = temp.stat().st_size
+                    except OSError:
+                        size = -1
+                    if size <= 0:
+                        failed = True
+                        out = (f"Error: `agent-browser {verb}` reported success but wrote "
+                               f"{'an empty file' if size == 0 else 'no file'}, so nothing was saved"
+                               f"{' and ' + target.name + ' is unchanged' if target.exists() else ''}. "
+                               f"Check the page with browser_snapshot (or browser_open a URL), then retry.")
+                if not failed:
+                    break
                 storage.discard(temp)
-                return display.explain_capture_timeout(out, verb)
+                timed_out = bounded_time and _capture_timed_out(out)
+                if timed_out and i + 1 < len(attempts):
+                    fell_back = True
+                    continue
+                explained = display.explain_capture_timeout(out, verb)
+                if explained != out or not timed_out:
+                    return explained  # the Mac's sleeping display, or a non-timeout failure
+                return await _capture_stuck(verb, fell_back)
             try:
                 storage.commit(temp, target)
             except OSError as e:
@@ -656,6 +720,10 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                     f"{storage.ARTIFACT_BLOB_LIMIT_BYTES // (1024 * 1024)} MB limit — raise the "
                     f"artifact plugin's max_blob_kb, or capture a smaller page.")
         body = f"{out}\nSaved to {target}" if out and out != "(ok)" else f"Saved to {target}"
+        if fell_back:
+            body += (f"\nNote: the full-page capture timed out (it ran past the {capture_cap_s:g}s "
+                     "screenshot limit — likely a very tall page, fonts still loading or running "
+                     "animations), so a viewport-only capture was saved instead.")
         if view:
             try:
                 return multimodal_tool_result(body + note, images=[{"path": str(target)}])
@@ -1246,13 +1314,15 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         """Save a PNG screenshot of the page and return its absolute path (also attached for
         vision); pass that to `save_file_artifact` to show it. `path`: optional filename/relative
         path inside this plugin's capture directory (blank = auto-named); outside it is refused.
-        `full_page`: the whole scrollable page; `annotate`: draw numbered `@eN` ref labels."""
+        `full_page`: the whole scrollable page (if that times out, a viewport capture is saved
+        instead and the result says so); `annotate`: draw numbered `@eN` ref labels. A capture
+        that can't finish in ~15s returns a fast `Error:` — read the page with browser_get_text."""
         # Two unnamed captures never overwrite each other. CLI 0.27.1 and 0.45.0: `--full` is a screenshot
         # option; `--annotate` is a GLOBAL flag (it labels interactive elements [N] = @eN, prints
         # the legend, and caches those refs so the action tools can use them at once).
         return await _capture("screenshot", path, "page.png", view=True,
                               pre=("--annotate",) if annotate else (),
-                              post=("--full",) if full_page else ())
+                              post=("--full",) if full_page else (), bounded_time=True)
 
     @tool
     @_serialized

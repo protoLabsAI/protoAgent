@@ -162,6 +162,10 @@ and punctuation. A blank or different value returns
 
 `browser_screenshot` takes `full_page=true` (the whole scrollable page) and `annotate=true`
 (numbered labels drawn on the image; label `[N]` is `@eN`, and those refs work right away).
+A capture has its own 15-second limit. A full-page capture that runs past it is retried once
+as a viewport capture, and the result says so. A capture that still can't finish returns an
+`Error:` naming the likely waits (web fonts, animations, a very tall page); read such a page
+with `browser_get_text` or `browser_eval`.
 
 The bundled **`web-browse` skill** teaches that loop and then defers to the CLI's own,
 always-version-matched guidance (`agent-browser skills get core`), so the instructions

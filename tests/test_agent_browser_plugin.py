@@ -308,6 +308,92 @@ async def test_a_capture_timeout_on_a_mac_says_to_reopen_the_browser(monkeypatch
     assert "Saved to" not in out
 
 
+def _stuck_capture_popen(record, *, viewport_ok, data=b"\x89PNG viewport"):
+    """A live page whose capture hangs: `get url` / `eval` answer at once, a `screenshot
+    --full` always times out, and a plain `screenshot` writes `data` only if `viewport_ok`.
+    Records (argv, AGENT_BROWSER_DEFAULT_TIMEOUT) per call."""
+
+    def _popen(argv, **kw):
+        record.append((list(argv), (kw.get("env") or {}).get("AGENT_BROWSER_DEFAULT_TIMEOUT")))
+        if argv[1:3] == ["get", "url"]:
+            return _FakeProc(argv, out=b"https://shop.example/flash-gitz")
+        if argv[1] == "eval":
+            return _FakeProc(argv, out=b'"fonts loading, page height 48000px, viewport height 800px"')
+        if argv[1] == "screenshot":
+            if "--full" in argv or not viewport_ok:
+                return _FakeProc(argv, err=b"\xe2\x9c\x97 Timeout 15000ms exceeded", rc=1)
+            Path(argv[-1]).write_bytes(data)
+            return _FakeProc(argv, out=b"(ok)")
+        return _FakeProc(argv, out=b"ok")
+
+    return _popen
+
+
+async def test_a_timed_out_full_page_capture_falls_back_to_the_viewport(monkeypatch):
+    """#5971: a full-page capture that times out is retried once viewport-only; the saved
+    path comes back as normal, with a note saying which capture it is."""
+    rec = []
+    monkeypatch.setattr(tools.subprocess, "Popen", _stuck_capture_popen(rec, viewport_ok=True))
+    out = await _toolmap({"binary": "ab"})["browser_screenshot"].ainvoke({"path": "shot.png", "full_page": True})
+    text = parse_multimodal_result(out)["text"]
+    root = storage.capture_root().resolve()
+    assert f"Saved to {root / 'shot.png'}" in text
+    assert "full-page capture timed out" in text and "viewport-only capture was saved" in text
+    assert (root / "shot.png").read_bytes() == b"\x89PNG viewport"
+    shots = [argv for argv, _ in rec if argv[1] == "screenshot"]
+    assert [("--full" in a) for a in shots] == [True, False]
+    assert not [p for p in root.iterdir() if p.name.startswith(".")]  # no temp left behind
+
+
+async def test_a_capture_that_keeps_timing_out_fails_fast_and_explained(monkeypatch):
+    """#5971: every attempt times out → an Error: naming the likely waits and the way to read
+    the page instead; the existing file is untouched and no temp survives."""
+    rec = []
+    monkeypatch.setattr(tools.subprocess, "Popen", _stuck_capture_popen(rec, viewport_ok=False))
+    root = storage.capture_root()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "shot.png").write_bytes(b"previous")
+    t = _toolmap({"binary": "ab"})
+    for full in (True, False):
+        out = await t["browser_screenshot"].ainvoke({"path": "shot.png", "full_page": full})
+        assert out.startswith("Error:"), out
+        assert "fonts" in out and "animations" in out and "tall page" in out
+        assert "browser_get_text" in out and "browser_eval" in out
+        assert "page height 48000px" in out  # what the page reported when probed
+        assert "Saved to" not in out
+        assert (root / "shot.png").read_bytes() == b"previous"
+        assert not [p for p in root.iterdir() if p.name.startswith(".")]
+    shots = [argv for argv, _ in rec if argv[1] == "screenshot"]
+    assert len(shots) == 3  # full + viewport retry, then the one viewport capture
+
+
+async def test_the_screenshot_runs_under_the_short_capture_limit(monkeypatch):
+    """#5971: the capture carries its own AGENT_BROWSER_DEFAULT_TIMEOUT (well below the 60 s
+    CLI limit) and a subprocess bound just above it; browser_pdf keeps the plugin-wide one."""
+    assert tools._CAPTURE_TIMEOUT_S < 60
+    rec, limits = [], []
+    real_run = tools.runner.run
+
+    def run(argv, **kw):
+        limits.append((argv[1], kw["timeout"]))
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(tools.runner, "run", run)
+    monkeypatch.setattr(tools.subprocess, "Popen", _stuck_capture_popen(rec, viewport_ok=True))
+    t = _toolmap({"binary": "ab"})
+    await t["browser_screenshot"].ainvoke({"path": "shot.png"})
+    shot_env = [env for argv, env in rec if argv[1] == "screenshot"]
+    assert shot_env == [str(int(tools._CAPTURE_TIMEOUT_S * 1000))]
+    assert [env for argv, env in rec if argv[1:3] == ["get", "url"]] == [None]  # only the capture
+    assert ("screenshot", tools._CAPTURE_TIMEOUT_S + tools._CAPTURE_GRACE_S) in limits
+    assert ("get", 60.0) in limits
+    rec.clear()
+    limits.clear()
+    monkeypatch.setattr(tools.subprocess, "Popen", _writing_popen())
+    await t["browser_pdf"].ainvoke({"path": "doc.pdf"})
+    assert ("pdf", 60.0) in limits
+
+
 def test_capture_timeout_text_is_left_alone_off_macos_and_for_other_errors(monkeypatch):
     monkeypatch.setattr(display, "_is_mac", lambda: False)
     assert display.explain_capture_timeout("Error: x " + _CAPTURE_TIMEOUT, "pdf").startswith("Error: x")
@@ -5083,8 +5169,8 @@ def test_the_real_cli_still_has_every_subcommand_and_flag_the_plugin_sends():
 def test_the_real_cli_really_does_eat_a_leading_dash_operand():
     """The premise of the `-` guard, checked against the binary rather than assumed: the
     CLI scans the WHOLE argv for options, so a third-positional `--help` is consumed as
-    one, and there is no `--` end-of-options escape. If upstream ever fixes that, this
-    test is where we find out (and the guard can relax)."""
+    one. If upstream ever fixes that, this test is where we find out (and the guard can
+    relax)."""
 
     def run(*args):
         env = {**os.environ, "AGENT_BROWSER_SESSION": f"protoagent-argv-{os.getpid()}"}
@@ -5092,7 +5178,9 @@ def test_the_real_cli_really_does_eat_a_leading_dash_operand():
 
     assert "Usage: agent-browser fill" in run("fill", "#q", "--help"), "no longer eats a 3rd positional"
     assert "Usage: agent-browser press" in run("press", "--help")
-    assert "Usage: agent-browser open" in run("open", "--", "--help"), "`--` is now honoured?"
+    # No `--` assert: 0.27.1 had no end-of-options escape, 0.45.0 honours it (`open -- --help`
+    # navigates to "--help"; see runtime.bad_operand). The guard never relied on `--` — the two
+    # asserts above are its whole premise — so which CLI is installed doesn't decide this test.
 
 
 @needs_cli
@@ -5128,10 +5216,15 @@ async def test_the_real_cli_takes_dash_values_the_guard_lets_through(monkeypatch
         opened = await t["browser_open"].ainvoke({"url": "data:text/html,<input id=q>"})
         if opened.startswith("Error:"):
             pytest.skip(f"no browser available here: {opened[:120]}")
-        for value in ("-5", "-$50.00", "- buy milk", "-", "--"):
+        for value in ("-5", "-$50.00", "- buy milk", "-"):
             filled = await t["browser_fill"].ainvoke({"selector": "#q", "text": value})
             assert not filled.startswith("Error:"), (value, filled)
             assert await t["browser_get_value"].ainvoke({"selector": "#q"}) == value
+        # A lone `--`: 0.27.1 entered it verbatim; 0.45.0 takes it as end-of-options and fills
+        # "". Either way the caller is never told a wrong value went in — the read-back says so.
+        filled = await t["browser_fill"].ainvoke({"selector": "#q", "text": "--"})
+        got = await t["browser_get_value"].ainvoke({"selector": "#q"})
+        assert (got == "--" and not filled.startswith("Error:")) or (filled.startswith("Error:") and got != "--")
         assert boundaries.strip(await t["browser_eval"].ainvoke({"expression": "-1"})) == "-1"
     finally:
         await t["browser_close"].ainvoke({})
