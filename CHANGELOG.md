@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.268.0] - 2026-12-17
+
+### Added
+- **Third-party plugin directory entries must be marked `official: false` (#5969).** `scripts/plugin_directory.py` now rejects a `config/plugin-directory.yaml` entry whose `repo` is outside `github.com/protoLabsAI` unless it sets `official: false` explicitly, so the Discover catalog and the marketing directory never label outside code official. The entry-field comment and the publishing guide document the field and the maintainer review of a tagged release that precedes a third-party listing. Refs #5966.
+
+### Fixed
+- **A browser screenshot of a slow page now fails fast or falls back to the viewport (#5974).** `browser_screenshot` runs under its own 15-second limit instead of the 60-second CLI timeout. A full-page capture that times out is retried once viewport-only and saved with a note saying so. A capture that still can't finish returns an error within seconds: it names the likely waits (web fonts, animations, a very tall page), reports what the page says about them, and points to `browser_get_text` / `browser_eval` for reading the page. Fixes #5971.
+
+- **Knowledge ingestion rejects empty or blocked web pages (#5973).** URL extractions under 100 stripped characters now fail before indexing, reporting the character count and suggesting another URL or a saved copy. Short local notes remain supported. Fixes #5972.
+
+- **Browser screenshots work on a Mac whose display is asleep (#5970).**
+  With the display off, Chrome gets no frames, so `browser_screenshot` hung for 30 seconds and failed with "Failed to read: Resource temporarily unavailable (os error 35)". Every unattended scheduled job that captured a page early in the morning hit this. `browser_open` now wakes the display before Chrome launches, which is the one point where that's enough. A browser that was already open when the display went to sleep can't recover, so its capture now says to close the browser and open it again instead of reporting a socket error.
+
 ## [0.267.5] - 2026-12-16
 
 ### Fixed
