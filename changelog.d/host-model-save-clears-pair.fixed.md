@@ -1,0 +1,1 @@
+- **Saving the model on the Host console no longer fails with "not a Claude model id" on an agent that had pinned its own provider.** The save now clears the agent's model name and provider together, so the agent uses the host's model and provider as one matched setting instead of pairing its old provider (such as `anthropic-oauth`) with the host's new model and rolling back.

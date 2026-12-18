@@ -183,6 +183,24 @@ def _prune_shadowing_agent_keys(host_only: dict) -> list[str]:
                 removed.append(dotted)
 
     _walk(doc, host_only, "")
+
+    # ``model.name`` and ``model.provider`` are one decision (config_load's
+    # _MODEL_IDENTITY_KEYS, MODEL_RESET_GROUP). Clearing only the half the host
+    # save named leaves the agent's other half to pair with the host's value:
+    # an agent pinned to ``provider: anthropic-oauth`` plus a host-saved
+    # ``name: protolabs/reasoning`` is unbuildable, so the save rolled back.
+    # When either half is cleared, clear the agent's other half too, so the
+    # agent inherits the host's pair whole.
+    if any(p in ("model.name", "model.provider") for p in removed):
+        agent_model = doc.get("model")
+        if isinstance(agent_model, dict):
+            for key in ("name", "provider"):
+                if key in agent_model and f"model.{key}" not in removed:
+                    del agent_model[key]
+                    removed.append(f"model.{key}")
+            if not agent_model:
+                del doc["model"]
+
     if removed:
         save_yaml_doc(doc, leaf)
     return removed
