@@ -42,6 +42,16 @@ def skill_auto_allowed(config) -> bool:
     )
 
 
+def lead_skill_edit_allowed(config) -> bool:
+    """Whether the LEAD agent gets ``update_skill`` / ``delete_skill`` (config
+    ``skills.self_edit_enabled``). Independent of the self-improvement policy above, like
+    ``soul.self_edit_enabled`` is for ``edit_soul``; never on a flat ``shared`` store."""
+    scope = str(getattr(config, "skills_scope", "") or "").strip().lower()
+    if scope not in {"scoped", "shared", "layered"}:
+        scope = "shared" if bool(getattr(config, "skills_shared", False)) else "scoped"
+    return bool(getattr(config, "skills_self_edit_enabled", False)) and scope != "shared"
+
+
 def review_tool_names(config) -> frozenset[str]:
     """Compute the self-improvement subagent's hard tool allowlist from policy."""
     names = set(_REVIEW_READ_TOOLS)

@@ -22,6 +22,7 @@ from graph.config import LangGraphConfig
 from graph.llm import RETRYABLE_STREAM_ERRORS, create_llm
 from graph.middleware.quota_routing import account_for_model, is_blocked_for_model, quota_429, resolve_account
 from graph.prompts import build_system_prompt, build_subagent_prompt
+from graph.self_improvement import lead_skill_edit_allowed as _lead_skill_edit_allowed
 from graph.middleware.audit import AuditMiddleware, NativeToolReceiptMiddleware
 from graph.middleware.knowledge import KnowledgeMiddleware
 from graph.middleware.memory import SessionSummaryMiddleware
@@ -2528,6 +2529,9 @@ def create_agent_graph(
         # The unified policy never widens an ordinary lead turn. Its privileged
         # writers are bound only in run_manual_subagent's bounded self-improve path.
         soul_edit_enabled=getattr(config, "soul_self_edit_enabled", False),
+        # The operator's own opt-in (skills.self_edit_enabled), separate from the
+        # self-improvement review: lets the agent apply a skill change the operator asks for.
+        skill_edit_enabled=_lead_skill_edit_allowed(config),
         self_config_enabled=getattr(config, "tools_self_config_enabled", False),
         reload_callback=reload_callback,
         restart_scheduler=restart_scheduler,

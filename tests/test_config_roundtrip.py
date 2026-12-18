@@ -363,6 +363,7 @@ FROM_YAML_EXAMPLE_FIELDS = {
     "skills_dir": "",
     "skills_enabled": True,
     "skills_scope": "",
+    "skills_self_edit_enabled": False,
     "skills_shared": False,
     "skills_top_k": 5,
     "subagent_max_concurrency": 4,

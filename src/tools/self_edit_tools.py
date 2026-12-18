@@ -245,7 +245,14 @@ def _build_skill_editor_tools(*, provenance_required: bool = False):
             return f"Error: refusing to update {name!r}; its storage path collides with another skill."
         origin, editable = classify(current, root)
         if not editable:
-            return f"Refusing to update {origin} skill {name!r}; only user/learned skills are editable."
+            return (
+                f"Refusing to update {origin} skill {name!r}; only user/learned skills are editable. "
+                + (
+                    "It ships with a plugin (or the shared library), so tell the operator what to change."
+                    if origin in ("bundled", "commons")
+                    else ""
+                )
+            ).strip()
         trusted_session_id = _session_id_from(state)
         session_id = (
             trusted_session_id if provenance_required else ((source_session_id or "").strip() or trusted_session_id)

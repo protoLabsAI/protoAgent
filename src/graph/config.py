@@ -1883,6 +1883,12 @@ class LangGraphConfig:
     # "layered" (read commons ∪ private, write private, promote to commons). Blank →
     # derived from skills_shared (back-compat): shared→"shared", else "scoped".
     skills_scope: str = ""
+    # Let the lead agent edit and delete its own skills (``update_skill`` / ``delete_skill``)
+    # when the operator asks, or when it learns a fix. Default OFF, like
+    # ``soul_self_edit_enabled``: each change archives the outgoing skill for rollback, and
+    # bundled/plugin and shared-commons skills stay read-only. Never bound on a ``shared``
+    # store (one member must not rewrite a fleet-wide skill).
+    skills_self_edit_enabled: bool = False
     commons_path: str = ""  # commons base dir; blank → ~/.protoagent/commons
 
     # Workflows — declarative multi-step subagent recipes (see ADR 0002),
@@ -2945,6 +2951,7 @@ class LangGraphConfig:
             skills_dir=skills.get("dir", cls.skills_dir),
             skills_shared=skills.get("shared", cls.skills_shared),
             skills_scope=skills.get("scope", cls.skills_scope),
+            skills_self_edit_enabled=bool(skills.get("self_edit_enabled", cls.skills_self_edit_enabled)),
             commons_path=(data.get("commons", {}) or {}).get("path", cls.commons_path),
             mcp_enabled=mcp.get("enabled", cls.mcp_enabled),
             mcp_servers=list(mcp.get("servers", []) or []),
