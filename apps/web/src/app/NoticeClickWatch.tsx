@@ -37,21 +37,24 @@ const POLL_FOR_MS = 10_000;
 /** What the hub knows about a notice: the fleet member that raised it (null for this hub's
  *  own) and the console page it links to (`link`, #5664, a same-origin `/app/…` address or
  *  null). The push payload names neither, so the hub is asked after authentication
- *  (`GET /api/notices/<id>`, #5614). Any failure reads as both null: a decision then opens in
- *  this console, as before, and any other notice stays where it is. */
-async function noticeOf(id: string): Promise<{ agent: string | null; link: string | null }> {
+ *  (`GET /api/notices/<id>`, #5614). Any failure reads as both null with `answered` false: a
+ *  decision then opens in this console, as before, and any other notice stays where it is.
+ *  `answered` is true only when the hub read succeeded, so a null `agent` then means "the
+ *  hub's own notice" rather than "the hub could not be asked". */
+async function noticeOf(id: string): Promise<{ agent: string | null; link: string | null; answered: boolean }> {
   try {
     const res = await fetch(apiUrl(`/api/notices/${encodeURIComponent(id)}`, { host: true }), {
       headers: applyAuth(new Headers()), cache: "no-store", signal: AbortSignal.timeout(5_000),
     });
-    if (!res.ok) return { agent: null, link: null };
+    if (!res.ok) return { agent: null, link: null, answered: false };
     const body = (await res.json()) as { agent?: unknown; link?: unknown } | null;
     return {
       agent: typeof body?.agent === "string" && body.agent ? body.agent : null,
       link: typeof body?.link === "string" && body.link ? body.link : null,
+      answered: true,
     };
   } catch {
-    return { agent: null, link: null };
+    return { agent: null, link: null, answered: false };
   }
 }
 
@@ -198,8 +201,9 @@ function linkHref(link: unknown): string | null {
  *  pointer card one more tap away (operator, 2026-11-22, from the phone's tap log: one tap
  *  landed on the form and one on Home for the same kind of decision). Any other notice goes
  *  to its Home entry when there is one; else, as the hub says (#5664), to the console of the
- *  agent that raised it, or to the console page it links to; else to the worker's `route`
- *  when that is another console page. */
+ *  agent that raised it, or to the console page it links to, or (the hub's own notice, tapped
+ *  on a member's page) to the hub console; else to the worker's `route` when that is another
+ *  console page. */
 export async function openClickedNotice(
   id: unknown, route?: unknown, go: (href: string) => void = (href) => window.location.assign(href),
 ): Promise<boolean> {
@@ -217,7 +221,7 @@ export async function openClickedNotice(
   if (await openNotice(id, go)) return true;
   if (mine !== latestTap) return false;
   if (typeof id === "string" && NOTICE_ID.test(id) && !id.startsWith(DECISION_PREFIX)) {
-    const { agent, link } = await noticeOf(id);
+    const { agent, link, answered } = await noticeOf(id);
     if (mine !== latestTap) return false;
     if (agent && agent !== currentSlug()) {
       logTap("handover", `${id} raised by ${agent}; here is ${currentSlug()}`);
@@ -228,6 +232,15 @@ export async function openClickedNotice(
     if (linked) {
       logTap("link", `${id} follows ${linked}`);
       go(linked);
+      return true;
+    }
+    // The hub's own notice (it answered with no agent) tapped in a console on a member's page:
+    // its Home entry is in the HUB's Home, which this console's Home read cannot see. Hand the
+    // tap to the hub console, which looks again there. On the hub console currentSlug() is
+    // "host", so this never repeats; a hub that could not be asked keeps the operator here.
+    if (answered && agent === null && currentSlug() !== "host") {
+      logTap("handover", `${id} raised by the hub; here is ${currentSlug()}`);
+      go(`${agentHref("host")}?notice=${encodeURIComponent(id)}`);
       return true;
     }
     logTap("link", `${id} names ${link === null ? "no page" : "a page outside this console"}`);
