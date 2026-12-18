@@ -978,6 +978,18 @@ async def test_health_backoff_skips_until_due_then_resets_on_success(monkeypatch
     assert H._NEXT_DUE["p"] == due2 + H._BACKOFF_BASE_S
 
 
+@pytest.mark.parametrize("streak", [5000, 10**6])
+def test_backoff_delay_caps_long_streaks_without_overflow(streak):
+    from plugins.delegates import health as H
+
+    healthy = H._backoff_delay(0, streak, observed=False)
+    failing = H._backoff_delay(streak)
+    assert healthy == H._HEALTHY_MAX_S
+    assert failing == H._BACKOFF_MAX_S
+    assert isinstance(healthy, float)
+    assert isinstance(failing, float)
+
+
 def test_healthy_cadence_relaxes_only_when_nobody_is_watching():
     """The existing backoff only slowed FAILING delegates; healthy ones paid the base
     cadence forever, which on 7 ACP delegates is ~5,000 subprocess launches a day for a

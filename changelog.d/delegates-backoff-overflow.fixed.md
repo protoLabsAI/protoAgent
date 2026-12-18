@@ -1,0 +1,1 @@
+- **Delegate health tracking survives long streaks.** Bound exponential backoff calculations before float conversion so long success or failure streaks cannot crash health sweeps, preserving existing probe intervals and caps.

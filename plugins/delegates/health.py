@@ -40,6 +40,8 @@ _STALE_AFTER_S = 3 * _INTERVAL_S
 _INITIAL_DELAY_S = 15.0
 _BACKOFF_BASE_S = 120.0
 _BACKOFF_MAX_S = 960.0
+# Well beyond both delay caps; bound powers before float multiplication can overflow.
+_MAX_BACKOFF_EXP = 16
 _task: asyncio.Task | None = None
 
 # The healthy path used to pay full price forever: the existing backoff only slows
@@ -137,10 +139,10 @@ def _backoff_delay(failures: int, successes: int = 0, *, observed: bool = True) 
     capped at ``_HEALTHY_MAX_S`` — the cadence relaxes as a delegate proves itself and
     snaps back the moment it fails or someone opens the panel."""
     if failures > 0:
-        return min(_BACKOFF_BASE_S * (2**failures), _BACKOFF_MAX_S)
+        return min(_BACKOFF_BASE_S * (2 ** min(failures, _MAX_BACKOFF_EXP)), _BACKOFF_MAX_S)
     if observed or successes <= 1:
         return _BACKOFF_BASE_S
-    return min(_BACKOFF_BASE_S * (2 ** (successes - 1)), _HEALTHY_MAX_S)
+    return min(_BACKOFF_BASE_S * (2 ** min(successes - 1, _MAX_BACKOFF_EXP)), _HEALTHY_MAX_S)
 
 
 def _record_result(name: str, ok: bool, now: float) -> None:
