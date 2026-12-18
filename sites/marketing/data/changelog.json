@@ -1,5 +1,13 @@
 [
   {
+    "version": "v0.269.1",
+    "date": "2026-12-18",
+    "changes": [
+      "Delegate health tracking survives long streaks (#5984).",
+      "macOS desktop no longer burns a CPU core per unclicked notification banner (#5983)."
+    ]
+  },
+  {
     "version": "v0.269.0",
     "date": "2026-12-18",
     "changes": [
