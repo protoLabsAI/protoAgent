@@ -650,6 +650,28 @@ jobs:
             --base-url "https://github.com/${{ github.repository }}/releases/download/${TAG}" \
             --notes "$NOTES" \
             --out latest.json
+          # Catch-up history: the in-app dialog shows a tab for every release since the
+          # operator's installed version, so latest.json carries the newest 40 releases'
+          # notes (`releases`). Each is that release's own `release-notes.md` asset (the
+          # Discord text, used as is), or its CHANGELOG section when the asset is missing.
+          # Best-effort: a failure here still ships latest.json with today's single notes.
+          HIST="$RUNNER_TEMP/release-history"
+          mkdir -p "$HIST/notes"
+          printf '%s\n' "$NOTES" > "$HIST/notes/${TAG}.md"
+          if gh release list --repo "${{ github.repository }}" --limit 60 \
+               --json tagName,publishedAt,isDraft,isPrerelease > "$HIST/releases.json"; then
+            for T in $(python3 -c "import json,sys;print(' '.join(r['tagName'] for r in json.load(open(sys.argv[1])) if not r['isDraft'] and not r['isPrerelease']))" "$HIST/releases.json"); do
+              [ -s "$HIST/notes/${T}.md" ] && continue
+              if gh release download "$T" --repo "${{ github.repository }}" -p release-notes.md -O "$HIST/notes/${T}.md" --clobber 2>/dev/null \
+                 && [ -s "$HIST/notes/${T}.md" ]; then continue; fi
+              python3 scripts/changelog.py notes "${T#v}" > "$HIST/notes/${T}.md" 2>/dev/null || true
+            done
+            python3 scripts/updater_releases.py --manifest latest.json --index "$HIST/releases.json" \
+              --notes-dir "$HIST/notes" --max 40 \
+              || echo "::warning::Couldn't add the catch-up release history to latest.json; it ships with ${TAG}'s notes only."
+          else
+            echo "::warning::Couldn't list releases; latest.json ships with ${TAG}'s notes only."
+          fi
           cat latest.json
           # --repo is required: this job never checks out the repo (it only
           # `gh release download`s bundles), so without it `gh release upload`

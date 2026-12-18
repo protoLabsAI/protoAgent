@@ -87,6 +87,47 @@ pub(crate) struct UpdateInfo {
     current: String,
     /// The release notes / changelog (latest.json `notes`) — shown in the in-app pill.
     notes: String,
+    /// Every release between the installed version (exclusive) and the offered one
+    /// (inclusive), newest first, so the dialog can show what the operator missed. Read
+    /// from latest.json's `releases` (written by desktop-build.yml); always holds at least
+    /// the offered release, so an older manifest without the field still shows its notes.
+    releases: Vec<ReleaseNote>,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub(crate) struct ReleaseNote {
+    version: String,
+    /// Publication date (`YYYY-MM-DD`), or empty when the manifest didn't carry one.
+    date: String,
+    notes: String,
+}
+
+/// The releases an operator on `current` hasn't seen yet, newest first: every entry of the
+/// manifest's `releases` newer than `current` and no newer than `offered`. The offered
+/// release is always included (with `offered_notes` when the list lacks it), so a manifest
+/// from before the history existed degrades to today's single-release notice. Entries with
+/// an unparseable version are skipped, and a version listed twice keeps its first entry.
+fn releases_since(raw: &serde_json::Value, current: &str, offered: &str, offered_notes: &str) -> Vec<ReleaseNote> {
+    let parse = |v: &str| semver::Version::parse(v.trim().trim_start_matches('v')).ok();
+    let (Some(cur), Some(top)) = (parse(current), parse(offered)) else {
+        return vec![ReleaseNote { version: offered.to_string(), date: String::new(), notes: offered_notes.to_string() }];
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<(semver::Version, ReleaseNote)> = Vec::new();
+    for entry in raw.get("releases").and_then(|r| r.as_array()).into_iter().flatten() {
+        let Some(version) = entry.get("version").and_then(|v| v.as_str()) else { continue };
+        let Some(parsed) = parse(version) else { continue };
+        if parsed <= cur || parsed > top || !seen.insert(parsed.clone()) {
+            continue;
+        }
+        let text = |k: &str| entry.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        out.push((parsed.clone(), ReleaseNote { version: parsed.to_string(), date: text("date"), notes: text("notes") }));
+    }
+    if !seen.contains(&top) {
+        out.push((top.clone(), ReleaseNote { version: top.to_string(), date: String::new(), notes: offered_notes.to_string() }));
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.into_iter().map(|(_, note)| note).collect()
 }
 
 #[derive(Clone)]
@@ -128,10 +169,13 @@ pub(crate) struct UpdateCheckCoordinator {
 }
 
 fn update_info<R: Runtime>(app: &AppHandle<R>, update: &tauri_plugin_updater::Update) -> UpdateInfo {
+    let current = app.package_info().version.to_string();
+    let notes = update.body.clone().unwrap_or_default();
     UpdateInfo {
+        releases: releases_since(&update.raw_json, &current, &update.version, &notes),
         version: update.version.clone(),
-        current: app.package_info().version.to_string(),
-        notes: update.body.clone().unwrap_or_default(),
+        current,
+        notes,
     }
 }
 
@@ -424,5 +468,59 @@ mod update_check_coordinator_tests {
             Some(UpdateCheckOutcome::Current)
         ));
         assert!(snapshot.completed_after(snapshot.generation).is_none());
+    }
+}
+
+#[cfg(test)]
+mod release_history_tests {
+    use super::{releases_since, ReleaseNote};
+    use serde_json::json;
+
+    fn versions(notes: &[ReleaseNote]) -> Vec<&str> {
+        notes.iter().map(|n| n.version.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_every_missed_release_newest_first() {
+        let raw = json!({"releases": [
+            {"version": "0.268.1", "date": "2026-12-18", "notes": "one"},
+            {"version": "0.268.0", "date": "2026-12-17", "notes": "zero"},
+            {"version": "0.267.5", "notes": "old"},
+            {"version": "0.267.4", "notes": "installed"},
+        ]});
+        let got = releases_since(&raw, "0.267.4", "0.268.1", "one");
+        assert_eq!(versions(&got), ["0.268.1", "0.268.0", "0.267.5"]);
+        assert_eq!(got[0].date, "2026-12-18");
+        assert_eq!(got[2].notes, "old");
+    }
+
+    #[test]
+    fn orders_by_version_not_by_list_position() {
+        let raw = json!({"releases": [
+            {"version": "0.9.0", "notes": "b"},
+            {"version": "0.10.0", "notes": "c"},
+            {"version": "0.8.1", "notes": "a"},
+        ]});
+        assert_eq!(versions(&releases_since(&raw, "0.8.0", "0.10.0", "c")), ["0.10.0", "0.9.0", "0.8.1"]);
+    }
+
+    #[test]
+    fn a_manifest_without_history_still_shows_the_offered_release() {
+        let got = releases_since(&json!({"version": "0.268.1"}), "0.268.0", "0.268.1", "the notes");
+        assert_eq!(got, vec![ReleaseNote { version: "0.268.1".into(), date: String::new(), notes: "the notes".into() }]);
+    }
+
+    #[test]
+    fn newer_than_offered_duplicates_and_junk_are_dropped() {
+        let raw = json!({"releases": [
+            {"version": "0.270.0", "notes": "future"},
+            {"version": "0.269.0", "notes": "first"},
+            {"version": "0.269.0", "notes": "dup"},
+            {"version": "not-a-version", "notes": "x"},
+            {"notes": "no version"},
+        ]});
+        let got = releases_since(&raw, "0.268.0", "0.269.0", "fallback");
+        assert_eq!(versions(&got), ["0.269.0"]);
+        assert_eq!(got[0].notes, "first");
     }
 }
