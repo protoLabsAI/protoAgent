@@ -247,3 +247,90 @@ def test_leaf_write_failure_restores_preceding_secret_write(monkeypatch, isolate
     ok, messages = sa._apply_settings_changes(config={"model": {"api_key": "sk-new"}})
     assert not ok and any("leaf write failed" in m for m in messages)
     assert leaf.read_bytes() == before and not secrets.exists()
+
+
+def test_host_model_save_clears_the_agents_whole_model_identity(monkeypatch, isolated_config):
+    """A Host-console save of ``model.name`` must also clear the agent's ``model.provider``.
+
+    Found live: the agent leaf pinned ``provider: anthropic-oauth`` + a Claude name; the
+    host save set ``name: protolabs/reasoning``. Pruning only the agent's ``name`` left
+    ``anthropic-oauth`` + ``protolabs/reasoning`` — unbuildable — so every such save rolled
+    back. The name/provider pair is one decision; the agent inherits the host's pair whole.
+    """
+    import server.settings_apply as sa
+
+    leaf, _, host = isolated_config
+    leaf.write_text("model:\n  provider: anthropic-oauth\n  name: claude-sonnet-4-5\n  temperature: 1.0\n")
+    host.write_text("model:\n  provider: openai\n")
+
+    cleared = sa._prune_shadowing_agent_keys({"model": {"name": "protolabs/reasoning"}})
+
+    assert sorted(cleared) == ["model.name", "model.provider"]
+    assert _read(leaf) == {"model": {"temperature": 1.0}}
+
+
+def test_host_save_of_unrelated_keys_leaves_the_agent_model_identity(monkeypatch, isolated_config):
+    import server.settings_apply as sa
+
+    leaf, _, _ = isolated_config
+    leaf.write_text("model:\n  provider: anthropic-oauth\n  name: claude-sonnet-4-5\nrouting:\n  fallback_models: [a]\n")
+
+    cleared = sa._prune_shadowing_agent_keys({"routing": {"fallback_models": ["b"]}})
+
+    assert cleared == ["routing.fallback_models"]
+    assert _read(leaf) == {"model": {"provider": "anthropic-oauth", "name": "claude-sonnet-4-5"}}
+
+
+def test_host_save_of_a_gateway_alias_drops_the_native_provider_on_both_layers(monkeypatch, isolated_config):
+    """The live failure end to end: host AND agent pinned ``anthropic-oauth``; the Host console
+    (which never sends ``model.provider``) saved the bare alias ``protolabs/reasoning``. The
+    rebuild got ``anthropic-oauth`` + ``protolabs/reasoning`` and rolled back. Now neither layer
+    keeps a provider that cannot run the name just chosen."""
+    import server.agent_init as ai
+
+    leaf, _, host = isolated_config
+    leaf.write_text(
+        "model:\n  name: anthropic-oauth:claude-opus-5-5\n  provider: anthropic-oauth\n  temperature: 1\n"
+        "routing:\n  fallback_models: [a]\n"
+    )
+    host.write_text(
+        "model:\n  api_base: https://gw/v1\n  name: anthropic-oauth:claude-opus-5-5\n  provider: anthropic-oauth\n"
+    )
+    monkeypatch.setattr(ai, "_reload_langgraph_agent", lambda: (True, "reloaded"))
+
+    ok, messages = ai._apply_settings_changes(
+        config={"model": {"name": ["protolabs/reasoning"]}, "routing": {"fallback_models": []}}, layer="host"
+    )
+
+    assert ok, messages
+    assert _read(host)["model"] == {"api_base": "https://gw/v1", "name": ["protolabs/reasoning"]}
+    assert _read(leaf) == {"model": {"temperature": 1}}
+    assert any("cleared model.provider" in m for m in messages), messages
+
+
+def test_agent_save_of_a_gateway_alias_drops_its_own_native_provider(monkeypatch, isolated_config):
+    import server.agent_init as ai
+
+    leaf, _, _ = isolated_config
+    leaf.write_text("model:\n  name: anthropic-oauth:claude-opus-5-5\n  provider: anthropic-oauth\n")
+    monkeypatch.setattr(ai, "_reload_langgraph_agent", lambda: (True, "reloaded"))
+
+    ok, _ = ai._apply_settings_changes(config={"model": {"name": "protolabs/reasoning"}})
+
+    assert ok
+    assert _read(leaf) == {"model": {"name": "protolabs/reasoning"}}
+
+
+def test_a_qualified_model_save_keeps_the_native_provider(monkeypatch, isolated_config):
+    """``connection:model`` routes through its connection whatever the provider says — and with
+    no explicit registry the native provider is what defines its connection — so leave it."""
+    import server.agent_init as ai
+
+    leaf, _, _ = isolated_config
+    leaf.write_text("model:\n  name: anthropic-oauth:claude-opus-5-5\n  provider: anthropic-oauth\n")
+    monkeypatch.setattr(ai, "_reload_langgraph_agent", lambda: (True, "reloaded"))
+
+    ok, _ = ai._apply_settings_changes(config={"model": {"name": ["protolabs:protolabs/reasoning"]}})
+
+    assert ok
+    assert _read(leaf)["model"]["provider"] == "anthropic-oauth"

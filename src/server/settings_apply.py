@@ -143,6 +143,44 @@ def _filter_nested_to_host_keys(config: dict) -> tuple[dict, list[str]]:
     return host_only, dropped
 
 
+def _drop_stale_native_provider(config: dict, layer_path: Path) -> str | None:
+    """Clear a native-OAuth ``model.provider`` that a ``model.name``-only save would orphan.
+
+    The console never sends ``model.provider`` any more (ADR 0106 hides it: a model names
+    its own connection). So a save of a bare gateway alias (``protolabs/reasoning``) on a
+    layer that still pins ``provider: anthropic-oauth`` paired the two, the rebuild refused
+    the pair ("not a Claude model id"), and the save rolled back every time. The pair is
+    one decision (``config_load._MODEL_IDENTITY_KEYS``); this layer just chose a name that
+    the native provider cannot run, so its provider goes too and the alias routes over the
+    gateway like it would on any box that never pinned one.
+
+    Deliberately narrow: only a native-OAuth provider on THIS layer, only when the save
+    names ``model.name`` without ``model.provider``, and only when the new primary is a
+    bare ``/`` alias. A qualified ``connection:model`` routes through its connection
+    whatever the provider says, so those saves leave the provider alone (without an
+    explicit registry, a native provider is also what keeps its own connection defined).
+    Mutates ``config``; returns an operator message when it cleared something.
+    """
+    from graph.config import model_field_primary
+    from graph.config_io import load_yaml_doc
+    from graph.providers import is_native_oauth_provider
+
+    model_update = config.get("model") if isinstance(config, dict) else None
+    if not isinstance(model_update, dict) or "name" not in model_update or "provider" in model_update:
+        return None
+    primary = str(model_field_primary(model_update.get("name")) or "").strip()
+    if not primary or ":" in primary or "/" not in primary:
+        return None
+    if not Path(layer_path).exists():
+        return None
+    current = load_yaml_doc(layer_path).get("model")
+    provider = str(current.get("provider") or "") if isinstance(current, dict) else ""
+    if not is_native_oauth_provider(provider):
+        return None
+    model_update["provider"] = None  # None removes the key (apply_updates_to_yaml)
+    return f"cleared model.provider {provider!r}: {primary!r} is a gateway model it cannot run"
+
+
 def _prune_shadowing_agent_keys(host_only: dict) -> list[str]:
     """Delete the just-saved host-scoped keys from the AGENT leaf so the host
     default actually wins.
@@ -183,6 +221,24 @@ def _prune_shadowing_agent_keys(host_only: dict) -> list[str]:
                 removed.append(dotted)
 
     _walk(doc, host_only, "")
+
+    # ``model.name`` and ``model.provider`` are one decision (config_load's
+    # _MODEL_IDENTITY_KEYS, MODEL_RESET_GROUP). Clearing only the half the host
+    # save named leaves the agent's other half to pair with the host's value:
+    # an agent pinned to ``provider: anthropic-oauth`` plus a host-saved
+    # ``name: protolabs/reasoning`` is unbuildable, so the save rolled back.
+    # When either half is cleared, clear the agent's other half too, so the
+    # agent inherits the host's pair whole.
+    if any(p in ("model.name", "model.provider") for p in removed):
+        agent_model = doc.get("model")
+        if isinstance(agent_model, dict):
+            for key in ("name", "provider"):
+                if key in agent_model and f"model.{key}" not in removed:
+                    del agent_model[key]
+                    removed.append(f"model.{key}")
+            if not agent_model:
+                del doc["model"]
+
     if removed:
         save_yaml_doc(doc, leaf)
     return removed
@@ -356,6 +412,9 @@ def _apply_settings_changes(
             try:
                 from infra.paths import host_config_path
 
+                provider_note = _drop_stale_native_provider(config, host_config_path())
+                if provider_note:
+                    messages.append(provider_note)
                 host_only, dropped = _filter_nested_to_host_keys(config)
                 if dropped:
                     messages.append(f"host layer: ignored non-host key(s) {', '.join(sorted(dropped))}")
@@ -380,6 +439,9 @@ def _apply_settings_changes(
             try:
                 import graph.config_io as _cio
 
+                provider_note = _drop_stale_native_provider(config, _cio.config_yaml_path())
+                if provider_note:
+                    messages.append(provider_note)
                 main_config, secret_updates = split_secret_updates(config)
                 save_secrets(secret_updates)
                 leaf = _cio.config_yaml_path()  # resolved at call time (honors a repoint)
