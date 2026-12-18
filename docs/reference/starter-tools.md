@@ -473,10 +473,11 @@ def update_skill(name: str, description: str, body: str, reason: str,
                  tools: list[str] | None = None, source_session_id: str = "") -> str
 ```
 
-Available only when the self-improvement review and skills facet are both `auto`. Replaces a
-user or learned skill, preserving user-facing metadata and existing tool hints when none are
-supplied. Bundled/commons skills are read-only, and flat shared stores receive no automatic
-skill writers. The outgoing file is copied unchanged under `skills/.history/<slug>/` before
+Bound on the lead agent when the operator sets `skills.self_edit_enabled: true` (default off),
+and in the self-improvement review when it and its skills facet are both `auto`. Either way,
+never on a flat shared store. Replaces a user or learned skill, preserving user-facing metadata
+and existing tool hints when none are supplied. Bundled/commons skills are read-only, and the
+refusal tells the agent to ask the operator to change them. The outgoing file is copied unchanged under `skills/.history/<slug>/` before
 the live artifact changes; a JSON sidecar records the mutation session and reason.
 
 ### `delete_skill` {#delete_skill}
