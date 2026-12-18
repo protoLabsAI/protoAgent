@@ -902,6 +902,25 @@ async def _dispatch_into_room(
     )
 
 
+# How often an ACP amendment re-reads the job it is waiting on, and how long it waits at
+# most. The cap is a backstop for a job row that never settles: past it the amendment runs
+# anyway (as it always did) rather than never.
+_AMENDMENT_WAIT_POLL_S = 2.0
+_AMENDMENT_WAIT_MAX_S = 4 * 3600.0
+
+
+async def _job_settled(store, job_id: str) -> None:
+    """Wait until background job ``job_id`` is no longer running (or no longer on record)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _AMENDMENT_WAIT_MAX_S
+    while loop.time() < deadline:
+        job = store.get(job_id)
+        if job is None or job.status in ("completed", "failed", "canceled"):
+            return
+        await asyncio.sleep(_AMENDMENT_WAIT_POLL_S)
+    log.warning("[delegates] amendment stopped waiting on %s after %ss — sending it now", job_id, _AMENDMENT_WAIT_MAX_S)
+
+
 async def _spawn_background_delegation(
     registry: DelegateRegistry,
     target: str,
@@ -997,6 +1016,13 @@ async def _spawn_background_delegation(
     # the foreground path does. The earlier in-flight request is picked HERE, at spawn, so a
     # job only ever follows requests sent before it; whether there is a peer task to join is
     # decided when the job runs (``_work``), after the peer has had a moment to accept it.
+    # A coding (ACP) delegate has no peer conversation to queue on: every background job
+    # gets its own session in the SAME working tree, so an amendment sent while the job it
+    # amends is still running used to start a second coder beside the first, both editing
+    # one checkout (jobCoach 2026-12-17: three opus coders in joshmabry-portfolio). Hold
+    # the amendment until the amended job settles, then send it with a preamble that says
+    # how that job ended. A chain (C amends B amends A) waits link by link.
+    waits_for = amends if amends and registry.get(target).type == "acp" else ""
     follows = None
     if registry.get(target).type == "a2a" and session and not item_id and not resume_task_id and not fresh_session:
         from graph.thread_ids import resolve_thread_id
@@ -1018,7 +1044,15 @@ async def _spawn_background_delegation(
         # the spawning turn's spend; mark it so the billing is skipped either way rather
         # than decided by the peer's latency.
         mark_delegation_detached()
+        nonlocal query
         try:
+            if waits_for:
+                await _job_settled(mgr.store, waits_for)
+                # Re-read how the amended job stands now that it has ended, so the coder is
+                # told "answered" or "failed", not the "still running" seen at spawn.
+                error, preamble, _ = _amendment_preamble(target, waits_for)
+                if not error:
+                    query = preamble + (request or query)
             if follows is not None:
                 joined = await _peer_task_to_join(mgr.store, follows.id)
                 if joined:
