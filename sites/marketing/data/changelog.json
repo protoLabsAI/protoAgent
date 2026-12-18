@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.269.2",
+    "date": "2026-12-18",
+    "changes": [
+      "Saving a gateway model such as protolabs/reasoning no longer fails with \"not a Claude model id\" on a box or agent pinned to the Claude subscription provider (#5989)."
+    ]
+  },
+  {
     "version": "v0.269.1",
     "date": "2026-12-18",
     "changes": [
