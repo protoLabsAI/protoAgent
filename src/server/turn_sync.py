@@ -219,6 +219,9 @@ async def _native_turn(
         if hold is _turn_control._HITL_RESUME:
             from langgraph.types import Command
 
+            # Re-push background work a form deferred; it queues on this lock (see chat.py).
+            _turn_control.redeliver_deferred_background(session_id)
+
             # A resume carries no fresh input, so the fence rides the
             # Command's state update: a fenced caller's answer never resumes
             # a pass with a wider toolset — it runs under the INTERSECTION of

@@ -15,6 +15,7 @@ immediately AFTER the form response, in arrival order.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from unittest.mock import patch
 
@@ -574,3 +575,104 @@ async def test_randomized_answer_vs_held_message_race_never_loses_the_answer(mon
         assert len(parked) <= 1
     finally:
         hitl_routing._ROUTER[0] = None
+
+
+# ── a background delivery that arrives while a form is open ──────────────────────
+# jobCoach 2026-12-17: a delegate finished while a form was open in its chat. The
+# push-resume nudge was held like an operator message, so the reply never drained;
+# it drained into the operator's NEXT message instead and showed up after it.
+
+
+class _FakeBackground:
+    """The slice of the background manager the deferral uses: the store's undrained
+    rows for a session, and the push of one turn that drains them."""
+
+    def __init__(self, store):
+        self.store = store
+        self.pushed: list[tuple[str, list[str]]] = []
+
+    async def resume_origin_session(self, session_id, jobs):
+        self.pushed.append((session_id, [j.id for j in jobs]))
+        return True
+
+
+def _finished_job(tmp_path, session_id: str):
+    from background.store import BackgroundStore
+
+    store = BackgroundStore(str(tmp_path / "jobs.db"))
+    job_id = store.create(
+        agent_name="a", origin_session=session_id, subagent_type="delegate", description="pass 2", prompt=""
+    )
+    store.mark_complete(job_id, "completed", "pass 2 is up")
+    return store, job_id
+
+
+@pytest.fixture
+def _no_deferred():
+    from server import turn_control
+
+    turn_control._DEFERRED_BACKGROUND.clear()
+    yield
+    turn_control._DEFERRED_BACKGROUND.clear()
+
+
+@pytest.mark.asyncio
+async def test_background_nudge_held_by_a_form_is_pushed_again_when_it_resolves(monkeypatch, tmp_path, _no_deferred):
+    sid = "hold-bg"
+    _install_graph(monkeypatch, [_form_call(), AIMessage(content="Thanks, using staging.")])
+    frames = await _frames("deploy the service", sid)
+    form = frames[-1][1]
+
+    # The delegate finishes while the form is open.
+    store, job_id = _finished_job(tmp_path, sid)
+    bg = _FakeBackground(store)
+    monkeypatch.setattr(STATE, "background_mgr", bg, raising=False)
+
+    nudge = f"[background job {job_id} (pass 2) finished — its completion message is attached to this turn]"
+    held = await _frames(nudge, sid, request_metadata={"origin": "background-resume", "attended": True})
+    # Re-parks on the form, but the nudge is NOT queued for the steering fold (its claim
+    # that the reply is attached would be false) and the reply is still undrained.
+    assert held == [("input_required", form)]
+    assert steering.pending(sid) == 0
+    assert [j.id for j in store.pending_for_session(sid)] == [job_id]
+    assert bg.pushed == []
+
+    # The operator answers the form: the delivery is pushed again, as its own turn.
+    frames = await _frames('{"env": "staging"}', sid, request_metadata={"hitl_resume": True})
+    assert any(kind == "done" for kind, _ in frames)
+    await asyncio.sleep(0)
+    assert bg.pushed == [(sid, [job_id])]
+    # A later answer in the same chat does not push it a second time.
+    from server import turn_control
+
+    assert turn_control.redeliver_deferred_background(sid) is False
+
+
+@pytest.mark.asyncio
+async def test_operator_message_held_by_a_form_still_folds_in(monkeypatch, tmp_path, _no_deferred):
+    """Only the server's own delivery nudge is deferred; the operator's words keep the hold."""
+    sid = "hold-bg-op"
+    _install_graph(monkeypatch, [_form_call(), AIMessage(content="unused")])
+    store, _ = _finished_job(tmp_path, sid)
+    bg = _FakeBackground(store)
+    monkeypatch.setattr(STATE, "background_mgr", bg, raising=False)
+
+    await _frames("deploy the service", sid)
+    await _frames("also make it blue", sid)
+    assert steering.pending(sid) == 1
+    from server import turn_control
+
+    assert turn_control.redeliver_deferred_background(sid) is False
+    assert bg.pushed == []
+
+
+def test_pending_for_session_lists_undrained_finished_jobs_without_draining(tmp_path):
+    store, done = _finished_job(tmp_path, "s")
+    running = store.create(agent_name="a", origin_session="s", subagent_type="delegate", description="r", prompt="")
+    other = store.create(agent_name="a", origin_session="t", subagent_type="delegate", description="o", prompt="")
+    store.mark_complete(other, "completed", "x")
+    assert [j.id for j in store.pending_for_session("s")] == [done]
+    assert [j.id for j in store.pending_for_session("s")] == [done]  # read-only: still pending
+    assert [j.id for j in store.drain_pending("s")] == [done]
+    assert store.pending_for_session("s") == []
+    assert running

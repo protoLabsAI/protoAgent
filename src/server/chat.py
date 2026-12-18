@@ -3006,6 +3006,10 @@ async def _chat_langgraph_stream_impl(
                             await _finish_private_pending_turn(_private_ref, _private_store, _private_ctx, parked=True)
                         yield ("input_required", _interrupt_payload(hold))
                         return
+                if resume:
+                    # The form is being answered: re-push any finished background work the
+                    # hold deferred. It queues on this lock, so it lands right after this turn.
+                    _turn_control.redeliver_deferred_background(session_id)
                 # ADR 0115 D6 (#3760): a live operator turn (empty origin) runs under
                 # `interactive`; inbound `a2a` and the server-fired autonomous origins stay
                 # `default`. The class is set for the whole native turn — both loops inside
