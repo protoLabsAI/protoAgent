@@ -178,6 +178,11 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
     # read. One legacy seam remains: a decision PAUSED before the upgrade still has a
     # checkpoint interrupt, and answering it re-runs this tool call with a resume value —
     # ``_legacy_resume_value`` hands that answer back instead of asking again.
+    # Agent callers (#bd-0lu.g1): when another agent drives this turn (fleet service token,
+    # federation, a paired agent device) the operator's ledger is the wrong inbox — the
+    # caller would never see the question. The tool then parks the turn on a plain
+    # ``ask_human``-shaped ``interrupt({"question": ...})`` so the A2A task goes
+    # ``input-required`` and the caller answers (``delegate_to(..., resume_task_id=...)``).
     """Ask the operator to decide, then end your turn; their answer arrives later.
 
     Use it when a skill rule forbids proceeding on your own judgment, for a destructive or
@@ -194,11 +199,16 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
     Set ``requires_pick=True`` for approvals that must use an option instead of typed text.
     At most one option may carry ``recommended: true``.
     Set ``priority`` to low, normal, or high; use high only when a late answer causes real harm.
+    When another agent called you, the question goes to that agent instead and your turn pauses
+    until it answers; its answer is this tool's result.
     """
     from graph.decisions import DecisionError, normalize_options
 
+    to_caller = _decision_goes_to_caller()
     legacy = _legacy_resume_value()
     if legacy is not _NO_RESUME:
+        if to_caller:  # the calling agent answered the question this call parked on
+            return _caller_answer(legacy)
         return _legacy_answer(legacy, state)
     try:
         if priority not in ("low", "normal", "high"):
@@ -214,6 +224,11 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
             raise DecisionError("default_option must name an option id")
     except DecisionError as exc:
         return f"Error: {exc}"
+    if to_caller:
+        from langgraph.types import interrupt
+
+        text = _caller_question_text(question, opts, context, expires_in_minutes, default_option)
+        return _caller_answer(interrupt({"question": text}))
     return _record_unpaused_decision(
         state, question, options, context=context, expires_in_minutes=expires_in_minutes,
         default_option=default_option, default_action=default_action, requires_pick=requires_pick,
@@ -222,6 +237,57 @@ def request_decision(question: str, options: list[str | dict], context: str = ""
 
 
 _NO_RESUME = object()
+
+
+def _decision_goes_to_caller() -> bool:
+    """True when another AGENT drives this turn, so the question must go back to it.
+
+    An agent caller is exactly one ``server.turn_control.caller_may_answer_decision``
+    rejects: a bound principal that is not a human operator credential and not the open-mode
+    anonymous caller (rated the operator). No principal is an in-process turn (operator
+    path). A turn whose metadata says ``unattended: true`` keeps the ledger record: its
+    caller can't answer a park. Any failure falls back to the operator ledger."""
+    try:
+        from a2a_impl.auth import is_human_operator, open_mode
+        from graph.middleware.request_context import current_request_metadata, current_verified_principal
+
+        kind = current_verified_principal()
+        if kind is None or is_human_operator(kind) or (kind == "open/unknown" and open_mode()):
+            return False
+        unattended = (current_request_metadata() or {}).get("unattended")
+        if isinstance(unattended, str):
+            unattended = unattended.strip().lower() in {"1", "true", "yes", "on"}
+        return not unattended
+    except Exception:  # noqa: BLE001 — fail closed to today's operator ledger
+        log.warning("request_decision: caller check failed; recording for the operator", exc_info=True)
+        return False
+
+
+def _caller_question_text(question: str, opts: list[dict], context: str,
+                          expires_in_minutes: int | None, default_option: str | None) -> str:
+    """The self-contained question a calling agent reads in the ``input-required`` status."""
+    lines = [question.strip()]
+    if context and context.strip():
+        lines.append(context.strip())
+    for o in opts:
+        line = f"- {o['id']}: {o['label']}"
+        if o.get("description"):
+            line += f" — {o['description']}"
+        if o.get("recommended"):
+            line += " (recommended)"
+        lines.append(line)
+    reply = "Reply with exactly one option id."
+    if expires_in_minutes is not None and default_option is not None:
+        reply += (f" If there is no answer within {expires_in_minutes} minutes, "
+                  f"proceed with {default_option!r}.")
+    lines.append(reply)
+    return "\n".join(lines)
+
+
+def _caller_answer(answer: Any) -> str:
+    """The resume value of a caller-parked decision, labelled so the model knows its source."""
+    text = answer if isinstance(answer, str) else str(answer)
+    return f"The calling agent answered: {text}"
 
 
 def _legacy_resume_value() -> Any:
