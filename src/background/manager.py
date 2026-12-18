@@ -302,6 +302,7 @@ class BackgroundManager:
         result_author: str = "",
         origin_fence: list[str] | None = None,
         amends: str = "",
+        before=None,
     ) -> str:
         """Register and run a deterministic background job — a plain coroutine, NOT an
         LLM subagent turn — through the same durable store + concurrency cap + event
@@ -320,7 +321,12 @@ class BackgroundManager:
         so the drain hands it to the origin turn whole instead of applying ADR 0070 D2's
         excerpt-plus-pointer treatment.
 
-        ``amends`` is the id of an earlier job this one amends, recorded on the row (#5053)."""
+        ``amends`` is the id of an earlier job this one amends, recorded on the row (#5053).
+
+        ``before`` is an optional zero-arg async callable awaited BEFORE the job takes a slot
+        under the concurrency cap: a job that must wait for something (an amendment waiting
+        for the coder job it amends) waits there without holding a slot other jobs need. A
+        failure in it is logged and the work runs anyway; a cancel cancels the job."""
         job_id = self.store.create(
             agent_name=self.agent_name,
             origin_session=origin_session or "",
@@ -337,7 +343,7 @@ class BackgroundManager:
             amends=amends,
         )
         t = asyncio.create_task(
-            self._run_work(job_id, kind, description, origin_session or "", work),
+            self._run_work(job_id, kind, description, origin_session or "", work, before=before),
             name=f"background.work.{job_id}",
         )
         self._work_tasks[job_id] = t
@@ -372,7 +378,9 @@ class BackgroundManager:
             return True
         return False
 
-    async def _run_work(self, job_id: str, kind: str, description: str, origin_session: str, work) -> None:
+    async def _run_work(
+        self, job_id: str, kind: str, description: str, origin_session: str, work, *, before=None
+    ) -> None:
         """Run a ``spawn_work`` coroutine under the shared concurrency cap, settle the
         store row, publish ``background.completed``, and fire the optional terminal hook
         (idle-wake). Mirrors what the A2A terminal hook does for subagent-turn jobs."""
@@ -382,6 +390,14 @@ class BackgroundManager:
         _CURRENT_WORK_JOB.set((self.store, job_id))
         adopted = job_id in self._adopted_jobs
         self._adopted_jobs.discard(job_id)
+        if before is not None and not adopted:
+            # Outside the cap on purpose: waiting must not hold a slot (see spawn_work).
+            try:
+                await before()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — the wait is advisory; the work still runs
+                log.exception("[background] pre-start wait failed for %s — running it now", job_id)
         async with (nullcontext() if adopted else self._sem):  # adopted work already started
             try:
                 # A coding delegate this job dispatches reports its live progress onto the

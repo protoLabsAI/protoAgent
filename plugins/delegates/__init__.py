@@ -356,7 +356,9 @@ def _build_delegate_to(registry: DelegateRegistry):
                 original. On an agent delegate the amendment is sent into the SAME
                 conversation as that request: if the delegate is still working on it, the
                 amendment waits for that turn to finish and is handled next, with its
-                history, rather than running alongside it. Use this — never a second plain
+                history, rather than running alongside it. On a coding delegate the
+                amendment waits until that job finishes, then runs as a new job told how
+                the earlier one ended. Use this — never a second plain
                 delegation — to correct work that is still in flight. Leave empty for a new
                 request.
         """
@@ -1047,12 +1049,16 @@ async def _spawn_background_delegation(
         nonlocal query
         try:
             if waits_for:
-                await _job_settled(mgr.store, waits_for)
-                # Re-read how the amended job stands now that it has ended, so the coder is
-                # told "answered" or "failed", not the "still running" seen at spawn.
+                # The wait ran in ``before`` (outside the concurrency cap). Re-read how the
+                # amended job stands now that it has ended, so the coder is told "answered"
+                # or "failed", not the "in flight" seen at spawn. A row pruned meanwhile
+                # can't be described, so the coder gets the request with a plain note.
                 error, preamble, _ = _amendment_preamble(target, waits_for)
-                if not error:
-                    query = preamble + (request or query)
+                query = (preamble if not error else (
+                    f"[Amendment: this amends my earlier request to you (job {waits_for}), which has "
+                    "finished. Reconcile what you did with this change rather than starting the work "
+                    "again.]\n\n"
+                )) + (request or query)
             if follows is not None:
                 joined = await _peer_task_to_join(mgr.store, follows.id)
                 if joined:
@@ -1094,6 +1100,9 @@ async def _spawn_background_delegation(
         work=_work,
         result_author=target,
         **({"amends": amends} if amends else {}),
+        # An ACP amendment waits for the job it amends BEFORE taking a concurrency slot, so
+        # a queue of corrections can't starve unrelated background work.
+        **({"before": lambda: _job_settled(mgr.store, waits_for)} if waits_for else {}),
     )
     # Claim the key for this job now that we have its id. No await separates ``spawn_work``
     # returning from here, so ``_work`` (scheduled, not yet run) cannot have cleared it first.

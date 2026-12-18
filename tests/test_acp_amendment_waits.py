@@ -123,3 +123,22 @@ async def test_an_amendment_to_a_finished_job_runs_at_once(wire):
     await _settled(mgr.store, fix)
     assert time.monotonic() - started < 2.0
     assert coder.started == ["ORIGINAL", "FIRST-FIX"]
+
+
+async def test_waiting_amendments_do_not_hold_background_slots(wire, monkeypatch):
+    """A queue of corrections must not starve unrelated background work: the wait runs
+    before the job takes a slot under the shared cap."""
+    mgr, delegate_to, coder = wire
+    mgr._sem = asyncio.Semaphore(2)
+
+    original = await _send(delegate_to, "ORIGINAL: pass 2 on the portfolio prototype.")
+    await asyncio.sleep(0.05)
+    first_fix = await _send(delegate_to, "FIRST-FIX: cut the 'Live pieces' line.", amends=original)
+    await _send(delegate_to, "SECOND-FIX: drop the copy-lint tests.", amends=first_fix)
+    await asyncio.sleep(0.05)
+    other = await _send(delegate_to, "UNRELATED: refresh the résumé PDF.")
+    await asyncio.sleep(0.1)
+
+    # With 2 slots, one taken by the running original, the unrelated job got the other.
+    assert coder.started[:2] == ["ORIGINAL", "UNRELATED"], coder.started
+    assert (await _settled(mgr.store, other)).status == "completed"
