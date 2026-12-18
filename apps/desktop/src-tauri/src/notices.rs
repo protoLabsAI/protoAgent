@@ -512,11 +512,14 @@ mod toast {
 /// macOS banners that wait for their own click (`mac-notification-sys`, the library the
 /// notification plugin wraps). Free of tauri types, like `toast`.
 ///
-/// The library blocks its sending thread until the banner is clicked, so each banner gets
-/// a thread. It also hands the app's notification-center delegate to the newest send, so a
-/// click on any protoAgent banner answers the newest waiting one — the same "latest
-/// notice's chat" rule `on_reopen` follows — and an older thread stays parked. `WAITERS`
-/// bounds those threads; past it a banner falls back to the plugin's.
+/// The library (0.6.15+) blocks its sending thread until the banner is answered, so each
+/// banner gets a thread. Off the main thread that wait sleeps on a condition variable — it
+/// does not spin a run loop, so a parked thread costs no CPU. Each send carries its own id,
+/// so a click answers the banner it was made on, not the newest one; and a banner that is
+/// dismissed or cleared from Notification Center (the library checks from a timer on the
+/// main run loop) ends its wait with `NotificationResponse::None`, which ends the thread
+/// and frees its place in `WAITERS`. `WAITERS` bounds the threads still parked; past it a
+/// banner falls back to the plugin's.
 #[cfg(target_os = "macos")]
 mod mac {
     use super::click_wait::{delivery_of, Waiters, MAX_CLICK_WAITERS};
@@ -1203,6 +1206,24 @@ mod tests {
         presenter.present(&notice("n2", "/app/?session=chat-2"));
         assert!(take_click_target(&click, now_unix()).is_none());
         assert_eq!(backend.routes.lock().unwrap().last().cloned().flatten().as_deref(), Some("chat-2"));
+    }
+
+    #[test]
+    fn the_mac_banner_library_is_locked_past_the_spinning_click_wait() {
+        // mac-notification-sys before 0.6.15 waits for a click by spinning the calling
+        // thread's run loop, so every parked `notice-click` thread burns a core.
+        let lock = include_str!("../Cargo.lock");
+        let entry = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"mac-notification-sys\""))
+            .expect("mac-notification-sys is locked");
+        let version = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("version = \""))
+            .and_then(|v| v.strip_suffix('"'))
+            .expect("a locked version");
+        let parts: Vec<u32> = version.split('.').map(|n| n.parse().unwrap()).collect();
+        assert!(parts >= vec![0, 6, 15], "mac-notification-sys {version} still spins its click wait");
     }
 
     #[test]

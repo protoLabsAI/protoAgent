@@ -1,0 +1,1 @@
+- **macOS desktop no longer burns a CPU core per unclicked notification banner.** The click wait now sleeps on a condition variable instead of spinning the run loop (mac-notification-sys 0.6.15), each click answers its own banner, and a dismissed banner frees its waiting thread.
