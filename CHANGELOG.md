@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.269.0] - 2026-12-18
+
+### Added
+- **The desktop update dialog shows every release you've missed (#5979).** When you're several versions behind, the dialog now has a tab for each release since your version, newest first, and opens on the newest. Each tab shows that release's notes (the same text posted to Discord) and its date. The first time you'll see the tabs is on the update after the one that ships this, since it's your installed version that draws the dialog.
+
+### Fixed
+- **A correction sent to a coding delegate now waits for the job it corrects (#5981).** `delegate_to(amends=…)` to a coding agent used to start a second coder straight away, in the same working tree as the job still running, so the two edited one checkout at once. The amendment now waits for that job to finish, then runs with a note on how it ended. A chain of corrections runs one after another. Independent jobs to the same coder still run side by side.
+
+- **A hub notice tapped while the console is on a member's page now opens in the hub console (#5980).** Tapping a phone notification the hub raised itself (a job result, say) did nothing when the open console was showing a fleet member: that console looked in the member's Home, not the hub's, and stayed put. When the hub confirms the notice is its own and names no page, the console now hands the tap to the hub console (`/app/?notice=<id>`), which opens the notice's Home entry; the step shows as `handover` in Settings ▸ Devices ▸ Advanced. If the hub can't be asked, the console still stays where it is.
+
+### Docs
+- **The release guide says release notes are never rewritten (#5978).** The notes `release.yml` posts to Discord are the release notes, and the in-app updater shows the same text.
+
 ## [0.268.1] - 2026-12-18
 
 ### Fixed

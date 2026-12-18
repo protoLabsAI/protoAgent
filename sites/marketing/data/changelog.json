@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.269.0",
+    "date": "2026-12-18",
+    "changes": [
+      "The desktop update dialog shows every release you've missed (#5979).",
+      "A correction sent to a coding delegate now waits for the job it corrects (#5981).",
+      "A hub notice tapped while the console is on a member's page now opens in the hub console (#5980).",
+      "The release guide says release notes are never rewritten (#5978)."
+    ]
+  },
+  {
     "version": "v0.268.1",
     "date": "2026-12-18",
     "changes": [
