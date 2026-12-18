@@ -59,10 +59,13 @@ notify-rust = "4.11"
 
 # The macOS banner that waits for its own click (notices.rs `mac`). The plugin's banner has
 # no click callback, and the app activation it relies on (`on_reopen`) often never reaches
-# a menu-bar app. Shared with the plugin (via notify-rust). 0.6.15 is the floor: earlier
-# versions busy-wait on the sending thread's run loop, so every unclicked banner spins a core.
+# a menu-bar app. Shared with the plugin (via notify-rust). 0.6.16 is the floor: before
+# 0.6.13 the click wait busy-spins the sending thread's run loop (a core per unclicked
+# banner), and 0.6.13-0.6.15 poll each waiting banner's dismissal with its own timer doing a
+# synchronous Notification Center query on the main (UI) thread; 0.6.16 shares one poll and
+# runs the query on a background queue.
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6.15"
+mac-notification-sys = "0.6.16"
 
 # SIGTERM for the sidecar on quit and before an update's restart (#3503): the PyInstaller
 # onefile bootloader forwards it to the server, unlike the SIGKILL `CommandChild::kill` sends.

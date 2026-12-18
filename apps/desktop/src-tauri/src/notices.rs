@@ -512,13 +512,14 @@ mod toast {
 /// macOS banners that wait for their own click (`mac-notification-sys`, the library the
 /// notification plugin wraps). Free of tauri types, like `toast`.
 ///
-/// The library (0.6.15+) blocks its sending thread until the banner is answered, so each
+/// The library (0.6.16+) blocks its sending thread until the banner is answered, so each
 /// banner gets a thread. Off the main thread that wait sleeps on a condition variable — it
 /// does not spin a run loop, so a parked thread costs no CPU. Each send carries its own id,
 /// so a click answers the banner it was made on, not the newest one; and a banner that is
-/// dismissed or cleared from Notification Center (the library checks from a timer on the
-/// main run loop) ends its wait with `NotificationResponse::None`, which ends the thread
-/// and frees its place in `WAITERS`. `WAITERS` bounds the threads still parked; past it a
+/// dismissed or cleared from Notification Center ends its wait with
+/// `NotificationResponse::None` (detected by the library's one shared ~0.5 s poll, whose
+/// Notification Center query runs on a background queue, not the UI thread), which ends
+/// the thread and frees its place in `WAITERS`. `WAITERS` bounds the threads still parked; past it a
 /// banner falls back to the plugin's.
 #[cfg(target_os = "macos")]
 mod mac {
@@ -1210,8 +1211,10 @@ mod tests {
 
     #[test]
     fn the_mac_banner_library_is_locked_past_the_spinning_click_wait() {
-        // mac-notification-sys before 0.6.15 waits for a click by spinning the calling
-        // thread's run loop, so every parked `notice-click` thread burns a core.
+        // mac-notification-sys before 0.6.13 waits for a click by spinning the calling
+        // thread's run loop, so every parked `notice-click` thread burns a core; 0.6.13-0.6.15
+        // poll each waiting banner's dismissal with a synchronous Notification Center query on
+        // the UI thread, so many parked banners stall the UI. 0.6.16 fixes both.
         let lock = include_str!("../Cargo.lock");
         let entry = lock
             .split("[[package]]")
@@ -1223,7 +1226,10 @@ mod tests {
             .and_then(|v| v.strip_suffix('"'))
             .expect("a locked version");
         let parts: Vec<u32> = version.split('.').map(|n| n.parse().unwrap()).collect();
-        assert!(parts >= vec![0, 6, 15], "mac-notification-sys {version} still spins its click wait");
+        assert!(
+            parts >= vec![0, 6, 16],
+            "mac-notification-sys {version} still spins its click wait or polls on the UI thread"
+        );
     }
 
     #[test]
