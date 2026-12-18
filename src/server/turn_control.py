@@ -813,6 +813,22 @@ async def _hold_if_hitl_pending(
     with no pending interrupt this returns ``None`` and the turn is untouched. Callers must
     hold the per-thread lock (the check must not race a parking turn)."""
     pending_val = await _chat()._pending_interrupt_value(config)
+    if pending_val is not None and _is_background_delivery(request_metadata) and not _is_hitl_resume(request_metadata):
+        # A push-resume nudge (ADR 0070 D1) is not an operator message: its whole point is
+        # the drain of the finished job's reply, and a held turn never drains. Queuing its
+        # text for the steering fold told the model "the completion is attached" when it was
+        # not, and left the delegate's reply to drain into the operator's NEXT message, so it
+        # showed up after whatever they typed. Defer it instead: the delivery is pushed
+        # again once the form resolves (:func:`redeliver_deferred_background`). Checked
+        # before the autonomous exemption, so a nudge stamped unattended (the operator
+        # left) can't run past the open form either; only a STALE decision interrupt (no
+        # pending record) lets an unattended nudge through, as it does every autonomous turn.
+        autonomous = _is_autonomous(request_metadata)
+        stale = autonomous and is_decision_interrupt(pending_val) and not await _decision_interrupt_pending(config)
+        if not stale:
+            _defer_background_delivery(session_id)
+            log.info("[hitl] background delivery into %s deferred — form pending; re-pushed when it resolves", session_id)
+            return pending_val
     if _is_autonomous(request_metadata):
         # An autonomous turn never parks for a human — EXCEPT on a decision PAUSE (the
         # policy's ask tier, or a request_decision paused before #5678 slice 10) that STILL
@@ -850,6 +866,91 @@ async def _hold_if_hitl_pending(
         steering.enqueue(session_id, message, fence=fence)
     log.info("[hitl] holding operator message for session %s — form pending", session_id)
     return pending_val
+
+
+# ── background deliveries deferred by the HITL hold ──────────────────────────────
+# Sessions whose push-resume nudge arrived while a form was open (the hold above). The
+# finished jobs stay undrained (``notified = 0``), so nothing is lost if this in-process
+# set is: a restart re-pushes them (``server.stores.redeliver_undelivered_background``) and
+# any later turn in the session drains them. Bounded so a stuck form can't grow it.
+_DEFERRED_BACKGROUND: set[str] = set()
+_DEFERRED_BACKGROUND_MAX = 1024
+# Past the bound, every form resume looks the session's undrained jobs up in the store
+# instead, so a full set never drops a delivery (it only costs a read per resume).
+_DEFERRED_BACKGROUND_OVERFLOW = False
+_REDELIVERY_TASKS: set[asyncio.Task] = set()
+
+
+def _is_background_delivery(request_metadata: dict | None) -> bool:
+    """Whether this turn is the server's own push-resume nudge for finished background work."""
+    return str((request_metadata or {}).get("origin") or "").strip().lower() == "background-resume"
+
+
+def _defer_background_delivery(session_id: str) -> None:
+    global _DEFERRED_BACKGROUND_OVERFLOW
+    if not session_id:
+        return
+    if session_id in _DEFERRED_BACKGROUND or len(_DEFERRED_BACKGROUND) < _DEFERRED_BACKGROUND_MAX:
+        _DEFERRED_BACKGROUND.add(session_id)
+    else:
+        _DEFERRED_BACKGROUND_OVERFLOW = True
+
+
+def _undrained_jobs(session_id: str) -> list:
+    from runtime.state import STATE
+
+    mgr = getattr(STATE, "background_mgr", None)
+    if mgr is None:
+        return []
+    return [j for j in mgr.store.pending_for_session(session_id) if not getattr(j, "origin_incognito", False)]
+
+
+def redeliver_deferred_background(session_id: str) -> bool:
+    """Push the deliveries a form held back again, now that the form is being answered.
+
+    Call it from a turn that resumes a parked form, while that turn holds the thread lock:
+    the nudge is sent at once and queues on that lock, so the delegate's reply lands right
+    after the resumed turn. If the resumed turn parks on another form, the new nudge is
+    deferred again by the hold. Returns whether a push was scheduled. Never raises."""
+    if session_id not in _DEFERRED_BACKGROUND and not _DEFERRED_BACKGROUND_OVERFLOW:
+        return False
+    _DEFERRED_BACKGROUND.discard(session_id)
+    try:
+        from runtime.state import STATE
+
+        mgr = getattr(STATE, "background_mgr", None)
+        jobs = _undrained_jobs(session_id)
+        if mgr is None or not jobs:
+            return False  # already drained by a turn in between: nothing left to deliver
+        task = asyncio.get_running_loop().create_task(
+            mgr.resume_origin_session(session_id, jobs, reason="form")
+        )
+    except Exception:  # noqa: BLE001 — best-effort: the jobs still drain on the next turn
+        log.exception("[background] re-push of deferred deliveries into %s failed", session_id)
+        return False
+    _REDELIVERY_TASKS.add(task)
+    task.add_done_callback(_REDELIVERY_TASKS.discard)
+    log.info("[background] form resolved in %s — re-pushing %d deferred delivery(ies)", session_id, len(jobs))
+    return True
+
+
+def background_delivery_is_empty(session_id: str, request_metadata: dict | None) -> bool:
+    """Whether this push-resume nudge has nothing left to deliver: every finished job of
+    the session already drained into another turn (a message that reached the thread
+    lock first, or a duplicate nudge). Running it anyway would tell the model a reply is
+    attached when none is, so the driver ends the turn empty — a completed empty
+    server-fired turn is not shown. Call under the thread lock; drains only happen there.
+    Never raises (an unreadable store reads as "not empty": the turn runs as before)."""
+    if not _is_background_delivery(request_metadata):
+        return False
+    try:
+        from runtime.state import STATE
+
+        mgr = getattr(STATE, "background_mgr", None)
+        return mgr is not None and not mgr.store.pending_for_session(session_id)
+    except Exception:  # noqa: BLE001
+        log.exception("[background] undrained-job check failed for %s", session_id)
+        return False
 
 
 # ── Idle beacon (#1720) ──────────────────────────────────────────────────────

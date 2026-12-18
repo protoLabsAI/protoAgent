@@ -473,6 +473,22 @@ class BackgroundStore:
             finally:
                 db.close()
 
+    def pending_for_session(self, origin_session: str) -> list[BackgroundJob]:
+        """Finished jobs of one session whose outcome has not drained yet, WITHOUT flipping
+        ``notified`` (the drain stays the only hand-over). What a push-resume must deliver
+        again when its nudge could not drain them: one held by an open form in that chat.
+        Operator-canceled jobs are left out, as in :meth:`undelivered_terminal`."""
+        db = self._connect()
+        try:
+            rows = db.execute(
+                "SELECT * FROM background_jobs WHERE origin_session = ? AND status IN ('completed', 'failed') "
+                "AND notified = 0 ORDER BY completed_at ASC",
+                (origin_session,),
+            ).fetchall()
+            return [_row_to_job(r) for r in rows]
+        finally:
+            db.close()
+
     def undelivered_terminal(self, *, since: datetime) -> list[BackgroundJob]:
         """Finished jobs whose outcome never drained into their session, settled at or after
         ``since`` (#5053) — what a restart must push again: a job reconciled as interrupted

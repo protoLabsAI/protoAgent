@@ -788,9 +788,11 @@ class BackgroundManager:
                 task_id=task_id,
             )
 
-    async def resume_origin_session(self, origin_session: str, jobs: list) -> bool:
+    async def resume_origin_session(self, origin_session: str, jobs: list, *, reason: str = "restart") -> bool:
         """Push-resume ONE turn into ``origin_session`` for several outcomes that are all
-        waiting to drain there (#5053 — the boot redelivery of a restart's strands). The
+        waiting to drain there (#5053 — the boot redelivery of a restart's strands; with
+        ``reason="form"``, the deliveries an open form held back, re-pushed once it
+        resolved — the nudge's wording and trigger say which). The
         turn's drain attaches every pending outcome of the session, so one nudge per
         session is the whole delivery; a nudge per job would leave every turn after the
         first with nothing attached. A single job keeps the ordinary ``resume_origin``.
@@ -808,12 +810,13 @@ class BackgroundManager:
         for job in jobs:
             fence = intersect_fences(fence, list(getattr(job, "origin_fence", None) or []))
         ids = ", ".join(j.id for j in jobs)
+        why = "while a form was open here" if reason == "form" else "before a restart"
         text = (
-            f"[{len(jobs)} background jobs ({ids}) finished without reaching this conversation before a "
-            "restart — their completion messages are attached to this turn; review them and brief the operator]"
+            f"[{len(jobs)} background jobs ({ids}) finished without reaching this conversation {why} "
+            "— their completion messages are attached to this turn; review them and brief the operator]"
         )
         attended = self._session_attended(origin_session)
-        trigger = f"redelivery:{jobs[0].id}"
+        trigger = f"{'form-redelivery' if reason == 'form' else 'redelivery'}:{jobs[0].id}"
         self._publish_turn("turn.started", session_id=origin_session, origin="background-resume", trigger=trigger)
         ok = False
         task_id = ""
