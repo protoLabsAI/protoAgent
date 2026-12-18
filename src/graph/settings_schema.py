@@ -1303,6 +1303,16 @@ FIELDS: list[Field] = [
         options=["scoped", "shared", "layered"],
     ),
     Field(
+        "skills.self_edit_enabled",
+        "skills_self_edit_enabled",
+        "Let the agent edit its own skills",
+        "bool",
+        "Skills",
+        "When on, the agent gets `update_skill` and `delete_skill`, so it can change its own skills "
+        "when you ask or when it learns a fix. Each change saves the old version for rollback. Skills "
+        "that ship with a plugin or live in the shared library stay read-only.",
+    ),
+    Field(
         "commons.path",
         "commons_path",
         "Shared skills location",

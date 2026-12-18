@@ -385,6 +385,7 @@ def _operator_tools_list():
     # Pre-setup fallback (no compiled graph yet): re-derive the shared base.
     denied = set(denylist)
     try:
+        from graph.self_improvement import lead_skill_edit_allowed
         from tools.lg_tools import get_all_tools
 
         dropped: list = []
@@ -395,6 +396,7 @@ def _operator_tools_list():
             tasks_store=STATE.tasks_store,
             goal_enabled=bool(getattr(cfg, "goal_enabled", False)) if cfg else False,
             soul_edit_enabled=bool(getattr(cfg, "soul_self_edit_enabled", False)) if cfg else False,
+            skill_edit_enabled=lead_skill_edit_allowed(cfg) if cfg else False,
             dropped=dropped,
         )
         for t in core:
