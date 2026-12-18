@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@protolabsai/ui/primitives";
 import { Dialog, useToast } from "@protolabsai/ui/overlays";
-import { api, isDesktopWebview } from "../lib/api";
+import { Tabs } from "@protolabsai/ui/navigation";
+import { api, isDesktopWebview, type DesktopReleaseNote, type DesktopUpdateInfo } from "../lib/api";
 import { isPrimaryDesktopWindow, listen } from "../lib/desktop";
 import { Markdown } from "../chat/LazyMarkdown";
 
@@ -21,7 +22,19 @@ const FIRST_CHECK_MS = 10_000; // let the boot settle
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // re-check every 6h
 const UPDATE_REQUEST_EVENT = "updater:check-requested";
 
-type UpdateInfo = { version: string; current: string; notes: string };
+type UpdateInfo = DesktopUpdateInfo;
+
+/** The releases the dialog shows, newest first: the shell's catch-up list, or just the
+ *  offered release when the shell (or its manifest) predates the list. */
+export function missedReleases(update: UpdateInfo): DesktopReleaseNote[] {
+  const list = (update.releases ?? []).filter((r) => r && r.version);
+  return list.length ? list : [{ version: update.version, date: "", notes: update.notes }];
+}
+
+function releasedOn(date: string): string {
+  const d = new Date(`${date}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
 type Phase = "available" | "downloading" | "error";
 
 export function UpdateNotice() {
@@ -32,6 +45,9 @@ export function UpdateNotice() {
   const [phase, setPhase] = useState<Phase>("available");
   const [pct, setPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // The release tab on screen. Every new offer lands on its newest release.
+  const [viewing, setViewing] = useState<string>("");
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   const updateRef = useRef<UpdateInfo | null>(null);
   const checkInFlight = useRef<Promise<void> | null>(null);
   const interactiveRequested = useRef(false);
@@ -43,6 +59,7 @@ export function UpdateNotice() {
   const present = useCallback((next: UpdateInfo, show: boolean) => {
     updateRef.current = next;
     setUpdate(next);
+    setViewing(missedReleases(next)[0].version);
     setPhase("available");
     setPct(0);
     setError(null);
@@ -207,7 +224,17 @@ export function UpdateNotice() {
     };
   }, [enabled, runCheck]);
 
+  // Keep the selected version tab visible in a strip that scrolls sideways.
+  useEffect(() => {
+    if (!open) return;
+    const active = tabsRef.current?.querySelector<HTMLElement>(".pl-tab--active");
+    active?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [open, viewing]);
+
   if (!enabled || !update) return null;
+
+  const releases = missedReleases(update);
+  const shown = releases.find((r) => r.version === viewing) ?? releases[0];
 
   const install = async () => {
     setPhase("downloading");
@@ -282,9 +309,27 @@ export function UpdateNotice() {
         }
         footer={footer}
       >
-        {update.notes ? (
-          <div className="update-notice-notes markdown">
-            <Markdown>{update.notes}</Markdown>
+        {releases.length > 1 && (
+          <>
+            <p className="update-notice-count">
+              {releases.length} releases since your version. Newest first.
+            </p>
+            <div className="update-notice-tabs" ref={tabsRef}>
+              <Tabs
+                ariaLabel="Releases since your version"
+                items={releases.map((r) => ({ id: r.version, label: r.version }))}
+                active={shown.version}
+                onSelect={setViewing}
+              />
+            </div>
+          </>
+        )}
+        {releases.length > 1 && shown.date && releasedOn(shown.date) && (
+          <p className="update-notice-date">Released {releasedOn(shown.date)}</p>
+        )}
+        {shown.notes ? (
+          <div className="update-notice-notes markdown" key={shown.version}>
+            <Markdown>{shown.notes}</Markdown>
           </div>
         ) : (
           <p className="update-notice-empty">A newer version is ready (you have {update.current}).</p>

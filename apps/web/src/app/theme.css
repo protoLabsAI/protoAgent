@@ -1976,6 +1976,28 @@ textarea {
   font-size: var(--pl-font-size-xs);
   opacity: 0.6;
 }
+.update-notice-count {
+  margin: 0 0 var(--pl-space-2);
+  font-size: var(--pl-font-size-xs);
+  opacity: 0.7;
+}
+/* One tab per missed release: the strip scrolls sideways instead of overflowing the dialog. */
+.update-notice-tabs {
+  margin-bottom: var(--pl-space-3);
+}
+.update-notice-tabs .pl-tabs {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.update-notice-tabs .pl-tab {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.update-notice-date {
+  margin: 0 0 var(--pl-space-2);
+  font-size: var(--pl-font-size-xs);
+  opacity: 0.6;
+}
 .update-notice-notes {
   max-height: min(55vh, 480px);
   overflow-y: auto;

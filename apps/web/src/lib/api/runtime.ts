@@ -341,10 +341,10 @@ export const runtimeApi = {
    * version + notes (the changelog from latest.json) or null (up to date / not
    * desktop). Updater failures reject so an explicit tray request can surface them;
    * ambient callers decide whether to stay quiet. */
-  async checkUpdate(): Promise<{ version: string; current: string; notes: string } | null> {
+  async checkUpdate(): Promise<DesktopUpdateInfo | null> {
     const core = tauriCore();
     if (!core) return null;
-    return (await core.invoke<{ version: string; current: string; notes: string } | null>("updater_check")) ?? null;
+    return (await core.invoke<DesktopUpdateInfo | null>("updater_check")) ?? null;
   },
   /** The LAUNCH check's stored outcome (#2203) — the shell runs one update check in
    * parallel with engine startup; this pulls its result (a state read, no network).
@@ -352,13 +352,13 @@ export const runtimeApi = {
    * older shell without the command — callers must treat null as "no launch check". */
   async launchUpdateResult(): Promise<{
     done: boolean;
-    update: { version: string; current: string; notes: string } | null;
+    update: DesktopUpdateInfo | null;
   } | null> {
     const core = tauriCore();
     if (!core) return null;
     try {
       return (
-        (await core.invoke<{ done: boolean; update: { version: string; current: string; notes: string } | null }>(
+        (await core.invoke<{ done: boolean; update: DesktopUpdateInfo | null }>(
           "updater_launch_result",
         )) ?? null
       );
@@ -391,7 +391,7 @@ export const runtimeApi = {
     expectedVersion: string,
     onProgress: (e: { chunkLength: number; contentLength: number | null }) => void,
   ): Promise<
-    | { status: "superseded"; update: { version: string; current: string; notes: string } }
+    | { status: "superseded"; update: DesktopUpdateInfo }
     | { status: "upToDate" }
   > {
     const core = tauriCore();
@@ -400,8 +400,20 @@ export const runtimeApi = {
     channel.onmessage = onProgress;
     // Resolves only if install fails — on success the Rust command relaunches the app.
     return await core.invoke<
-      | { status: "superseded"; update: { version: string; current: string; notes: string } }
+      | { status: "superseded"; update: DesktopUpdateInfo }
       | { status: "upToDate" }
     >("updater_install", { expectedVersion, onProgress: channel });
   },
+};
+
+/** One release in the desktop update dialog's catch-up list. */
+export type DesktopReleaseNote = { version: string; date: string; notes: string };
+
+/** An available desktop build. `releases` lists every release since the installed
+ * version, newest first (the offered one included); an older shell omits it. */
+export type DesktopUpdateInfo = {
+  version: string;
+  current: string;
+  notes: string;
+  releases?: DesktopReleaseNote[];
 };

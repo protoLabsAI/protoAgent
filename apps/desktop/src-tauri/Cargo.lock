@@ -2997,6 +2997,7 @@ dependencies = [
  "mac-notification-sys",
  "notify-rust",
  "reqwest 0.12.28",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

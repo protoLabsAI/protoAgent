@@ -2,7 +2,12 @@ import { act, createElement as h, StrictMode, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type UpdateInfo = { version: string; current: string; notes: string };
+type UpdateInfo = {
+  version: string;
+  current: string;
+  notes: string;
+  releases?: { version: string; date: string; notes: string }[];
+};
 
 const mocks = vi.hoisted(() => ({
   checkUpdate: vi.fn<() => Promise<UpdateInfo | null>>(),
@@ -54,6 +59,25 @@ vi.mock("@protolabsai/ui/overlays", () => ({
   }) =>
     open ? h("section", { "data-testid": "update-dialog", "data-padding": padding }, title, children, footer) : null,
   useToast: () => mocks.toast,
+}));
+
+vi.mock("@protolabsai/ui/navigation", () => ({
+  Tabs: ({
+    items,
+    active,
+    onSelect,
+  }: {
+    items: { id: string; label: ReactNode }[];
+    active: string;
+    onSelect: (id: string) => void;
+  }) =>
+    h(
+      "div",
+      { role: "tablist" },
+      items.map((t) =>
+        h("button", { key: t.id, role: "tab", "aria-selected": t.id === active, onClick: () => onSelect(t.id) }, t.label),
+      ),
+    ),
 }));
 
 vi.mock("../chat/LazyMarkdown", () => ({ Markdown: ({ children }: { children?: ReactNode }) => h("div", null, children) }));
@@ -313,5 +337,74 @@ describe("UpdateNotice launch and ambient ownership", () => {
     expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ title: "You're up to date" }));
     expect(document.querySelector('[data-testid="update-dialog"]')).toBeNull();
     expect(document.body.textContent).not.toContain("Release A");
+  });
+});
+
+describe("UpdateNotice catch-up releases", () => {
+  const missed: UpdateInfo = {
+    version: "0.268.1",
+    current: "0.267.4",
+    notes: "Notes 268.1",
+    releases: [
+      { version: "0.268.1", date: "2026-12-18", notes: "Notes 268.1" },
+      { version: "0.268.0", date: "2026-12-17", notes: "Notes 268.0" },
+      { version: "0.267.5", date: "2026-12-16", notes: "Notes 267.5" },
+    ],
+  };
+
+  function tabs() {
+    return [...document.body.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+  }
+
+  it("shows a tab per missed release and lands on the newest", async () => {
+    mocks.launchUpdateResult.mockResolvedValue({ done: true, update: missed });
+
+    await mountNotice();
+
+    await vi.waitFor(() => expect(tabs().map((t) => t.textContent)).toEqual(["0.268.1", "0.268.0", "0.267.5"]));
+    expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("Notes 268.1");
+    expect(document.body.textContent).not.toContain("Notes 268.0");
+    expect(document.body.textContent).toContain("3 releases since your version");
+  });
+
+  it("switches the notes when another release tab is picked", async () => {
+    mocks.launchUpdateResult.mockResolvedValue({ done: true, update: missed });
+    await mountNotice();
+    await vi.waitFor(() => expect(tabs()).toHaveLength(3));
+
+    await act(async () => tabs()[2].click());
+
+    expect(tabs()[2].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("Notes 267.5");
+    expect(document.body.textContent).not.toContain("Notes 268.1");
+  });
+
+  it("a single release (or an older shell with no list) shows no tabs", async () => {
+    mocks.launchUpdateResult.mockResolvedValue({ done: true, update: updateA });
+    await mountNotice();
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Release A"));
+    expect(tabs()).toHaveLength(0);
+  });
+
+  it("a newer offer lands on its own newest release again", async () => {
+    mocks.launchUpdateResult.mockResolvedValue({ done: true, update: missed });
+    await mountNotice();
+    await vi.waitFor(() => expect(tabs()).toHaveLength(3));
+    await act(async () => tabs()[1].click());
+
+    const newer: UpdateInfo = {
+      ...missed,
+      version: "0.269.0",
+      notes: "Notes 269",
+      releases: [{ version: "0.269.0", date: "", notes: "Notes 269" }, ...missed.releases!],
+    };
+    mocks.checkUpdate.mockResolvedValue(newer);
+    await act(async () => mocks.eventHandler?.(1));
+
+    await vi.waitFor(() => expect(tabs()).toHaveLength(4));
+    expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+    expect(document.body.textContent).toContain("Notes 269");
   });
 });
