@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.270.0] - 2026-12-18
+
+### Added
+- **An agent can edit its own skills when you turn it on (#5992).** The new `skills.self_edit_enabled` setting (Settings ▸ Skills, off by default) gives the agent `update_skill` and `delete_skill`, so it can apply a skill change you ask for, or a fix it learns, without you editing files. Each change saves the old version for rollback. Skills that ship with a plugin or live in the shared library stay read-only, and the agent is told to ask you instead. It pairs with `soul.self_edit_enabled`, which already lets an agent edit its own prompt.
+
+### Fixed
+- **A decision asked during another agent's call now goes back to that agent (#5988).** When a peer agent (fleet service token, federation, a paired agent device) drives the turn and the agent calls `request_decision`, the turn now parks `input-required` with the question, its options and the expiry default, instead of filing a decision in this agent's operator inbox that the caller never sees. The caller answers with `delegate_to(..., resume_task_id=...)` and the agent continues with that answer. Human operators, in-process turns, open mode and callers marked `unattended: true` keep the existing no-pause decision record.
+
 ## [0.269.2] - 2026-12-18
 
 ### Fixed
