@@ -591,7 +591,8 @@ class _FakeBackground:
         self.store = store
         self.pushed: list[tuple[str, list[str]]] = []
 
-    async def resume_origin_session(self, session_id, jobs):
+    async def resume_origin_session(self, session_id, jobs, *, reason="restart"):
+        assert reason == "form"
         self.pushed.append((session_id, [j.id for j in jobs]))
         return True
 
@@ -612,8 +613,10 @@ def _no_deferred():
     from server import turn_control
 
     turn_control._DEFERRED_BACKGROUND.clear()
+    turn_control._DEFERRED_BACKGROUND_OVERFLOW = False
     yield
     turn_control._DEFERRED_BACKGROUND.clear()
+    turn_control._DEFERRED_BACKGROUND_OVERFLOW = False
 
 
 @pytest.mark.asyncio
@@ -676,3 +679,52 @@ def test_pending_for_session_lists_undrained_finished_jobs_without_draining(tmp_
     assert [j.id for j in store.drain_pending("s")] == [done]
     assert store.pending_for_session("s") == []
     assert running
+
+
+@pytest.mark.asyncio
+async def test_unattended_background_nudge_is_deferred_too(monkeypatch, tmp_path, _no_deferred):
+    """A nudge stamped unattended (the operator left) must not run past the open form."""
+    sid = "hold-bg-unattended"
+    _install_graph(monkeypatch, [_form_call(), AIMessage(content="unused")])
+    frames = await _frames("deploy the service", sid)
+    form = frames[-1][1]
+    store, job_id = _finished_job(tmp_path, sid)
+    monkeypatch.setattr(STATE, "background_mgr", _FakeBackground(store), raising=False)
+
+    held = await _frames("[background job finished]", sid, request_metadata={"origin": "background-resume"})
+    assert held == [("input_required", form)]
+    assert await chat_mod._pending_interrupt_value(_cfg(sid)) is not None  # the form survives
+    assert [j.id for j in store.pending_for_session(sid)] == [job_id]
+
+
+@pytest.mark.asyncio
+async def test_a_full_deferral_set_still_redelivers(monkeypatch, tmp_path, _no_deferred):
+    from server import turn_control
+
+    sid = "hold-bg-full"
+    monkeypatch.setattr(turn_control, "_DEFERRED_BACKGROUND_MAX", 0)
+    _install_graph(monkeypatch, [_form_call(), AIMessage(content="ok")])
+    await _frames("deploy the service", sid)
+    store, job_id = _finished_job(tmp_path, sid)
+    bg = _FakeBackground(store)
+    monkeypatch.setattr(STATE, "background_mgr", bg, raising=False)
+
+    await _frames("[nudge]", sid, request_metadata={"origin": "background-resume", "attended": True})
+    assert sid not in turn_control._DEFERRED_BACKGROUND
+    await _frames('{"env": "staging"}', sid, request_metadata={"hitl_resume": True})
+    await asyncio.sleep(0)
+    assert bg.pushed == [(sid, [job_id])]
+
+
+@pytest.mark.asyncio
+async def test_a_nudge_with_nothing_left_to_drain_ends_empty(monkeypatch, tmp_path, _no_deferred):
+    """A message that reached the lock first already drained the reply: the late nudge must
+    not run a turn telling the model a reply is attached."""
+    sid = "hold-bg-empty"
+    _install_graph(monkeypatch, [AIMessage(content="should not run")])
+    store, job_id = _finished_job(tmp_path, sid)
+    store.drain_pending(sid)
+    monkeypatch.setattr(STATE, "background_mgr", _FakeBackground(store), raising=False)
+
+    frames = await _frames("[nudge]", sid, request_metadata={"origin": "background-resume", "attended": True})
+    assert frames == [("done", "")]
