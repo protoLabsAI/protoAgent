@@ -124,8 +124,8 @@ def _get(base: str, path: str):
     return json.loads(body)
 
 
-def _ask(base: str, token: str, session: str) -> tuple[dict, str]:
-    asked = _send(base, token, session, f"{_MARK} [[ask-{session}]]", mid=f"ask-{session}")
+def _ask(base: str, token: str, session: str, metadata: dict | None = None) -> tuple[dict, str]:
+    asked = _send(base, token, session, f"{_MARK} [[ask-{session}]]", mid=f"ask-{session}", metadata=metadata)
     assert asked["state"] == "TASK_STATE_COMPLETED", f"the asking turn must complete, not park: {asked}"
     pending = poll(lambda: [d for d in _get(base, f"?session_id={session}").get("decisions") or []
                             if d["state"] == "pending"], timeout=60, interval=0.5)
@@ -185,8 +185,16 @@ def test_non_operator_message_is_processed_and_cannot_answer(fleet):
     hub = _boot(fleet, "hubnbpeers")
     tokens = list(hub.home.rglob(".fleet-token")) + list(hub.data_root.rglob(".fleet-token"))
     assert tokens, "the hub never minted its fleet service token"
-    # A federation caller in its own chat; the fleet service token (a sister agent) in the operator's.
-    callers = [("federation", FED, "peer-chat", *_ask(hub.base, FED, "peer-chat")),
+    # An agent caller's own request_decision goes back to it as an input-required park, not into
+    # the operator's ledger (bd-0lu) — so it can never stand in for the operator's decision here.
+    parked = _send(hub.base, FED, "fed-ask", f"{_MARK} [[ask-fed-ask]]", mid="ask-fed-ask")
+    assert parked["state"] == "TASK_STATE_INPUT_REQUIRED", f"a peer's decision must park for it: {parked}"
+    assert _QUESTION in parked["text"] and "Ship it" in parked["text"] and "Hold it" in parked["text"], parked
+    assert not _get(hub.base, "?session_id=fed-ask").get("decisions"), "a peer's decision must not reach the ledger"
+    # A federation caller that declares itself unattended can't answer a park, so its decision
+    # still lands in the ledger, in its own chat; the fleet service token (a sister agent) then
+    # tries the operator's.
+    callers = [("federation", FED, "peer-chat", *_ask(hub.base, FED, "peer-chat", metadata={"unattended": True})),
                ("fleet-service", tokens[0].read_text().strip(), "op-chat", *_ask(hub.base, OP, "op-chat"))]
     for kind, token, session, asked, dec in callers:
         task_id = asked["task_id"]
