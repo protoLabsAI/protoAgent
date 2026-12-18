@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.268.1",
+    "date": "2026-12-18",
+    "changes": [
+      "A delegate's reply no longer turns up after the next message you send (#5976)."
+    ]
+  },
+  {
     "version": "v0.268.0",
     "date": "2026-12-17",
     "changes": [

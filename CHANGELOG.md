@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.268.1] - 2026-12-18
+
+### Fixed
+- **A delegate's reply no longer turns up after the next message you send (#5976).**
+  When a background delegate finished while a form or question was open in that chat,
+  the server's delivery turn was held like a message you had typed. The reply was never
+  delivered, so it surfaced inside your next message's turn, after what you wrote, and the
+  agent was told a reply was "attached" when it wasn't. Now that delivery waits for the form
+  instead: as soon as you answer or dismiss it, the delegate's reply arrives as its own turn.
+
 ## [0.268.0] - 2026-12-17
 
 ### Added
