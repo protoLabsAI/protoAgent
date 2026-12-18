@@ -123,6 +123,21 @@ Commit both the archive and updated root file. The command moves older sections
 verbatim and updates the archive index; `changelog.py notes <version>` also reads
 the archives. Feature contributors continue adding fragments normally.
 
+## Release notes
+
+The release notes are the ones posted to Discord, and the app shows the same text.
+When a tag is pushed, `release.yml` generates them once from the commit range with
+`release-tools`, posts them to Discord, and uploads that same text as the release's
+`release-notes.md` asset. The desktop build copies the asset into the in-app updater
+(`latest.json`). The GitHub release body is separate: GitHub's generated PR list,
+with chore and docs lines filtered out.
+
+Don't rewrite, re-upload or replace the `release-notes.md` asset or the release body.
+If the notes say something wrong, raise it with the maintainer instead of editing
+them. When the asset is missing (the Discord step is best-effort), the desktop build
+falls back to the release's `CHANGELOG.md` section, then to the release body, then
+to a one-line placeholder.
+
 ## Branch protection
 
 `main` uses a repository ruleset, not legacy branch protection. Inspect the

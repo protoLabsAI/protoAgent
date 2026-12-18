@@ -1,0 +1,1 @@
+- **The release guide says release notes are never rewritten.** The notes `release.yml` posts to Discord are the release notes, and the in-app updater shows the same text.
