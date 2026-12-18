@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.269.1] - 2026-12-18
+
+### Fixed
+- **Delegate health tracking survives long streaks (#5984).** Bound exponential backoff calculations before float conversion so long success or failure streaks cannot crash health sweeps, preserving existing probe intervals and caps.
+
+- **macOS desktop no longer burns a CPU core per unclicked notification banner (#5983).** The click wait now sleeps on a condition variable instead of spinning the run loop and banner dismissal is polled once off the UI thread (mac-notification-sys 0.6.16), each click answers its own banner, and a dismissed banner frees its waiting thread.
+
 ## [0.269.0] - 2026-12-18
 
 ### Added
