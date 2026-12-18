@@ -72,3 +72,18 @@ def test_a_plugin_skill_refusal_tells_the_agent_what_to_do(monkeypatch, tmp_path
         {"name": "wh40k-teach", "description": "d", "body": "b", "reason": "operator asked"}
     )
     assert "Refusing to update bundled skill" in out and "tell the operator" in out
+
+
+def test_a_plugin_skill_delete_refusal_tells_the_agent_what_to_do(monkeypatch, tmp_path):
+    import runtime.state as rs
+    from tools.self_edit_tools import _build_skill_editor_tools
+
+    class _Index:
+        def all_skills(self):
+            return [{"id": 1, "name": "wh40k-teach", "source": "disk", "tier": ""}]
+
+    monkeypatch.setattr(rs.STATE, "skills_index", _Index(), raising=False)
+    monkeypatch.setattr("infra.paths.user_skills_dir", lambda create=False: tmp_path)
+    delete_skill = _build_skill_editor_tools()[1]
+    out = delete_skill.invoke({"name": "wh40k-teach", "reason": "operator asked"})
+    assert "Refusing to delete bundled skill" in out and "tell the operator" in out

@@ -24,6 +24,14 @@ def mode(config, field: str) -> str:
     return value if value in MODES else "off"
 
 
+def _skills_scope(config) -> str:
+    """The skill store's tier: ``skills.scope``, or (blank) derived from ``skills.shared``."""
+    scope = str(getattr(config, "skills_scope", "") or "").strip().lower()
+    if scope not in {"scoped", "shared", "layered"}:
+        scope = "shared" if bool(getattr(config, "skills_shared", False)) else "scoped"
+    return scope
+
+
 def skill_auto_allowed(config) -> bool:
     """Whether this instance may mutate its skill store automatically.
 
@@ -31,9 +39,7 @@ def skill_auto_allowed(config) -> bool:
     fleet-wide artifact while keeping the rollback copy in its private instance root.
     ``layered`` is safe because writes target the private backend.
     """
-    scope = str(getattr(config, "skills_scope", "") or "").strip().lower()
-    if scope not in {"scoped", "shared", "layered"}:
-        scope = "shared" if bool(getattr(config, "skills_shared", False)) else "scoped"
+    scope = _skills_scope(config)
     return (
         bool(getattr(config, "self_improvement_enabled", False))
         and mode(config, "distillation") == "auto"
@@ -46,9 +52,7 @@ def lead_skill_edit_allowed(config) -> bool:
     """Whether the LEAD agent gets ``update_skill`` / ``delete_skill`` (config
     ``skills.self_edit_enabled``). Independent of the self-improvement policy above, like
     ``soul.self_edit_enabled`` is for ``edit_soul``; never on a flat ``shared`` store."""
-    scope = str(getattr(config, "skills_scope", "") or "").strip().lower()
-    if scope not in {"scoped", "shared", "layered"}:
-        scope = "shared" if bool(getattr(config, "skills_shared", False)) else "scoped"
+    scope = _skills_scope(config)
     return bool(getattr(config, "skills_self_edit_enabled", False)) and scope != "shared"
 
 

@@ -264,6 +264,11 @@ skills:
   # skill library) — instead of per-instance scope. Default false = private per
   # instance. Pairs with multiple agents isolated via `instance.id`.
   shared: false
+  # Let the agent edit and delete its own skills (update_skill / delete_skill) when you
+  # ask, or when it learns a fix. Each change archives the old version; plugin and
+  # shared-library skills stay read-only. Never bound on a `shared` store. Pairs with
+  # soul.self_edit_enabled (the agent's own prompt). Default off.
+  # self_edit_enabled: false
 
 # Shared commons (ADR 0041) — base dir for `shared` stores; blank → ~/.protoagent/commons.
 # commons:

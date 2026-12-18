@@ -195,6 +195,18 @@ def _build_curation_tools(*, provenance_required: bool = False):
     return [recent_activity, list_skills, save_skill]
 
 
+def _read_only_skill_refusal(verb: str, origin: str, name: str) -> str:
+    """The refusal for a skill the agent may not change. A plugin or shared-library skill
+    is the operator's to change, so say so: the lead agent can call these tools on an
+    operator's request, and a bare refusal left it stuck (warBoss, 2026-12-15)."""
+    hint = (
+        " It ships with a plugin (or the shared library), so tell the operator what to change."
+        if origin in ("bundled", "commons")
+        else ""
+    )
+    return f"Refusing to {verb} {origin} skill {name!r}; only user/learned skills are editable.{hint}"
+
+
 def _build_skill_editor_tools(*, provenance_required: bool = False):
     """Guarded update/delete tools for ``self_improvement.skills: auto``.
 
@@ -245,14 +257,7 @@ def _build_skill_editor_tools(*, provenance_required: bool = False):
             return f"Error: refusing to update {name!r}; its storage path collides with another skill."
         origin, editable = classify(current, root)
         if not editable:
-            return (
-                f"Refusing to update {origin} skill {name!r}; only user/learned skills are editable. "
-                + (
-                    "It ships with a plugin (or the shared library), so tell the operator what to change."
-                    if origin in ("bundled", "commons")
-                    else ""
-                )
-            ).strip()
+            return _read_only_skill_refusal("update", origin, name)
         trusted_session_id = _session_id_from(state)
         session_id = (
             trusted_session_id if provenance_required else ((source_session_id or "").strip() or trusted_session_id)
@@ -317,7 +322,7 @@ def _build_skill_editor_tools(*, provenance_required: bool = False):
             return f"Error: refusing to delete {name!r}; its storage path collides with another skill."
         origin, editable = classify(current, root)
         if not editable:
-            return f"Refusing to delete {origin} skill {name!r}; only user/learned skills are editable."
+            return _read_only_skill_refusal("delete", origin, name)
         trusted_session_id = _session_id_from(state)
         session_id = (
             trusted_session_id if provenance_required else ((source_session_id or "").strip() or trusted_session_id)

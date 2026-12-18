@@ -192,8 +192,8 @@ when none ran in the last 15 seconds; a member with no record is not met. See [W
 | Tool | What it does | Bound when |
 |---|---|---|
 | [`edit_soul(section, content, mode="replace", reason="", source_session_id="")`](#edit_soul) | Rewrite one section of the agent's own `SOUL.md`. | legacy lead opt-in, or bounded auto self-improvement |
-| [`update_skill(name, description, body, reason, tools=None, source_session_id="")`](#update_skill) | Replace an editable skill and archive its outgoing version. | auto self-improvement on a private/layered store |
-| [`delete_skill(name, reason, source_session_id="")`](#delete_skill) | Delete an editable skill and archive its outgoing version. | auto self-improvement on a private/layered store |
+| [`update_skill(name, description, body, reason, tools=None, source_session_id="")`](#update_skill) | Replace an editable skill and archive its outgoing version. | lead opt-in `skills.self_edit_enabled: true` (default **off**), or auto self-improvement; private/layered store only |
+| [`delete_skill(name, reason, source_session_id="")`](#delete_skill) | Delete an editable skill and archive its outgoing version. | lead opt-in `skills.self_edit_enabled: true` (default **off**), or auto self-improvement; private/layered store only |
 | [`set_config(updates)`](#set_config) | Change the agent's own **operational** config — models, routing, plugin settings. Lead agent only. | `tools.self_config_enabled: true` (default **off**) |
 | [`search_tools(query="", limit=10)`](#search_tools) | Load deferred tools by capability. | `tools.deferred.enabled: true` (default **off**) |
 
