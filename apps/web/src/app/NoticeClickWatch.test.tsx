@@ -427,16 +427,47 @@ it("a decision tapped while the console is open on a member's page opens there w
   expect(go).not.toHaveBeenCalled();
 });
 
-it("a notice with no Home entry and no link, tapped on a member's page, stays put instead of reloading", async () => {
+it("the hub's own notice, tapped on a member's page with no Home entry there, is handed to the hub console", async () => {
   window.history.replaceState(null, "", "/app/agent/member-x/");
   homeOff();
+  origin = null; // the hub answers: its own notice
   noticeLink = null;
+  localStorage.removeItem("protoagent.noticeTapLog");
   go.mockClear();
   await act(async () => root.render(<NoticeClickWatch go={go} />));
   await flush();
   tap("spend-cap-1"); // route: /app/?notice=spend-cap-1, what the hub sends for every notice
   await settled();
+  expect(go).toHaveBeenCalledExactlyOnceWith(`${agentHref("host")}?notice=spend-cap-1`);
+  expect(openWorkGroup).not.toHaveBeenCalled();
+  expect(tapLog()).toContain("handover: spend-cap-1 raised by the hub; here is member-x");
+});
+
+it.each([
+  ["the hub can't be reached", () => fetchMock.mockRejectedValueOnce(new Error("offline"))],
+  ["the hub answers non-ok", () => fetchMock.mockResolvedValueOnce(new Response("{}", { status: 502 }))],
+])("the same tap on a member's page stays put when %s", async (_label, fail) => {
+  window.history.replaceState(null, "", "/app/agent/member-x/");
+  homeOff();
+  noticeLink = null;
+  go.mockClear();
+  fail();
+  expect(await openClickedNotice("spend-cap-1", "/app/?notice=spend-cap-1", go)).toBe(false);
   expect(go).not.toHaveBeenCalled();
   expect(openWorkGroup).not.toHaveBeenCalled();
   expect(window.location.pathname).toBe("/app/agent/member-x/");
+});
+
+it("the hub's own notice tapped on the hub console with no Home entry stays put (no reload loop)", async () => {
+  homeOff();
+  origin = null;
+  noticeLink = null;
+  go.mockClear();
+  await act(async () => root.render(<NoticeClickWatch go={go} />));
+  await flush();
+  tap("spend-cap-1");
+  await settled();
+  expect(window.location.pathname).toBe("/app/");
+  expect(go).not.toHaveBeenCalled();
+  expect(openWorkGroup).not.toHaveBeenCalled();
 });
