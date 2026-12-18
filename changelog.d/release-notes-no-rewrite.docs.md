@@ -1,1 +1,1 @@
-- **The release guide says release notes are never rewritten.** The notes `release.yml` posts to Discord are the notes, and the in-app updater shows the same text; the guide now says so and drops nothing else.
+- **The release guide says release notes are never rewritten.** The notes `release.yml` posts to Discord are the release notes, and the in-app updater shows the same text.
