@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.269.2] - 2026-12-18
+
+### Fixed
+- **Saving a gateway model such as `protolabs/reasoning` no longer fails with "not a Claude model id" on a box or agent pinned to the Claude subscription provider (#5989).** Settings has not shown a provider field since each model started naming its own connection, so the old `anthropic-oauth` provider stayed behind, got paired with the new model, and the save rolled back. Saving a gateway model now clears that provider, and a Host-console save clears the agent's own model name and provider together, so the agent uses the host's setting.
+
 ## [0.269.1] - 2026-12-18
 
 ### Fixed
