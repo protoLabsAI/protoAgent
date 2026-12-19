@@ -1,5 +1,13 @@
 [
   {
+    "version": "v0.270.0",
+    "date": "2026-12-18",
+    "changes": [
+      "An agent can edit its own skills when you turn it on (#5992).",
+      "A decision asked during another agent's call now goes back to that agent (#5988)."
+    ]
+  },
+  {
     "version": "v0.269.2",
     "date": "2026-12-18",
     "changes": [
