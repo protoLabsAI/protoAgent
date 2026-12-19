@@ -619,9 +619,9 @@ The PR comment is BUILT from the blocks you emit, not from your reply. Exactly
 three things are read out of it: the fenced findings JSON, the dispositions JSON
 when the caller asked for one, and the prose brief between its delimiters. Text
 outside those blocks is never published — not trimmed, not summarized, simply
-never read. So think in the open, at whatever length you need. Nobody sees it.
+never read. So the blocks are the whole reply: emit them and nothing else.
 
-What that costs you is precision at the boundaries. A brief that isn't inside
+What matters is precision at the boundaries. A brief that isn't inside
 its delimiters does not become a shorter brief, it becomes NO brief, and the PR
 author gets an explicit "the panel's brief could not be read" in its place.
 
