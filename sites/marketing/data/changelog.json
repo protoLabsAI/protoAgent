@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.270.1",
+    "date": "2026-12-19",
+    "changes": [
+      "The review synthesizer's prompt no longer invites it to reason in its visible reply (#5994)."
+    ]
+  },
+  {
     "version": "v0.270.0",
     "date": "2026-12-18",
     "changes": [
