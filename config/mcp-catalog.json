@@ -129,6 +129,19 @@
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-everything"]
       }
+    },
+    {
+      "id": "healthvietnam",
+      "name": "Health Vietnam",
+      "category": "Research",
+      "tagline": "Read-only clinical guides, WHO Asia-Pacific/clinical calculators and 15-language medical directory (zero-auth).",
+      "docs": "https://github.com/healthvietnam/healthvietnam.com",
+      "official": true,
+      "template": {
+        "name": "healthvietnam",
+        "transport": "http",
+        "url": "https://healthvietnam.com/mcp"
+      }
     }
   ]
 }
