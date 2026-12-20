@@ -1,0 +1,1 @@
+- **Prompt Lab is in Discover.** The prompt library and playground plugin now installs in one click from the in-app catalog; it was listed on the marketing page only, as incubating.

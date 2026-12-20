@@ -741,7 +741,6 @@
       "view"
     ],
     "bundled": false,
-    "status": "incubating",
     "install": "https://github.com/protoLabsAI/promptlab-plugin",
     "links": {
       "source": "https://github.com/protoLabsAI/promptlab-plugin",

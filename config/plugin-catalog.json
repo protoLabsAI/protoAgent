@@ -519,6 +519,20 @@
         "config"
       ],
       "docs": "https://agent.protolabs.studio/docs/guides/plugins"
+    },
+    {
+      "id": "promptlab",
+      "name": "Prompt Lab",
+      "category": "Engineering",
+      "official": true,
+      "repo": "https://github.com/protoLabsAI/promptlab-plugin",
+      "tagline": "A versioned prompt library and a streaming playground view, with agent tools to manage both.",
+      "adds": [
+        "tool",
+        "skill",
+        "view"
+      ],
+      "docs": "https://github.com/protoLabsAI/promptlab-plugin#readme"
     }
   ]
 }
