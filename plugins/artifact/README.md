@@ -350,9 +350,19 @@ own, so the save-time preflight (`_pdfview.py`) decodes every stream the rendere
 each page's content streams, its image and form XObjects (forms recursively) and embedded font
 programs — through pypdf's bounded filters, against a 64 MB per-stream and 512 MB whole-document
 budget and a 15 s clock. Image sizes come from the image dictionaries (no decode): 50 MP per
-image, 150 MP drawn on one page. Password-protected files, unreadable files and anything over
-40 MB or 2000 pages are refused. The verdict is stamped on the version as `file.pdf`; a refused
+image, 150 MP drawn on one page. Password-protected files, unreadable files and any stream or
+image over its cap are refused. The verdict is stamped on the version as `file.pdf`; a refused
 PDF, or one saved before page previews existed, shows the extracted-text card with the reason.
+
+A PDF over a WHOLE-DOCUMENT limit — 40 MB, 2000 pages, the 512 MB decode budget or the 15 s
+clock — is stamped `{render: true, window: true, pages: N}` instead (#5999) and renders in
+windows: `GET /api/plugins/artifact/artifact/{id}/pdf-window?version=&page=` cuts 20 pages around
+`page` into a small PDF (fewer if 20 don't fit under 40 MB) and runs the full preflight on that
+window, so every drawn page still passed every budget. A file over the size or page limit isn't
+scanned whole at save (its stamp comes from the page count), so a bomb in it is refused when its
+window is cut (422, shown in the panel) rather than at save. The frame numbers pages absolutely
+(`124 / 640`), and stepping past either edge, or the "Pages …" buttons at each end, loads the
+next window. A citation or deep link opens the window that holds its page.
 `PDF_CAPS` in `shell.js` mirrors the caps (drift-guarded); the frame adds a 20 s parse budget and
 the shell's 45 s watchdog swaps in the text card if the frame never answers.
 
