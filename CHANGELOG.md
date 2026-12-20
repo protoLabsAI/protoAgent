@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.270.2] - 2026-12-20
+
+### Changed
+- **Prompt Lab is in Discover (#5997).** The prompt library and playground plugin now installs in one click from the in-app catalog; it was listed on the marketing page only, as incubating.
+
+### Fixed
+- **Saving a file that's already an artifact reuses it instead of adding a duplicate (#6000).** Agents re-saved or re-linked a PDF they already had just to point at a page, and each save added another copy to the Artifact panel. A save of an unchanged file now returns the existing artifact, opening at the requested page, and points the agent at `cite_artifact`; a changed file, or a save with `artifact_id`, saves as before.
+
+- **An HTML page saved as a file renders in the Artifact panel (#5998).** A page too big to send inline, saved with `save_file_artifact`, used to show as its source text with a Download button. It now renders as a page, in the same sandbox as an html artifact, up to the 512 KB limit for rendered pages; a bigger or non-UTF-8 page keeps the text preview and the save reply says why; a linked file keeps the text preview too.
+
+- **A PDF over 40 MB opens at a page (#6001).** Big rulebooks (a 175 MB one, for example) only ever showed as extracted text, and opening or citing them at a page was refused. A PDF over the size, page-count or decode limits now renders in windows of 20 pages around the page asked for, each window cut and safety-checked on the server; the page numbers are the book's own, and stepping past either end of a window loads the next one.
+
 ## [0.270.1] - 2026-12-19
 
 ### Fixed
