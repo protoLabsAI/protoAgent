@@ -277,6 +277,13 @@ place (the bytes stream through the same gated blob route).
 | other text | Plain text | — |
 
 The text projection is capped by `max_preview_kb`; a clipped preview says so and points at Download.
+An `.html`/`.htm` page is the exception: when it fits `max_code_kb` (512 KB, the cap on a
+rendered `html` artifact) and is UTF-8, the WHOLE page is stored as the version's code and
+stamped `file.html = {render: true}`, and the panel renders it in the same sandbox as an `html`
+artifact — so it costs history what an html artifact of that size costs. A bigger or non-UTF-8
+page keeps the clipped text preview (`render: false` with the reason). This applies to the
+`save_file_artifact` tool and the `artifact.save_file` service alike; a linked file never
+renders and gets no verdict.
 
 ## Slide decks (.pptx)
 
