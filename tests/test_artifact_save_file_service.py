@@ -157,3 +157,15 @@ def test_the_tool_still_saves_and_refuses_oversize_before_reading(env, monkeypat
     monkeypatch.setenv("ARTIFACT_MAX_BLOB_KB", "1")
     p.write_bytes(b"x" * 4096)
     assert "File too large" in art.save_file_artifact.invoke({"path": str(p)})
+
+
+def test_a_plugin_saved_html_page_renders_like_a_tool_saved_one(env):
+    """The ``artifact.save_file`` service shares ``_prepare_file`` with the tool, so a page a
+    background job writes renders in the panel too (the html render verdict, the whole page)."""
+    art, store, _ = env
+    page = "<!DOCTYPE html><html><body><h1>Campaign report</h1></body></html>"
+    (store / "report.html").write_text(page, encoding="utf-8")
+    r = art.save_file_service("report.html", plugin_id="campaign")
+    assert r["ok"] is True and "rendered as a page" in r["message"], r
+    v = _arts(art)[0]["versions"][-1]
+    assert v["file"]["html"] == {"render": True, "reason": ""} and v["code"] == page
