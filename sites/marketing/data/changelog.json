@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.270.2",
+    "date": "2026-12-20",
+    "changes": [
+      "Prompt Lab is in Discover (#5997).",
+      "Saving a file that's already an artifact reuses it instead of adding a duplicate (#6000).",
+      "An HTML page saved as a file renders in the Artifact panel (#5998).",
+      "A PDF over 40 MB opens at a page (#6001)."
+    ]
+  },
+  {
     "version": "v0.270.1",
     "date": "2026-12-19",
     "changes": [
