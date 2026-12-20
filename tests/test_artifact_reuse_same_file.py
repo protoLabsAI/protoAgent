@@ -99,3 +99,33 @@ def test_only_the_latest_version_counts(art, ws):
     (ws / "rules.pdf").write_bytes(original)  # back to v1's bytes: v1 is history, not current
     assert "Saved file artifact" in _save(art)
     assert len(_arts(art)) == 2
+
+
+def test_a_link_does_not_reuse_a_copy(art, ws):
+    _save(art)
+    assert "Linked file artifact" in _save(art, link=True)
+    assert len(_arts(art)) == 2
+
+
+def test_a_relinked_file_with_a_new_mtime_gets_a_servable_link(art, ws):
+    """Same bytes, rewritten: the serve path checks the mtime stamp (409 on a mismatch), so
+    reusing the old link would hand back an artifact that can't open."""
+    import os
+
+    _save(art, link=True)
+    f = ws / "rules.pdf"
+    st = f.stat()
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert "Linked file artifact" in _save(art, link=True)
+    assert len(_arts(art)) == 2
+
+
+@pytest.mark.parametrize("link", [False, True], ids=["copied", "linked"])
+def test_reuse_stamps_the_calling_chat(art, ws, link):
+    """The reused chip goes out in this chat, so eviction must keep the artifact (#4138)."""
+    if not art._ref.EMIT:
+        pytest.skip("no component seam: no chip, so no stamp")
+    _save(art, link=link, state={"session_id": "chat-1"})
+    out = _save(art, link=link, state={"session_id": "chat-2"})
+    assert "is already artifact" in out
+    assert _arts(art)[0]["chat_sessions"] == ["chat-1", "chat-2"]
