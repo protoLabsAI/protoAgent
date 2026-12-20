@@ -955,6 +955,12 @@
     if(previewKind(f.filename, f.mime)!=="pdf") return false;
     return !!(f.pdf && typeof f.pdf==="object" && f.pdf.render===true);
   }
+  // A WINDOWED PDF (#5999): over the whole-document preview limits, so the frame never gets the
+  // whole file — the shell fetches a window of pages around the one wanted (_pdfview.window).
+  function pdfWin(v){
+    var f=v.file||{};
+    return !!(f.pdf && typeof f.pdf==="object" && f.pdf.render===true && f.pdf.window===true);
+  }
   // Does this version get the Word renderer? ONLY a .docx the save-time preflight (_docx.py)
   // cleared — it inflated every entry and measured every image under a budget.
   function docxOk(v){
@@ -1757,7 +1763,7 @@
       linkLabels = null;
       // A deck's / PDF's frame asks for its bytes once it boots (pptxNeed) — remember which version it is.
       pptxReset(a.kind==="file" && (slidesOk(v)||pdfOk(v)||docxOk(v))
-        ? {id:a.id, vi:vi, v:v, key:key, kind:pdfOk(v) ? "pdf" : docxOk(v) ? "docx" : "pptx"} : null);
+        ? {id:a.id, vi:vi, v:v, key:key, kind:pdfOk(v) ? "pdf" : docxOk(v) ? "docx" : "pptx", page:targetPage, win:pdfWin(v)} : null);
       mediaReset(a, v, vi);
       frameNav.set(a.kind==="file" ? fileCard(v, undefined, targetPage) : srcdoc(a.kind, v.code, renderingLinks), isVideoFile(a, v)); $frame.style.display="block";
       renderLinks(); }
@@ -2086,6 +2092,9 @@
     + '#pages[hidden]{display:none}'
     + '.pg{flex:none;position:relative;background:#fff;border-radius:2px;box-shadow:0 1px 2px rgba(0,0,0,.25),0 8px 28px rgba(0,0,0,.28);line-height:0}'
     + '.pg canvas{display:block;width:100%;height:100%}'
+    + '.more{all:unset;box-sizing:border-box;flex:none;cursor:pointer;font-size:12px;padding:6px 12px;border-radius:6px;'
+    + 'border:1px solid var(--pl-color-border);color:var(--pl-color-fg-muted)}.more:hover{background:rgba(127,127,127,.16)}'
+    + '.more:focus-visible{outline:2px solid var(--pl-color-accent);outline-offset:2px}'
     + '.pg[data-err]::after{content:attr(data-err);position:absolute;inset:0;display:flex;align-items:center;justify-content:center;'
     + 'font:12px/1.4 var(--pl-font-sans,system-ui);color:#555}'
     + '.st{font-size:12px;color:var(--pl-color-fg-muted);padding:6px 0}.st:empty{display:none}'
@@ -2105,6 +2114,9 @@
         prev=$("prev"), next=$("next"), zin=$("zin"), zout=$("zout"), zfit=$("zfit");
     var doc=null, task=null, count=0, failed=false, timer=0, slots=[], io=null, zoom=1, cur=1, baseW=612, lastFit=0,
         worker=null, loading=false;
+    // A WINDOWED PDF (#5999) arrives as a window of pages: `off` pages precede it and the whole
+    // document has `tot`. Slots stay window-relative; everything the reader sees is absolute.
+    var off=0, tot=0, asked=false;
     var ZMIN=0.5, ZMAX=4;
     function post(m){ try{ W.parent.postMessage(m, "*"); }catch(_){} }
     function mb(n){ return Math.round(n/1048576)+" MB"; }
@@ -2156,10 +2168,28 @@
       return best;
     }
     function update(){
-      cur=current(); pos.textContent=cur+" / "+count;
-      prev.disabled=cur<=1; next.disabled=cur>=count;
+      cur=current(); var abs=cur+off; pos.textContent=abs+" / "+tot;
+      prev.disabled=abs<=1; next.disabled=abs>=tot;
       zout.disabled=zoom<=ZMIN; zin.disabled=zoom>=ZMAX;
-      stage.setAttribute("aria-label", "PDF page "+cur+" of "+count);
+      stage.setAttribute("aria-label", "PDF page "+abs+" of "+tot);
+    }
+    // Past the window's edge: ask the shell for the window around absolute page `abs` (it
+    // redraws the frame). Once — the frame is replaced.
+    function more(abs){
+      if(asked) return; asked=true;
+      status.textContent="Loading page "+abs+"…"; status.className="st";
+      post({type:"protoArtifact:pdf", state:"window", page:abs});
+    }
+    function step(d){
+      var t=cur+d;
+      if(t<1 && off>0) return more(off);
+      if(t>count && off+count<tot) return more(off+count+1);
+      go(t);
+    }
+    function edge(label, abs){
+      var b=D.createElement("button"); b.type="button"; b.className="more"; b.textContent=label;
+      b.addEventListener("click", function(){ more(abs); });
+      return b;
     }
     function go(n){
       n=Math.max(1, Math.min(count, n)); var s=slots[n-1]; if(!s) return;
@@ -2214,7 +2244,7 @@
         D.head.appendChild(s);
       });
     }
-    async function load(buf, workerSrc){
+    async function load(buf, workerSrc, winFirst, winTotal){
       if(failed || doc || loading) return;
       if(!(buf instanceof ArrayBuffer)) return fail("no file data reached the preview");
       if(buf.byteLength>caps.maxBytes) return fail("the file is over the "+mb(caps.maxBytes)+" preview cap");
@@ -2235,6 +2265,7 @@
         count=doc.numPages||0;
         if(!count) return fail("the PDF has no pages");
         if(count>caps.maxPages) return fail(count+" pages is over the "+caps.maxPages+"-page preview cap");
+        off=Math.max(0, Math.floor(+winFirst||1)-1); tot=Math.max(count+off, Math.floor(+winTotal||0));
         var first=(await doc.getPage(1)).getViewport({scale:1}), ratio=first.height/first.width;
         baseW=first.width;
         clearTimeout(timer);
@@ -2242,24 +2273,28 @@
           var s=e.target.__slot; s.visible=e.isIntersecting;
           if(e.isIntersecting) draw(s); else release(s);
         }); update(); }, {root:box, rootMargin:"600px 0px"});
+        if(off>0) box.appendChild(edge("‹ Pages 1–"+off, off));
         for(var i=1;i<=count;i++){
-          var el=D.createElement("div"); el.className="pg"; el.setAttribute("role", "img"); el.setAttribute("aria-label", "Page "+i);
+          var el=D.createElement("div"); el.className="pg"; el.setAttribute("role", "img"); el.setAttribute("aria-label", "Page "+(i+off));
           var s={n:i, el:el, ratio:ratio, canvas:null, drawnW:0, busy:false, visible:false}; el.__slot=s;
           slots.push(s); size(s); box.appendChild(el); io.observe(el);
         }
+        if(off+count<tot) box.appendChild(edge("Pages "+(off+count+1)+"–"+tot+" ›", off+count+1));
         status.textContent=""; nav.hidden=false; lastFit=fitW(); update();
         // The chip's deep-link page (#4748): the slots are laid out, so scroll to it now. go()
-        // clamps, so a page past the end lands on the last page; page 1 stays at the top.
-        if(cfg.page>1) go(Math.min(cfg.page, count));
-        post({type:"protoArtifact:pdf", state:"rendered", count:count, worker:!!worker});
+        // clamps, so a page past the end lands on the last page; page 1 stays at the top. The page
+        // is absolute — a windowed PDF's window was cut around it, so it lands inside.
+        var rel=(+cfg.page||1)-off;
+        if(rel>1) go(Math.min(rel, count));
+        post({type:"protoArtifact:pdf", state:"rendered", count:count, worker:!!worker, first:off+1, total:tot});
       }catch(e){
         var msg=String((e&&e.message)||e);
         fail(e && e.name==="PasswordException" ? "the PDF is password-protected" : msg.slice(0,200));
       }
     }
 
-    prev.addEventListener("click", function(){ go(cur-1); });
-    next.addEventListener("click", function(){ go(cur+1); });
+    prev.addEventListener("click", function(){ step(-1); });
+    next.addEventListener("click", function(){ step(1); });
     zin.addEventListener("click", function(){ setZoom(zoom*1.25); });
     zout.addEventListener("click", function(){ setZoom(zoom/1.25); });
     zfit.addEventListener("click", function(){ setZoom(1); });
@@ -2271,8 +2306,8 @@
       if(k==="+"||k==="=") { e.preventDefault(); setZoom(zoom*1.25); }
       else if(k==="-"||k==="_") { e.preventDefault(); setZoom(zoom/1.25); }
       else if(k==="0") { e.preventDefault(); setZoom(1); }
-      else if(k==="Home") { e.preventDefault(); go(1); }
-      else if(k==="End") { e.preventDefault(); go(count); }
+      else if(k==="Home") { e.preventDefault(); if(off>0) more(1); else go(1); }
+      else if(k==="End") { e.preventDefault(); if(off+count<tot) more(tot); else go(count); }
     });
     if(W.ResizeObserver){ var rt=0; new ResizeObserver(function(){ clearTimeout(rt); rt=setTimeout(function(){
       if(!doc || Math.abs(fitW()-lastFit)<=2) return;
@@ -2285,7 +2320,7 @@
         Object.keys(m.tokens).forEach(function(k){ if(/^--pl-color-[a-z-]+$/.test(k)) D.documentElement.style.setProperty(k, String(m.tokens[k])); });
         return;
       }
-      if(m.type==="protoArtifact:pdf:data"){ load(m.buf, m.worker); return; }
+      if(m.type==="protoArtifact:pdf:data"){ load(m.buf, m.worker, m.first, m.total); return; }
       if(m.type==="protoArtifact:pdf:error"){ fail(String(m.reason||"the file couldn't be fetched")); }
     });
     if(!L || typeof L.getDocument!=="function" || !L.GlobalWorkerOptions){ fail("the PDF renderer didn't load"); return; }
@@ -2454,6 +2489,7 @@
   // One byte feed serves every in-frame renderer; each kind brings its own caps.
   function feedCaps(kind){ return kind==="pdf" ? PDF_CAPS : kind==="docx" ? DOCX_CAPS : PPTX_CAPS; }
   async function pptxBytes(ctx){
+    if(ctx.kind==="pdf" && ctx.win) return pdfWindowBytes(ctx);
     if(pptxCache.key===ctx.key && pptxCache.buf) return pptxCache.buf;
     var size=+((ctx.v.file||{}).size||0), maxBytes=feedCaps(ctx.kind).maxBytes;
     if(size>maxBytes) throw new Error("the file is over the "+Math.round(maxBytes/1048576)+" MB preview cap");
@@ -2468,6 +2504,25 @@
     var buf=await r.arrayBuffer();
     if(buf.byteLength>maxBytes) throw new Error("the file is over the preview size cap");
     pptxCache={key:ctx.key, buf:buf};
+    return buf;
+  }
+  // A windowed PDF's bytes (#5999): the window of pages around ctx.page, cut and re-checked
+  // server-side, placed by its X-Pdf-First / X-Pdf-Total headers (stored on ctx for the frame).
+  async function pdfWindowBytes(ctx){
+    var page=Math.max(1, Math.floor(+ctx.page||1)), ck=ctx.key+"#"+page;
+    if(pptxCache.key===ck && pptxCache.buf){ ctx.first=pptxCache.first; ctx.total=pptxCache.total; return pptxCache.buf; }
+    var r=await kit.apiFetch("/api/plugins/artifact/artifact/"+encodeURIComponent(ctx.id)+"/pdf-window?version="+(ctx.vi+1)+"&page="+page);
+    if(!r.ok){
+      var lm = linkOf(ctx.v) ? linkStatusMsg(r.status) : "";
+      if(lm){ var le=new Error(lm); le.fallback=true; throw le; }
+      var detail=""; try{ detail=String(((await r.json())||{}).detail||""); }catch(_){}
+      throw new Error(detail || "the pages couldn't be fetched ("+r.status+")");
+    }
+    var buf=await r.arrayBuffer();
+    if(buf.byteLength>PDF_CAPS.maxBytes) throw new Error("the pages are over the preview size cap");
+    ctx.first=Math.max(1, parseInt(r.headers.get("X-Pdf-First"), 10)||1);
+    ctx.total=Math.max(1, parseInt(r.headers.get("X-Pdf-Total"), 10)||1);
+    pptxCache={key:ck, buf:buf, first:ctx.first, total:ctx.total};
     return buf;
   }
   // The pdf.js worker module's SOURCE, for the PDF frame's blob: Worker (see pdfDoc). Fetched
@@ -2503,6 +2558,15 @@
   async function pptxMessage(m){
     var ctx=pptxCtx; if(!ctx || m.type!=="protoArtifact:"+ctx.kind) return;
     if(m.state==="rendered"||m.state==="failed"){ clearTimeout(pptxWatch); return; }
+    // A windowed PDF's frame stepped past its window: redraw it at the page asked for — a fresh
+    // frame (and ctx), so it boots, asks, and gets the window around that page.
+    if(m.state==="window" && ctx.kind==="pdf" && ctx.win){
+      var pg=Math.max(1, Math.floor(+m.page||1)), next=Object.assign({}, ctx, {page:pg});
+      pptxReset(next);
+      var doc=fileCard(ctx.v, undefined, pg);
+      frameNav.set(ctx.embed ? doc+embedSuffix(doc, true) : doc, false);
+      return;
+    }
     if(m.state!=="need") return;
     clearTimeout(pptxWatch);
     pptxWatch=setTimeout(function(){
@@ -2514,6 +2578,7 @@
       var copy=buf.slice(0);  // transfer a copy; the cache keeps the original
       var msg={type:"protoArtifact:"+ctx.kind+":data", buf:copy};
       if(ctx.kind==="pdf") msg.worker=got[1];  // null → the frame's main-thread fallback
+      if(ctx.kind==="pdf" && ctx.win){ msg.first=ctx.first; msg.total=ctx.total; }
       $frame.contentWindow.postMessage(msg, "*", [copy]);
     }catch(err){
       if(pptxCtx!==ctx) return;
@@ -2905,7 +2970,7 @@
     if(key!==lastRendered){
       lastRendered=key;
       pptxReset(a.kind==="file" && (slidesOk(v)||pdfOk(v)||docxOk(v))
-        ? {id:a.id, vi:vi, v:v, key:key, kind:pdfOk(v) ? "pdf" : docxOk(v) ? "docx" : "pptx"} : null);
+        ? {id:a.id, vi:vi, v:v, key:key, kind:pdfOk(v) ? "pdf" : docxOk(v) ? "docx" : "pptx", page:0, win:pdfWin(v), embed:true} : null);
       mediaReset(a, v, vi);
       // SAME builder as the panel; the embed-only tail (height reporter + sizing CSS) is appended
       // AFTER it, so the frame's own doc — its CSP, vendored libs and SRI — is byte-identical.

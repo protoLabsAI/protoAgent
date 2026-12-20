@@ -105,18 +105,30 @@ def test_preflight_refuses_a_password_protected_pdf(monkeypatch, tmp_path):
     assert v == {"render": False, "reason": "the PDF is password-protected"}
 
 
-def test_preflight_refuses_an_oversized_file(monkeypatch, tmp_path):
+def test_preflight_windows_an_oversized_file(monkeypatch, tmp_path):
+    """Over the size cap: a windowed verdict from the page count (#5999); a cut window that is
+    itself over the cap (``windowed=False``) is refused, never windowed again."""
     art = _load(monkeypatch, tmp_path)
     monkeypatch.setattr(art._pdfview, "MAX_BYTES", 100)
-    v = art._pdfview.preflight(_pdf())
+    assert art._pdfview.preflight(_pdf()) == {"render": True, "window": True, "pages": 2}
+    v = art._pdfview.preflight(_pdf(), windowed=False)
     assert v["render"] is False and "preview cap" in v["reason"]
 
 
-def test_preflight_refuses_too_many_pages(monkeypatch, tmp_path):
+def test_preflight_windows_too_many_pages(monkeypatch, tmp_path):
     art = _load(monkeypatch, tmp_path)
     monkeypatch.setattr(art._pdfview, "MAX_PAGES", 2)
-    v = art._pdfview.preflight(_pdf(pages=3))
+    assert art._pdfview.preflight(_pdf(pages=3)) == {"render": True, "window": True, "pages": 3}
+    v = art._pdfview.preflight(_pdf(pages=3), windowed=False)
     assert v == {"render": False, "reason": "3 pages is over the 2-page preview cap", "pages": 3}
+
+
+def test_an_oversized_unreadable_or_locked_file_is_still_refused(monkeypatch, tmp_path):
+    art = _load(monkeypatch, tmp_path)
+    monkeypatch.setattr(art._pdfview, "MAX_BYTES", 10)
+    assert art._pdfview.preflight(_pdf(password="pw")) == {"render": False, "reason": "the PDF is password-protected"}
+    v = art._pdfview.preflight(b"%PDF-1.4 not really a pdf at all")
+    assert v["render"] is False and "couldn't be read" in v["reason"]
 
 
 def test_preflight_refuses_a_decompression_bomb_content_stream(monkeypatch, tmp_path):
@@ -132,7 +144,10 @@ def test_preflight_refuses_a_decompression_bomb_content_stream(monkeypatch, tmp_
 def test_preflight_charges_every_stream_to_one_budget(monkeypatch, tmp_path):
     art = _load(monkeypatch, tmp_path)
     monkeypatch.setattr(art._pdfview, "MAX_TOTAL_BYTES", 50)
-    v = art._pdfview.preflight(_pdf(pages=3, content=b"0 0 m 10 10 l S " * 2))  # 32 bytes a page
+    doc = _pdf(pages=3, content=b"0 0 m 10 10 l S " * 2)  # 32 bytes a page
+    # A whole-document budget: windowed (#5999) — a window is checked against the same budget.
+    assert art._pdfview.preflight(doc) == {"render": True, "window": True, "pages": 3}
+    v = art._pdfview.preflight(doc, windowed=False)
     assert v["render"] is False and "decode to more than" in v["reason"]
 
 
@@ -147,7 +162,8 @@ def test_preflight_refuses_a_giant_image_without_decoding_it(monkeypatch, tmp_pa
 def test_preflight_has_a_wall_clock_budget(monkeypatch, tmp_path):
     art = _load(monkeypatch, tmp_path)
     monkeypatch.setattr(art._pdfview, "MAX_SCAN_SECONDS", -1.0)
-    v = art._pdfview.preflight(_pdf())
+    assert art._pdfview.preflight(_pdf())["window"] is True  # whole-document → windowed (#5999)
+    v = art._pdfview.preflight(_pdf(), windowed=False)
     assert v["render"] is False and "took longer than" in v["reason"]
 
 
@@ -319,7 +335,7 @@ def test_shell_posts_the_sri_checked_worker_source_with_the_bytes(monkeypatch, t
     msg = _js_function(js, "pptxMessage")
     assert 'ctx.kind==="pdf" ? pdfWorkerSource() : null' in msg
     assert "msg.worker=got[1]" in msg
-    assert "load(m.buf, m.worker)" in _js_function(js, "artPdf")
+    assert "load(m.buf, m.worker, m.first, m.total)" in _js_function(js, "artPdf")
 
 
 def _classic_worker(art, src_expr: str) -> dict:

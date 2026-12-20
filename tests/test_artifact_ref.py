@@ -527,7 +527,8 @@ def test_shell_pdf_deep_link_page_reaches_the_viewer(monkeypatch, tmp_path):
     assert "pendingPage=null;  // Consume every select" in js
     assert "if(page>0) cfg.page=page;" in js
     # artPdf jumps to the page once the slots are laid out; go() clamps a too-large page to the last.
-    assert "if(cfg.page>1) go(Math.min(cfg.page, count));" in js
+    # the page is absolute: a windowed PDF (#5999) offsets it into its window of pages
+    assert "var rel=(+cfg.page||1)-off;" in js and "if(rel>1) go(Math.min(rel, count));" in js
 
 
 @pytest.mark.parametrize("page", [1, 46])
@@ -624,7 +625,7 @@ function verIdx(a){return selVer===null ? a.versions.length-1 : selVer;}
 function atNewest(){return true;}
 function saveSel(){} function pptxReset(){} function mediaReset(){} function renderLinks(){} function openMint(){}
 function slidesOk(){return false;} function docxOk(){return false;} function isVideoFile(){return false;}
-function pdfOk(v){return !!v.pdf;}
+function pdfOk(v){return !!v.pdf;} function pdfWin(){return false;}
 function fileCard(v, note, page){return {ts:v.ts, page:page};}
 function select(ver,page){pendingSel={id:'pdf',ver:ver,page:page}; takePendingSel(0); render();}
 render();

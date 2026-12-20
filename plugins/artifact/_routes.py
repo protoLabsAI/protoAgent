@@ -806,6 +806,40 @@ def _build_data_router():
             fh, meta.get("mime") or "application/octet-stream", meta.get("filename") or name, range_header=req_range
         )
 
+    @router.get("/artifact/{art_id}/pdf-window")
+    async def _pdf_window(art_id: str, version: int = 0, page: int = 1):
+        """A WINDOW of pages from a windowed PDF version (#5999) — one over the whole-document
+        preview limits, stamped ``pdf.window`` at save. The panel renders this small PDF instead
+        of the whole file: ``page`` (1-based, clamped) and the pages around it, cut and re-checked
+        by ``_pdfview.window``. Headers ``X-Pdf-First`` (the window's first page number) and
+        ``X-Pdf-Total`` (the document's page count) place it. The bytes come through
+        ``_open_blob``, so a LINKED version gets the same fence + stamp check as a download
+        (403/409). 409 for a version that isn't windowed, 422 when no window passes the checks."""
+        from starlette.concurrency import run_in_threadpool
+
+        from . import _pdfview
+
+        def cut() -> tuple[bytes, int, int]:
+            fh, meta, _name = _open_blob(art_id, version)
+            try:
+                pdf = meta.get("pdf") or {}
+                if pdf.get("render") is not True or pdf.get("window") is not True:
+                    raise HTTPException(409, "this version isn't a windowed PDF — download it from the blob route")
+                data = fh.read()
+            finally:
+                fh.close()
+            try:
+                return _pdfview.window(data, page)
+            except _pdfview.WindowRefused as e:
+                raise HTTPException(422, f"no page preview: {e}") from None
+
+        out, first, total = await run_in_threadpool(cut)
+        return Response(
+            out,
+            media_type="application/pdf",
+            headers={"X-Pdf-First": str(first), "X-Pdf-Total": str(total), "Cache-Control": "no-store"},
+        )
+
     @router.post("/artifact/{art_id}/media-ticket")
     async def _media_ticket(art_id: str, version: int = 0) -> dict:
         """Mint a short-lived ticket for the PUBLIC media route (#4257) — a <video>/<img> can't
