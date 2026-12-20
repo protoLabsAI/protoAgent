@@ -14,8 +14,9 @@ decoded HERE first, through pypdf's bounded filters (``LimitReachedError`` on a 
 a per-stream and a whole-document byte budget and a wall-clock budget: every page's content
 streams, its image and form XObjects (forms recursively), and its embedded font programs.
 Image pixel dimensions are read from the image dictionaries (no decode) and capped per image
-and per page. Password-protected files (no empty user password), unreadable files, page counts
-over the cap and anything over a budget are ``render: False`` with a human reason.
+and per page. Password-protected files (no empty user password), unreadable files and any stream
+or image over its cap are ``render: False`` with a human reason; a file over a WHOLE-DOCUMENT
+limit is windowed instead (below).
 
 The shell mirrors these caps (``PDF_CAPS`` in ``shell.js``, drift-guarded by a test) and the
 frame enforces its own on top: a parse budget, lazy page rendering, and a canvas pixel cap.
@@ -25,8 +26,11 @@ total decoded bytes or the scan time — but otherwise readable is stamped
 ``pdf: {render: True, window: True, pages: n}`` from its page count alone. The panel then never
 gets the whole file: ``window()`` cuts ``WINDOW_PAGES`` pages around the requested one into a small
 PDF and runs THIS preflight on it, so every page drawn passed the same stream, image and time
-budgets, per window instead of per file. A per-stream or per-image refusal (a bomb) is never
-windowed — it stays a refusal.
+budgets, per window instead of per file. Where the whole-file scan ran and found a stream or
+image over its cap (a bomb), that stays a refusal — never windowed. A file over the size or page
+limit is NOT scanned whole at save (that is the point): it is stamped windowed from its page
+count, so a bomb in it is caught when its window is cut, and the panel shows that window's
+refusal (``/pdf-window`` answers 422) instead of drawing anything.
 """
 
 from __future__ import annotations
@@ -193,20 +197,9 @@ def preflight(data: bytes, *, windowed: bool = True) -> dict:
         if windowed:
             return _windowed(data)
         return {"render": False, "reason": f"the file is over the {MAX_BYTES // 1048576} MB preview cap"}
-    try:
-        from pypdf import PdfReader
-    except ImportError:  # pragma: no cover — pypdf is a core dependency
-        return {"render": False, "reason": "the PDF checker isn't installed"}
     pages = None
     try:
-        reader = PdfReader(io.BytesIO(data), strict=False)
-        if reader.is_encrypted:
-            try:
-                ok = reader.decrypt("")
-            except Exception:  # noqa: BLE001
-                ok = 0
-            if not ok:
-                return {"render": False, "reason": "the PDF is password-protected"}
+        reader = _open(data)  # a password-protected file raises _Refuse → refused below
         pages = len(reader.pages)
         if pages == 0:
             return {"render": False, "reason": "the PDF has no pages", "pages": 0}

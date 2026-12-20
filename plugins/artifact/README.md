@@ -351,7 +351,9 @@ A PDF over a WHOLE-DOCUMENT limit — 40 MB, 2000 pages, the 512 MB decode budge
 clock — is stamped `{render: true, window: true, pages: N}` instead (#5999) and renders in
 windows: `GET /api/plugins/artifact/artifact/{id}/pdf-window?version=&page=` cuts 20 pages around
 `page` into a small PDF (fewer if 20 don't fit under 40 MB) and runs the full preflight on that
-window, so every drawn page still passed every budget. The frame numbers pages absolutely
+window, so every drawn page still passed every budget. A file over the size or page limit isn't
+scanned whole at save (its stamp comes from the page count), so a bomb in it is refused when its
+window is cut (422, shown in the panel) rather than at save. The frame numbers pages absolutely
 (`124 / 640`), and stepping past either edge, or the "Pages …" buttons at each end, loads the
 next window. A citation or deep link opens the window that holds its page.
 `PDF_CAPS` in `shell.js` mirrors the caps (drift-guarded); the frame adds a 20 s parse budget and
