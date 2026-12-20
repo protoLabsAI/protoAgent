@@ -158,6 +158,32 @@ def _extract_preview(path: Path, data: bytes, mime: str) -> str:
     return f"(binary file · {mime} · {len(data)} bytes — download to open)"
 
 
+_HTML_EXT = {".html", ".htm"}
+
+
+def is_html(name: str, mime: str) -> bool:
+    """An HTML page by extension or mime — the mirror of the panel's ``previewKind`` "html"."""
+    return Path(name).suffix.lower() in _HTML_EXT or mime.split(";")[0].strip().lower() == "text/html"
+
+
+def html_preflight(data: bytes) -> dict:
+    """The render verdict for an HTML file version: ``{render, reason}``. The panel renders the
+    page (the same sandbox as an ``html`` artifact) ONLY on ``render: True``, from the version's
+    stored ``code`` — so the WHOLE page must be stored there, which the ``max_code_kb`` cap on
+    rendered artifacts bounds. A page over it, or one that isn't UTF-8, keeps the text preview."""
+    limit = _config._max_code_bytes()
+    if len(data) > limit:
+        return {
+            "render": False,
+            "reason": f"the page is {len(data) // 1024} KB, over the {limit // 1024} KB limit for rendered pages",
+        }
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"render": False, "reason": "the page isn't UTF-8 text"}
+    return {"render": True, "reason": ""}
+
+
 def _thumbnail(data: bytes, mime: str) -> str | None:
     """A small base64 PNG data-URI thumbnail for IMAGE files only (Pillow, bundled on the
     desktop runtime via ADR 0092 D1). Office/PDF thumbnails need a rasterizer we don't ship

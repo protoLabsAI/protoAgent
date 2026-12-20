@@ -865,6 +865,8 @@
     if(ext==="pptx" || String(mime||"").toLowerCase()===PPTX_MIME) return "slides";
     if(ext==="pdf" || String(mime||"").toLowerCase()==="application/pdf") return "pdf";
     if(ext==="docx" || String(mime||"").toLowerCase()===DOCX_MIME) return "docx";
+    // An HTML page — the mirror of _preview.is_html (extension, or the stored mime).
+    if(ext==="html" || ext==="htm" || String(mime||"").toLowerCase().split(";")[0].trim()==="text/html") return "html";
     // Inline media (#4257) — the mirror of _media.py's allowlist (drift-guarded by a test): the
     // stored mime wins when it's one of these, else the extension. Literal tables, not globals,
     // so this function stays self-contained.
@@ -962,6 +964,14 @@
     if(previewKind(f.filename, f.mime)!=="docx") return false;
     return !!(f.docx && typeof f.docx==="object" && f.docx.render===true);
   }
+  // Does this version render as a page? ONLY an HTML file whose save stamped `html.render` — the
+  // whole page is then its stored code (_preview.html_preflight). A linked version never does: a
+  // link is reference material the agent didn't produce, so it keeps the text preview.
+  function htmlOk(v){
+    var f=v.file||{};
+    if(previewKind(f.filename, f.mime)!=="html" || linkOf(v)) return false;
+    return !!(f.html && typeof f.html==="object" && f.html.render===true);
+  }
   // ── linked file artifacts (save_file_artifact(link=true), #4370, ADR 0092 D2) ─────────────
   // A LINKED version stores no blob — only a fenced (project, project-relative path) reference
   // (version.link) plus a size/mtime/sha256 stamp; the artifact carries `linked: true`. Its bytes
@@ -1012,6 +1022,8 @@
         : "this version was saved before slide previews; re-save the file to render its slides");
     }
     if((pk==="image"||pk==="video") && !note) return mediaDoc(v, pk);
+    // An HTML page renders exactly as an `html` artifact does (same builder, same sandbox).
+    if(pk==="html" && !note && htmlOk(v)) return srcdoc("html", v.code||"", null);
     var cs=getComputedStyle(document.documentElement);
     function tok(n,d){ return (cs.getPropertyValue(n)||d).trim(); }
     var bg=tok("--pl-color-bg","#0a0a0c"), fg=tok("--pl-color-fg","#ededed"),
@@ -2862,11 +2874,12 @@
   }
   // Which embed sizing a kind gets: FILL (a width-proportional box) for the navigable svg/mermaid
   // viewports, the paged deck/PDF/Word frames, and the scroll-box file cards — none has a content
-  // height to follow; FLOW (size-to-content) for html, markdown, react, charts, and .md previews.
+  // height to follow; FLOW (size-to-content) for html, markdown, react, charts, .md previews and rendered .html pages.
   function embedFill(a, v){
     if(a.kind==="svg" || a.kind==="mermaid") return true;
     if(a.kind!=="file") return false;   // html, markdown, react, vega-lite
-    return previewKind((v.file||{}).filename, (v.file||{}).mime) !== "md";  // .md renders as flowing prose
+    var pk=previewKind((v.file||{}).filename, (v.file||{}).mime);
+    return pk!=="md" && !(pk==="html" && htmlOk(v));  // .md prose and a rendered page FLOW
   }
   // Append the height reporter + its CSS reset to a built frame doc WITHOUT touching the doc the
   // panel builder produced (so there is no second builder and the panel stays byte-identical). The

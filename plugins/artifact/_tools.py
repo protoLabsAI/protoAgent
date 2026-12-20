@@ -348,7 +348,8 @@ def save_file_artifact(
 ) -> str:
     """Save a file you already wrote to disk (.docx/.xlsx/.pptx/.pdf/image/text) into the
     Artifact panel as a VERSIONED download artifact with a typed preview — use it right after a
-    skill writes a document. To render HTML/SVG/React/Markdown/charts, use ``show_artifact``.
+    skill writes a document. To render HTML/SVG/React/Markdown/charts, use ``show_artifact``;
+    an .html page already written to disk renders here too.
     Returns the artifact id.
 
     COMPOSE the file completely, then save ONCE — never revision after revision within a turn
@@ -439,12 +440,13 @@ class _PreparedFile:
     slides: dict | None
     pdf: dict | None
     docx: dict | None
+    html: dict | None
 
     def fields(self) -> dict:
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
 
 
-def _prepare_file(p: Path, too_large=_too_large) -> _PreparedFile | str:
+def _prepare_file(p: Path, too_large=_too_large, renders_html: bool = True) -> _PreparedFile | str:
     """Read ``p`` and build everything a file version stores, or the refusal text. Shared by the
     ``save_file_artifact`` tool and the ``artifact.save_file`` service (#4253), so both get the
     same mime guess, preview, thumbnail and per-type preflights.
@@ -453,6 +455,10 @@ def _prepare_file(p: Path, too_large=_too_large) -> _PreparedFile | str:
     ``_too_large_linked`` (the larger ``max_linked_kb`` cap) for a linked save (#4370). It is
     parameterised rather than duplicated so preview, thumb and the pdf/docx/pptx preflights are
     built identically for a copied and a linked file.
+
+    ``renders_html`` (default on) stamps an HTML page's render verdict and, when it may render,
+    stores the WHOLE page as the preview — the panel renders it from there. A linked save passes
+    False: a link is reference material the agent didn't produce, so it stays a text preview.
 
     The size is checked on the STAT before reading, so an oversize file is refused without
     pulling it into memory, and again on the bytes read (the file may have grown since)."""
@@ -479,8 +485,14 @@ def _prepare_file(p: Path, too_large=_too_large) -> _PreparedFile | str:
     pdf = _pdfview.preflight(data) if _pdfview.is_pdf(p.name, mime) else None
     # A Word document gets the docx renderer's preflight (zip inflation + image pixel budget).
     docx = _docx.preflight(data) if _docx.is_docx(p.name, mime) else None
+    # An HTML page renders in the panel like an html artifact (the agent wrote a page too big to
+    # send inline, then saved the file): the panel renders from the stored text, so a page that
+    # may render keeps ALL of it rather than the clipped preview.
+    html = _preview.html_preflight(data) if renders_html and _preview.is_html(p.name, mime) else None
+    if html and html["render"]:
+        preview = data.decode("utf-8")
     ext = p.suffix.lower().lstrip(".") or "bin"
-    return _PreparedFile(p.name, data, mime, preview, thumb, ext, slides, pdf, docx)
+    return _PreparedFile(p.name, data, mime, preview, thumb, ext, slides, pdf, docx, html)
 
 
 def _file_meta(
@@ -491,6 +503,7 @@ def _file_meta(
     slides: dict | None,
     pdf: dict | None,
     docx: dict | None,
+    html: dict | None = None,
 ) -> dict:
     """The ``file`` metadata a file version stores ({mime, filename, size, thumb} + any per-type
     preflight). Shared by the copied (``_save_file``) and linked (``_save_linked``) saves so both
@@ -502,6 +515,8 @@ def _file_meta(
         meta["pdf"] = pdf
     if docx is not None:
         meta["docx"] = docx
+    if html is not None:
+        meta["html"] = html
     return meta
 
 
@@ -518,6 +533,7 @@ def _save_file(
     slides: dict | None = None,
     pdf: dict | None = None,
     docx: dict | None = None,
+    html: dict | None = None,
     session_id: str = "",
     page: int = 0,
 ) -> tuple[str, tuple[str, int, str] | None]:
@@ -548,7 +564,7 @@ def _save_file(
     blob_file.parent.mkdir(parents=True, exist_ok=True)
     blob_file.write_bytes(data)
 
-    file_meta = _file_meta(filename, mime, len(data), thumb, slides, pdf, docx)
+    file_meta = _file_meta(filename, mime, len(data), thumb, slides, pdf, docx, html)
     accepted_page, _, page_note = _ref.page_hint(file_meta, "file", page)
     if art is None:
         nv = _store._new_version(preview, extra={"file": file_meta, "blob": blob_name})
@@ -573,9 +589,15 @@ def _save_file(
         _stamp_ref(art, session_id)
         v = _store._commit_version(store, art, preview, extra={"file": file_meta, "blob": blob_name})
     kb = len(data) // 1024
+    if html and html["render"]:
+        shown = "rendered as a page, with a Download button"
+    elif html:
+        shown = f"as a text preview, not a rendered page ({html['reason']}), with a Download button"
+    else:
+        shown = "with a preview and a Download button"
     return (
         f"Saved file artifact {art_id} → v{v}: {filename} ({mime}, {kb} KB) — now in the "
-        f"Artifact panel with a preview and a Download button."
+        f"Artifact panel {shown}."
         + page_note
     ), (art_id, v, _ref.ref_tail(art, page=accepted_page))
 
@@ -646,7 +668,7 @@ def _save_linked_artifact(p: Path, path: str, project: str, title: str, session_
             f"linked. Pass a path inside a project, or save it without link=True to copy its bytes."
         )
     proj_name, rel = found
-    prepared = _prepare_file(p, too_large=_too_large_linked)
+    prepared = _prepare_file(p, too_large=_too_large_linked, renders_html=False)
     if isinstance(prepared, str):
         return prepared
     link = _link_meta(p, proj_name, rel, prepared.data)
@@ -668,6 +690,7 @@ def _save_linked(
     slides: dict | None = None,
     pdf: dict | None = None,
     docx: dict | None = None,
+    html: dict | None = None,
     session_id: str = "",
     page: int = 0,
 ) -> str:
