@@ -358,7 +358,8 @@ def save_file_artifact(
     ``path``: relative to a filesystem project (pass ``project`` when several have it) or
     absolute; an absolute path with ``project`` must lie inside that project, so for a file
     anywhere else leave ``project`` empty. ``artifact_id`` saves a new revision (v2, v3…) of that
-    artifact instead of a new entry.
+    artifact instead of a new entry. Without it, a file that is already an artifact, unchanged,
+    reuses that artifact (no duplicate).
 
     ``link=True`` links reference material you did NOT produce in place, without copying; it must
     be inside a registered project. A linked artifact is READ-ONLY with no versions — never pass
@@ -392,6 +393,8 @@ def save_file_artifact(
     )
     if refusal:
         return refusal
+    if not artifact_id and (reused := _reuse_saved(p, project, link, page, _chat_session(state))) is not None:
+        return reused
     if link:
         return _save_linked_artifact(p, path, project, title, _chat_session(state), page=page)
     prepared = _prepare_file(p)
@@ -401,6 +404,108 @@ def save_file_artifact(
         **prepared.fields(), title=title, artifact_id=artifact_id, session_id=_chat_session(state), page=page
     )
     return msg + _save_nudge(saved[0]) + saved[2] if saved else msg
+
+
+# ── the same file saved again → the artifact it already is ───────────────────────────
+# Agents re-saved (or re-linked) a PDF they had already saved just to point at a page — the
+# job of cite_artifact (#4761) — and every such save added a duplicate artifact (warBoss and
+# cliffNotes, 2026-12). A save with no artifact_id of a file that is ALREADY an artifact now
+# reuses that artifact: read-only, like cite_artifact — no new entry, no new version.
+
+
+def _sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _same_saved(store: dict, p: Path, project: str, link: bool) -> dict | None:
+    """The artifact whose LATEST version already holds exactly this file, or None.
+
+    Linked: the same (project, project-relative path) with the same size, mtime and sha256 —
+    the stamp the serve path checks (``_open_linked``), so a file rewritten since it was linked,
+    even with identical bytes, gets a new, servable link instead of one that answers 409. Copied: a copied file artifact whose
+    latest version has the same filename and size and byte-identical blob. Candidates are
+    matched on the cheap fields first, so the file is hashed only when one exists."""
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    size = st.st_size
+    where = None
+    if link:
+        where = _project_for(_links._registry(), p, prefer=project)
+        if where is None:
+            return None
+    digest = ""
+    for art in store.get("artifacts") or []:
+        if not _store._is_file(art) or not art.get("versions"):
+            continue
+        v = art["versions"][-1]
+        meta = v.get("file") or {}
+        if link:
+            ln = v.get("link") or {}
+            if art.get("linked") is not True or (ln.get("project"), ln.get("path")) != (
+                where[0],
+                Path(where[1]).as_posix(),
+            ):
+                continue
+            if ln.get("size") != size or ln.get("mtime_ns") != st.st_mtime_ns:
+                continue
+            try:
+                digest = digest or _sha256_file(p)
+            except OSError:
+                return None  # unreadable now: the save path reports it
+            if ln.get("sha256") == digest:
+                return art
+        else:
+            if art.get("linked") is True or meta.get("filename") != p.name or meta.get("size") != size:
+                continue
+            blob = _store._blob_path(art["id"], v.get("blob") or "")
+            try:
+                if blob.is_file() and _sha256_file(blob) == (digest := digest or _sha256_file(p)):
+                    return art
+            except OSError:
+                continue
+    return None
+
+
+@_store.serialized
+def _stamp_reused(art_id: str, session_id: str) -> dict | None:
+    """Stamp the calling chat on a reused artifact, as every save does (#4138): its chip goes
+    out in this chat, so eviction must keep it while the chat exists. Writes only when the stamp
+    is new. Returns the artifact as stored, or None if it was deleted meanwhile."""
+    store = _store._read_store()
+    art = _store._find(store, art_id)
+    if art is None:
+        return None
+    before = list(art.get("chat_sessions") or [])
+    _stamp_ref(art, session_id)
+    if list(art.get("chat_sessions") or []) != before:
+        _store._write_store(store)
+    return art
+
+
+def _reuse_saved(p: Path, project: str, link: bool, page: int, session_id: str = "") -> str | None:
+    """The reply for a save of a file that is already an artifact, or None to save as usual.
+    The match (which may hash a big file) runs OUTSIDE the store lock; only the stamp takes it."""
+    found = _same_saved(_store._read_store(), p, project, link)
+    if found is None:
+        return None
+    art = _stamp_reused(found["id"], session_id)
+    if art is None:
+        return None
+    pos = len(art["versions"])
+    accepted_page, _refusal, note = _ref.page_hint(art["versions"][-1].get("file"), "file", page)
+    title = art.get("title") or p.name
+    return (
+        f"{p.name} is already artifact {art['id']} ({title}, v{pos}), unchanged — reused it; "
+        f"nothing new was saved{note}. To point at a page of a PDF that's already an artifact, "
+        f"call cite_artifact(artifact_id, page) instead of saving it again."
+        + _ref.ref_tail(art, page=accepted_page, version_pos=pos)
+    )
 
 
 def _too_large(size: int) -> str:
