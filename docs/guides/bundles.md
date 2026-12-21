@@ -26,8 +26,9 @@ plugins:
   - { id: my_board,  url: https://github.com/o/board-plugin,  ref: v0.3.0 }
   - { id: my_view,   url: https://github.com/o/view-plugin,   ref: v0.1.2 }
 enabled: [delegates, my_board]   # curated turn-on subset (empty = all members)
-config:                          # per-plugin DEFAULTS — operator values always win
+config:                          # DEFAULTS for plugin AND core sections — operator values always win
   my_board: { columns: 4 }
+  chat: { show_starter_prompts: false }   # a core section, seeded the same way
 mcp:                             # MCP servers to seed, catalog-shaped (#2011)
   - template: { name: github, transport: http, url: "https://api.githubcopilot.com/mcp/",
                 headers: { Authorization: "Bearer ${token}" } }
@@ -90,6 +91,44 @@ rooted at the checkout's parent with `allow: [github.com/<owner>/<name>]` — ex
 the typed repo, so `onboard_project` resolves it idempotently and nothing wider is
 clonable until the operator widens the allowlist. Keys under core sections (`model`,
 `plugins`, `projects`, `egress`, …) can't be declared as inputs at all.
+
+**`config:`** is a map of top-level config sections to recommended defaults. It seeds
+**core sections** (such as `chat:`) as well as plugin sections (keyed by plugin id).
+On a new agent, every section is applied as defaults only, leaf by leaf. A key the
+operator has already set is never overwritten, so operator values always win.
+
+### Default chat suggestions
+
+An empty chat shows "Try one of these" starter suggestions. A bundle can turn them
+off or replace them with its own list through the core `chat:` section.
+
+Turn them off:
+
+```yaml
+config:
+  chat:
+    show_starter_prompts: false
+```
+
+Replace them with your own:
+
+```yaml
+config:
+  chat:
+    starter_prompts:
+      - { label: "Triage the board", prompt: "Walk the board and tell me what's blocked." }
+      - label: "Draft a release note"
+        prompt: "Summarise what merged since the last tag as a release note."
+        note: "Reads the git history"   # optional
+```
+
+- Each entry needs a `label` and a `prompt`. `note` is optional. Entries missing a
+  `label` or `prompt` are dropped with a warning.
+- The list is capped at **8** entries; extra entries are dropped.
+- An empty list (`starter_prompts: []`) shows no suggestions. Leave the key out to
+  keep the built-in defaults.
+- These are defaults: operator values always win, and the operator can change both
+  later in **Settings ▸ Behavior ▸ Starter prompts**.
 
 ## Install one
 

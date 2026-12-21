@@ -463,6 +463,46 @@ def test_apply_bundle_config_defaults_seeds_unset_keys(root):
     assert doc["board"] == {"theme": "dark"}  # brand-new section seeded
 
 
+def test_apply_bundle_config_defaults_seeds_core_chat_starter_prompts(root):
+    """A bundle's `config:` seeds CORE sections too: `chat.starter_prompts` /
+    `chat.show_starter_prompts` reach a new agent's config as defaults, an operator-preset
+    chat value is kept, and the result parses into the LangGraphConfig chat fields."""
+    import json
+
+    from graph.config import LangGraphConfig
+
+    prompts = [
+        {"label": "Triage the board", "prompt": "Walk the board and tell me what's blocked."},
+        {"label": "Draft a release note", "prompt": "Summarise what merged.", "note": "Reads git history"},
+    ]
+    lock = {"bundles": [{"id": "stack", "config": {"chat": {"show_starter_prompts": False, "starter_prompts": prompts}}}]}
+
+    # Fresh workspace — both keys are seeded.
+    ws = root / "fresh"
+    cfg = _seed_config(ws)
+    (ws / "plugins.lock").write_text(json.dumps(lock))
+    overlay = manager._apply_bundle_config_defaults(cfg, ws / "plugins.lock")
+    assert overlay == {"chat": {"show_starter_prompts": False, "starter_prompts": prompts}}
+    doc = yaml.safe_load(cfg.read_text())
+    assert doc["chat"] == {"show_starter_prompts": False, "starter_prompts": prompts}
+    parsed = LangGraphConfig.from_dict(doc)
+    assert parsed.chat_show_starter_prompts is False
+    assert parsed.chat_starter_prompts == prompts
+
+    # Operator pre-set the toggle on — it wins; the bundle's list still fills the gap.
+    ws = root / "preset"
+    cfg = _seed_config(ws)
+    cfg.write_text(cfg.read_text() + "chat:\n  show_starter_prompts: true\n")
+    (ws / "plugins.lock").write_text(json.dumps(lock))
+    overlay = manager._apply_bundle_config_defaults(cfg, ws / "plugins.lock")
+    assert overlay == {"chat": {"starter_prompts": prompts}}
+    doc = yaml.safe_load(cfg.read_text())
+    assert doc["chat"] == {"show_starter_prompts": True, "starter_prompts": prompts}
+    parsed = LangGraphConfig.from_dict(doc)
+    assert parsed.chat_show_starter_prompts is True
+    assert parsed.chat_starter_prompts == prompts
+
+
 def test_apply_bundle_config_defaults_noop_without_config(root):
     """A bundle with no `config:` block (or a missing lock) writes nothing."""
     import json
