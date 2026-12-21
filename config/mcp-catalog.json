@@ -134,9 +134,8 @@
       "id": "healthvietnam",
       "name": "Health Vietnam",
       "category": "Research",
-      "tagline": "Read-only clinical guides, WHO Asia-Pacific/clinical calculators and 15-language medical directory (zero-auth).",
+      "tagline": "Zero-auth read-only educational health guides, 60 clinical calculators, 52 quiz methodologies & 12 MCP tools across 8 live languages (not medical advice).",
       "docs": "https://github.com/healthvietnam/healthvietnam.com",
-      "official": true,
       "template": {
         "name": "healthvietnam",
         "transport": "http",
