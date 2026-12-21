@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.271.0] - 2026-12-21
+
+### Added
+- **Engineer can write and verify code alongside you (#6003).** Explore projects, edit multiple files, share selections with chat and compare a draft with changes on disk. Existing Engineers can preview the new pair-programming preset in Personality before saving.
+
 ## [0.270.2] - 2026-12-20
 
 ### Changed

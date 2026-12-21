@@ -1,1 +1,0 @@
-- **Engineer can write and verify code alongside you.** Explore projects, edit multiple files, share selections with chat and compare a draft with changes on disk. Existing Engineers can preview the new pair-programming preset in Personality before saving.
