@@ -82,7 +82,7 @@ class NotARegularFile(OSError):
 _BINARY_SNIFF_BYTES = 8192
 
 
-def open_regular(path: Path) -> BinaryIO:
+def open_regular(path: Path, *, dir_fd: int | None = None) -> BinaryIO:
     """Open ``path`` for binary reading, refusing anything but a regular file.
 
     Checks the OPENED descriptor, not the path, so a file swapped for a FIFO or a symlink
@@ -92,7 +92,7 @@ def open_regular(path: Path) -> BinaryIO:
     must say ``S_ISREG``. Flags a platform lacks (Windows) are simply omitted.
     """
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags)
+    fd = os.open(path, flags, dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise NotARegularFile(f"not a regular file: {path}")

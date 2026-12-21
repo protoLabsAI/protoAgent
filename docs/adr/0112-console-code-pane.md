@@ -356,6 +356,9 @@ granted. Terminal opens the installed plugin through its own surface.
 - `POST /api/fs/file` requires project write permission, a canonical relative path
   and a matching revision under the same process lock as agent edits. The server
   uses the atomic file writer and publishes `fs.changed` with source `operator`.
+  Read, explore and save pin the parent directory during I/O. POSIX operations
+  walk from the root with no-follow directory descriptors and use relative names.
+  Windows holds directory handles without delete sharing and rejects reparse points.
   A stale base returns 409. Explicit creation uses an exclusive empty-file open.
   There is no force save, delete or staging route. An external process can still
   race the final comparison and replacement. Live changes never replace dirty

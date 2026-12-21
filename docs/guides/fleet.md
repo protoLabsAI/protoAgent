@@ -146,8 +146,10 @@ you save. Start a fresh chat to leave earlier coaching instructions behind.
    send it. Unsaved code is marked as a draft.
 4. Open **Terminal** for the bundle's shell and **Diff** to review changes on disk.
    If another editor or the agent changes a file you are editing, **Compare** shows
-   the disk version against your draft. **Keep draft for editing** lets you merge
-   the changes by hand before saving. **Reload disk** asks before discarding the draft.
+   the disk version against your draft. Merge any changes you want in the editor while
+   the comparison is open. Select **Keep draft for editing** to accept the new disk
+   version as your baseline, then save. **Copy draft** preserves a copy if the file
+   becomes read-only. **Reload disk** asks before discarding your edits.
 
 See [Code pane settings](../reference/configuration.md#filesystem) and the
 [Engineer skill pack](https://github.com/protoLabsAI/protoAgent/tree/main/plugins/engineer).

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from tools.fs_secrets import is_secret_path
@@ -42,6 +43,45 @@ def revision(target: Path, text: str) -> str | None:
     return hashlib.sha256(os.fsencode(target) + b"\0" + data).hexdigest()
 
 
+@contextmanager
+def pinned_directory(directory: Path):
+    """Keep a concurrent directory-to-link swap from redirecting a fenced operation."""
+    if not directory.is_absolute() or ".." in directory.parts:
+        raise ValueError("Expected a resolved directory.")
+    if os.name == "nt":
+        # Windows has no dir_fd. Hold each directory without FILE_SHARE_DELETE
+        # so it cannot be renamed out from under subsequent pathname operations.
+        import _winapi
+        import stat
+
+        with ExitStack() as stack:
+            current = Path(directory.anchor)
+            for part in directory.parts[1:]:
+                current /= part
+                # Zero access, share read/write, OPEN_EXISTING. BACKUP_SEMANTICS
+                # opens directories and OPEN_REPARSE_POINT opens a junction itself.
+                handle = _winapi.CreateFile(
+                    str(current), 0, 3, _winapi.NULL, _winapi.OPEN_EXISTING, 0x02200000, _winapi.NULL,
+                )
+                stack.callback(_winapi.CloseHandle, handle)
+                info = current.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise OSError("Directory changed during file operation.")
+            yield None
+        return
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(directory.anchor, flags)
+    try:
+        for part in directory.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def save_document(root: Path, target: Path, text: str, base: str | None) -> str:
     """Create an empty file exclusively, or update an unchanged document under the agent lock."""
     rel = target.relative_to(root).as_posix()
@@ -54,28 +94,29 @@ def save_document(root: Path, target: Path, text: str, base: str | None) -> str:
             "up to 2 MiB, 20,000 lines and 2,000 characters per line.",
         )
     conflict = WorkspaceError(409, "conflict", "The file changed on disk. Compare your draft before reloading.")
-    with _edit_lock(target):
+    with _edit_lock(target), pinned_directory(target.parent) as parent:
+        leaf = target if parent is None else Path(target.name)
         if target.resolve() != target:
             raise conflict
         if base is None:
             if text:
                 raise WorkspaceError(400, "bad_request", "Create an empty file before editing it.")
             try:
-                with target.open("xb"):
-                    pass
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                os.close(os.open(leaf, flags, 0o666, dir_fd=parent))
             except FileExistsError as exc:
                 raise WorkspaceError(409, "exists", "A file already exists at this path.") from exc
             except FileNotFoundError as exc:
                 raise WorkspaceError(400, "bad_path", "Choose an existing folder.") from exc
         else:
             try:
-                with open_regular(target) as fh:
+                with open_regular(leaf, dir_fd=parent) as fh:
                     data = fh.read(MAX_RESPONSE_BYTES + 1)
                 if len(data) > MAX_RESPONSE_BYTES or revision(target, data.decode("utf-8")) != base:
                     raise conflict
             except (FileNotFoundError, UnicodeDecodeError) as exc:
                 raise conflict from exc
-            _write_text_verbatim(target, text)
+            _write_text_verbatim(leaf, text, dir_fd=parent)
     return new
 
 
@@ -93,20 +134,21 @@ def explore(root: Path, folder: Path, query: str) -> dict:
         directory = pending.pop()
         if directory.resolve() != directory:
             continue
-        try:
-            entries = os.scandir(directory)
-        except OSError:
-            if directory == folder:
-                raise
-            continue
-        with entries:
+        with ExitStack() as stack:
+            try:
+                parent = stack.enter_context(pinned_directory(directory))
+                entries = stack.enter_context(os.scandir(directory if parent is None else parent))
+            except (OSError, ValueError):
+                if directory == folder:
+                    raise
+                continue
             for entry in entries:
                 visited += 1
                 if visited > 25_000 or remaining <= 0 or time.monotonic() > deadline or len(rows) >= limit:
                     truncated = True
                     pending.clear()
                     break
-                path = Path(entry.path)
+                path = directory / entry.name
                 rel = path.relative_to(root).as_posix()
                 if hidden(rel) or entry.is_symlink() or not _valid_utf8(rel):
                     continue
@@ -122,7 +164,8 @@ def explore(root: Path, folder: Path, query: str) -> dict:
                     elif needle in rel.casefold():
                         rows.append({"path": rel, "kind": "file"})
                     elif entry.stat(follow_symlinks=False).st_size <= MAX_RESPONSE_BYTES and path.resolve() == path:
-                        with open_regular(path) as fh:
+                        leaf = path if parent is None else Path(entry.name)
+                        with open_regular(leaf, dir_fd=parent) as fh:
                             data = fh.read(MAX_RESPONSE_BYTES + 1)
                         remaining -= len(data)
                         if b"\0" in data:

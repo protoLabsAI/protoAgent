@@ -33,7 +33,7 @@ import { useIsMobile } from "../lib/useIsMobile";
 import { openView } from "../app/palette/nav";
 import { useSurfaceFrame } from "../shell/SurfaceFrame";
 import { useUI } from "../state/uiStore";
-import { dirty, fileId, useBuffers } from "./buffers";
+import { closeBuffer, dirty, fileId, useBuffers } from "./buffers";
 import { Explorer, FileTabs } from "./Explorer";
 import { refLabel } from "./codeRef";
 import { hasHunks, newLineForOld, splitPatch, type PatchFile } from "./diffParse";
@@ -271,6 +271,8 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
   useEffect(() => {
     if (hasDraft || !data?.path || data.path === current.path || data.project !== current.project) return;
     qc.setQueryData(fileKey({ ...current, path: data.path }, seq, activePage), data);
+    // The canonical tab may already have its own draft. Remove only the clean alias.
+    closeBuffer(fileId(current));
     canonicalizeRef(current.project, current.path, data.path);
   }, [data, current, seq, activePage, qc, hasDraft]);
 

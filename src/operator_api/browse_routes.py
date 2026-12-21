@@ -207,6 +207,7 @@ def register_browse_routes(app) -> None:
         import os
 
         from tools.fs_secrets import is_secret_path
+        from tools.code_workspace import hidden, pinned_directory, revision
         from tools.fs_view import NotARegularFile, guess_language, open_regular, read_window, sniff_binary
 
         try:
@@ -228,7 +229,8 @@ def register_browse_routes(app) -> None:
         # file — a FIFO would block the worker forever, and a path swapped for a symlink
         # after `_fence` resolved it must not be followed.
         try:
-            fh = open_regular(target)
+            with pinned_directory(target.parent) as parent:
+                fh = open_regular(target if parent is None else Path(target.name), dir_fd=parent)
         except NotARegularFile as exc:
             raise _fs_error(400, "not_a_file", f"not a file: {path}") from exc
         except FileNotFoundError as exc:
@@ -256,8 +258,6 @@ def register_browse_routes(app) -> None:
             except ValueError as exc:
                 raise _fs_error(400, "bad_range", str(exc)) from exc
         if proj.write and start == 1 and end is None and not win.truncated:
-            from tools.code_workspace import hidden, revision
-
             if not hidden(rel) and (token := revision(target, win.text)):
                 base["revision"] = token
         return {

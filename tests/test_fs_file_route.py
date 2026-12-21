@@ -385,3 +385,33 @@ def test_explorer_skips_links_and_save_refuses_retargeted_file(writable, proj):
     result = writable.get("/api/fs/explore?project=repo&path=src").json()
     assert result["entries"] == []
     assert _save(writable, path, "oops", revision=token).status_code == 403
+
+
+@_needs_symlinks
+def test_save_stays_in_pinned_folder_if_parent_is_swapped(writable, proj, monkeypatch):
+    from tools import code_workspace
+
+    path = "src/app.py"
+    base = _get(writable, path).json()["revision"]
+    outside = proj.parent / "outside"
+    outside.mkdir()
+    (outside / "app.py").write_bytes(b"untouched")
+    write = code_workspace._write_text_verbatim
+
+    def swap_then_write(*args, **kwargs):
+        (proj / "src").rename(proj / "original")
+        (proj / "src").symlink_to(outside, target_is_directory=True)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(code_workspace, "_write_text_verbatim", swap_then_write)
+    _save(writable, path, "edited", revision=base)
+    assert (outside / "app.py").read_bytes() == b"untouched"
+    assert list(outside.iterdir()) == [outside / "app.py"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can limit the total path length")
+def test_can_save_near_maximum_filename(writable, proj):
+    name = "x" * 250
+    base = _save(writable, name, create=True).json()["revision"]
+    assert _save(writable, name, "edited", revision=base).status_code == 200
+    assert (proj / name).read_bytes() == b"edited"

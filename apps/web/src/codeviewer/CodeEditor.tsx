@@ -103,6 +103,9 @@ export default function CodeEditor({ current, seq, disk, reload }: Props) {
       // Typing may continue during the request. Advance the base only to what was sent.
       const base = { ...start.base, text, revision: result.revision };
       const prefix = fileQueryPrefix(project, path);
+      // Cancel even initial loads of tabs reopened mid-save. Otherwise an old
+      // response can arrive after the buffer becomes clean and replace its text.
+      await qc.cancelQueries({ queryKey: prefix });
       qc.setQueriesData<FsFile>({ queryKey: prefix }, (old) => old?.revision === revision ? base : old);
       putBuffer(id, { ...useBuffers.getState().files[id], saving: false, original: start.state.doc, base });
       void qc.invalidateQueries({ queryKey: prefix });

@@ -49,6 +49,8 @@ const scrollIntoView = HTMLElement.prototype.scrollIntoView;
 
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  // jsdom has no layout engine. CodeMirror measures its text on the next frame.
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -69,6 +71,7 @@ afterEach(() => {
   useBuffers.setState({ files: {}, tabs: [] });
   HTMLElement.prototype.scrollIntoView = scrollIntoView;
   vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
