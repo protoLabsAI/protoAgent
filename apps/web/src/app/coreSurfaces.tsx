@@ -18,7 +18,7 @@ export const CORE_SURFACES: CoreSurface[] = [
   // Memory inspector (ADR 0069 D7): the delivery-layer audit surface — session-summary
   // digest sources, hot memory, and the per-turn injection record.
   { id: "memory", label: "Memory", icon: <Brain size={18} /> },
-  // The code pane (ADR 0112): a read-only file + diff viewer beside chat. Right dock by
+  // The code pane (ADR 0112): a project editor + diff viewer beside chat. Right dock by
   // default; codeviewer/open.ts keeps it off whichever dock holds chat.
   { id: "code", label: "Code", icon: <FileCode2 size={18} /> },
   // Settings moved off the rail into a utility-bar pill (2026-06 consolidation) → the

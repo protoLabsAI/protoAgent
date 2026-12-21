@@ -348,7 +348,7 @@ def test_design_system_preset_is_pure_persona() -> None:
 
 
 def test_engineer_archetype_row() -> None:
-    """The Engineer archetype (a hands-on navigator coding agent) ships as a standard
+    """The Engineer archetype (a pair-programming partner) ships as a standard
     picker row backed by the engineer-archetype bundle: unique id, a `soul_preset` that
     resolves to a really-bundled file, the in-tree `engineer` skill pack its persona
     leans on, and `custom` still LAST."""

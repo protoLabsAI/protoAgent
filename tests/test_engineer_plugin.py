@@ -1,7 +1,7 @@
-"""Engineer plugin — the navigator skill pack behind the Engineer archetype.
+"""Engineer plugin — the pair-programming skill pack behind the Engineer archetype.
 
 Prompt-only, so the tests pin its whole contract: the manifest parses and ships OFF
-(these skills make an agent hold back and ask — wrong for an autonomous persona),
+(enabled by the Engineer bundle),
 ``register()`` contributes exactly one skill dir, every bundled SKILL.md is
 loader-valid and agent-retrievable (the persona reaches for them on its own), no
 skill name collides with another bundled plugin's, and the soul preset that leans on
@@ -24,7 +24,7 @@ EXPECTED_SKILLS = {"repo-onboard", "debug-loop"}
 def test_manifest_parses_ships_off_and_declares_prompt_only():
     data = yaml.safe_load((ROOT / "protoagent.plugin.yaml").read_text(encoding="utf-8"))
     assert data["id"] == "engineer"
-    assert data["enabled"] is False, "navigator skills must stay opt-in — the archetype bundle enables them"
+    assert data["enabled"] is False, "Engineer skills must stay opt-in — the archetype bundle enables them"
     assert data["version"]
     assert data["min_protoagent_version"]
     assert data["capabilities"] == {"network": [], "filesystem": "none"}

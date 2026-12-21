@@ -319,3 +319,124 @@ def test_non_numeric_range_is_bad_range_not_422(client, params):
 def test_blank_range_params_mean_defaults(client):
     body = _get(client, "src/app.py", start="", end="").json()
     assert (body["start"], body["end"]) == (1, 3)
+
+
+@pytest.fixture
+def writable(client, proj, monkeypatch):
+    monkeypatch.setattr(STATE.graph_config, "filesystem_projects", [{"name": "repo", "path": str(proj), "write": True}])
+    return client
+
+
+def _save(client, path, text="", **kwargs):
+    return client.post("/api/fs/file", json={"project": "repo", "path": path, "text": text, **kwargs})
+
+
+def test_create_and_save_rejects_stale_tabs(writable, proj):
+    path = "src/new.py"
+    created = _save(writable, path, create=True)
+    assert created.status_code == 200
+    assert _save(writable, path, create=True).status_code == 409
+    first = _get(writable, path).json()["revision"]
+    saved = _save(writable, path, "a\r\nb\r\n", revision=first)
+    assert saved.status_code == 200
+    assert saved.json()["revision"] == _get(writable, path).json()["revision"]
+    assert _save(writable, path, "stale", revision=first).status_code == 409
+    assert (proj / path).read_bytes() == b"a\r\nb\r\n"
+
+
+def test_read_only_and_disabled_cannot_save(client, monkeypatch):
+    assert _save(client, "src/app.py", revision="bad").status_code == 403
+    monkeypatch.setattr(STATE.graph_config, "filesystem_code_pane", False)
+    assert _save(client, "new", create=True).status_code == 404
+    assert client.get("/api/fs/explore?project=repo").status_code == 404
+
+
+@pytest.mark.parametrize("path,status", [("../outside.txt", 400), (".env", 403), (".git/config", 403), ("missing/a", 400)])
+def test_create_is_fenced(writable, path, status):
+    assert _save(writable, path, create=True).status_code == status
+
+
+@pytest.mark.parametrize("data", [b"bad\xff", b"\x00", b"a\r\nb\n", b"x" * (MAX_LINE_CHARS + 1)])
+def test_lossy_previews_never_authorize_replacement(writable, proj, data):
+    path = "src/app.py"
+    first = _get(writable, path).json()["revision"]
+    (proj / path).write_bytes(data)
+    assert "revision" not in _get(writable, path).json()
+    assert _save(writable, path, "replacement", revision=first).status_code == 409
+    assert (proj / path).read_bytes() == data
+
+
+def test_explorer_searches_paths_and_lines_inside_project(writable):
+    def explore(**params):
+        return writable.get("/api/fs/explore", params={"project": "repo", **params}).json()
+
+    assert explore()["entries"] == [{"path": "src", "kind": "dir"}, {"path": ".env.example", "kind": "file"}]
+    assert explore(query="TWO")["entries"] == [{"path": "src/app.py", "kind": "file", "line": 2, "preview": "two"}]
+    assert explore(query="app.py")["entries"] == explore(path="src")["entries"]
+    assert not explore(query="hunter2")["entries"]
+
+
+@_needs_symlinks
+def test_explorer_skips_links_and_save_refuses_retargeted_file(writable, proj):
+    path = "src/app.py"
+    token = _get(writable, path).json()["revision"]
+    (proj / path).unlink()
+    (proj / path).symlink_to(proj / ".env")
+    result = writable.get("/api/fs/explore?project=repo&path=src").json()
+    assert result["entries"] == []
+    assert _save(writable, path, "oops", revision=token).status_code == 403
+
+
+@_needs_symlinks
+def test_save_stays_in_pinned_folder_if_parent_is_swapped(writable, proj, monkeypatch):
+    from tools import code_workspace
+
+    path = "src/app.py"
+    base = _get(writable, path).json()["revision"]
+    outside = proj.parent / "outside"
+    outside.mkdir()
+    (outside / "app.py").write_bytes(b"untouched")
+    write = code_workspace._write_text_verbatim
+
+    def swap_then_write(*args, **kwargs):
+        (proj / "src").rename(proj / "original")
+        (proj / "src").symlink_to(outside, target_is_directory=True)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(code_workspace, "_write_text_verbatim", swap_then_write)
+    _save(writable, path, "edited", revision=base)
+    assert (outside / "app.py").read_bytes() == b"untouched"
+    assert list(outside.iterdir()) == [outside / "app.py"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can limit the total path length")
+def test_can_save_near_maximum_filename(writable, proj):
+    name = "x" * 250
+    base = _save(writable, name, create=True).json()["revision"]
+    assert _save(writable, name, "edited", revision=base).status_code == 200
+    assert (proj / name).read_bytes() == b"edited"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX search permissions")
+def test_read_and_edit_through_traverse_only_parent(writable, proj):
+    proj.chmod(0o111)
+    try:
+        base = _get(writable, "src/app.py").json()["revision"]
+        assert _save(writable, "src/app.py", "edited", revision=base).status_code == 200
+        assert writable.get("/api/fs/explore?project=repo&path=src").json()["entries"]
+    finally:
+        proj.chmod(0o755)
+
+
+@pytest.mark.parametrize("body", [b"", b"[1]", b"{"])
+def test_invalid_save_body_uses_fs_errors(writable, body):
+    result = writable.post("/api/fs/file", content=body, headers={"content-type": "application/json"})
+    assert result.status_code == 400
+    assert result.json()["detail"]["code"] == "bad_request"
+
+
+def test_missing_parent_is_a_bad_path_or_a_save_conflict(writable, proj):
+    base = _get(writable, "src/app.py").json()["revision"]
+    (proj / "src").rename(proj / "renamed")
+    assert _save(writable, "src/app.py", "edit", revision=base).status_code == 409
+    assert _save(writable, "src/new.py", create=True).json()["detail"]["code"] == "bad_path"

@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-09-24
+- Amended: 2026-12-20 — [pair programming and project edits](#project-edits) supersedes the read-only parts of D1 and D6.
 - Amended: 2026-09-25 — the code pane is an **opt-in toolset, off by default**
   (`filesystem.code_pane`); see [Amendment](#amendment-an-opt-in-toolset-off-by-default) (#3613)
 - Amended: 2026-09-26 — placement: the pane opens on the dock the operator **keeps** it on and is
@@ -337,6 +338,31 @@ itself; Refresh stays as a manual escape hatch.
   (neither `watchfiles` nor `watchdog` is in the lock), no watcher threads or subscription
   bookkeeping, zero cost when nobody is looking, and the stamp is far cheaper than the full diff
   it saves re-fetching.
+
+## Amendment — pair programming and project edits (2026-12-20) {#project-edits}
+
+The operator and Engineer can now take turns editing. Keep the existing opt-in
+surface, placement, Git hardening and secret-name rules. Use the operator API
+and live filesystem registry for all access. No additional shell access is
+granted. Terminal opens the installed plugin through its own surface.
+
+- `GET /api/fs/explore` lists a project folder or searches literal paths and text.
+  Search skips symlinks, generated trees and secret-like names. Results are bounded
+  by count, bytes scanned and time. Directory listings stop at 1,000 entries.
+- `GET /api/fs/file` adds a path-and-content revision only to complete editable
+  text in writable projects. The existing viewer handles other responses.
+  CodeMirror and language packages load on demand. Drafts and undo history live in
+  window memory. **Ask** prepares a chat draft from an explicit selection or line.
+- `POST /api/fs/file` requires project write permission, a canonical relative path
+  and a matching revision under the same process lock as agent edits. The server
+  uses the atomic file writer and publishes `fs.changed` with source `operator`.
+  Read, explore and save pin the parent directory during I/O. POSIX operations
+  walk from the root with no-follow directory descriptors and use relative names.
+  Windows holds directory handles without delete sharing and rejects reparse points.
+  A stale base returns 409. Explicit creation uses an exclusive empty-file open.
+  There is no force save, delete or staging route. An external process can still
+  race the final comparison and replacement. Live changes never replace dirty
+  buffers. The operator can compare against disk and explicitly discard the draft.
 
 ## Consequences
 

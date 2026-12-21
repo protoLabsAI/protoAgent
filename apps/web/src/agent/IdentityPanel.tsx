@@ -41,14 +41,27 @@ export function IdentityPanel() {
 
   const baseName = data?.config?.identity?.name || "";
   const baseSoul = data?.soul || "";
-  const dirty = seeded && (name !== baseName || soul !== baseSoul);
+  const dirty = seeded && (name.trim() !== baseName || soul !== baseSoul);
+
+  // An archetype seeds the persona once. Let existing Engineers review the new
+  // pairing behavior without rewriting custom instructions during an upgrade.
+  const engineer = data?.config?.plugins?.enabled?.includes("engineer") ?? false;
+  const preset = useQuery({
+    queryKey: ["soul-preset", "engineer"],
+    queryFn: () => api.soulPreset("engineer"),
+    enabled: engineer,
+  });
 
   const save = useMutation({
     mutationFn: async () => {
       // Name → the canonical schema cascade; SOUL (not a schema field) → /api/config with a null
       // config so nothing else in the config doc is touched. Only write what actually changed.
       const results = [];
-      if (name.trim() !== baseName) results.push(await api.saveSettings({ "identity.name": name.trim() }));
+      if (name.trim() !== baseName) {
+        const renamed = await api.saveSettings({ "identity.name": name.trim() });
+        if (!renamed.ok) return { ok: false, messages: renamed.messages ?? [] };
+        results.push(renamed);
+      }
       if (soul !== baseSoul) results.push(await api.applyConfig(null, soul));
       // Both endpoints report a REFUSED save as `{ok:false, messages}` with a 200 — a failed
       // reload rolls the write back on the server, leaving disk and the running agent on the
@@ -65,6 +78,10 @@ export function IdentityPanel() {
         toast({ tone: "error", title: "Save failed", message: r.messages.join(" · ") || "Check the server log." });
         return;
       }
+      toast({ tone: "success", title: "Personality saved", message: r.messages.join(" · ") || "Agent reloaded." });
+    },
+    // A rename can succeed even if the subsequent persona write fails.
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["config"] });
       qc.invalidateQueries({ queryKey: queryKeys.runtime });
       // The agent switcher / header label reads the HUB's fleet list, which the server
@@ -72,7 +89,6 @@ export function IdentityPanel() {
       // switcher's 3s poll.
       qc.invalidateQueries({ queryKey: queryKeys.fleet });
       qc.invalidateQueries({ queryKey: queryKeys.settings });
-      toast({ tone: "success", title: "Personality saved", message: r.messages.join(" · ") || "Agent reloaded." });
     },
     onError: () => toast({ tone: "error", title: "Save failed", message: "Check the server log." }),
   });
@@ -128,6 +144,17 @@ export function IdentityPanel() {
                   </Button>
                 </div>
               </div>
+              {engineer && preset.data?.content && preset.data.content.trim() !== baseSoul.trim() && (
+                <div>
+                  <Button variant="ghost" size="sm" disabled={save.isPending || (soul !== baseSoul && soul !== preset.data.content)}
+                    onClick={() => {
+                      setSoul(soul === baseSoul ? preset.data.content : baseSoul);
+                      setEditing(false);
+                    }}>
+                    {soul === baseSoul ? "Preview Engineer preset" : "Restore current persona"}
+                  </Button>
+                </div>
+              )}
               {editing ? (
                 <Textarea
                   value={soul}

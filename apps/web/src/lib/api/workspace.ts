@@ -26,6 +26,8 @@ export type FsFile = {
   language: string;
   binary: boolean;
   text: string | null;
+  /** Only complete, editable documents have a save token. */
+  revision?: string;
 };
 
 export type FsDiffFile = {
@@ -89,6 +91,17 @@ export const workspaceApi = {
     if (range.start) qs.set("start", String(range.start));
     if (range.end) qs.set("end", String(range.end));
     return request<FsFile>(`/api/fs/file?${qs.toString()}`);
+  },
+  fsExplore(project: string, path: string, query: string) {
+    const params = new URLSearchParams({ project, path, query });
+    return request<{
+      write: boolean;
+      entries: { path: string; kind: "dir" | "file"; line?: number; preview?: string }[];
+      truncated: boolean;
+    }>(`/api/fs/explore?${params}`);
+  },
+  fsSave(body: { project: string; path: string; text: string } & ({ revision: string } | { create: true })) {
+    return request<{ path: string; revision: string }>("/api/fs/file", { method: "POST", body });
   },
   fsDiff(project: string) {
     return request<FsDiff>(`/api/fs/diff?${new URLSearchParams({ project }).toString()}`);

@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { withCodePane } from "./codePane";
 import { expandToolCard } from "./toolcard";
 
-// The code pane (ADR 0112): a read-only file + diff viewer docked beside chat. The agent
+// The code pane (ADR 0112): a project editor + diff viewer docked beside chat. The agent
 // points (show_code → a `code-ref` chip that auto-opens the pane on the live stream), tool
 // results link their paths into it, and the Diff tab shows the working tree vs HEAD. Mock
 // data: e2e/codeFixtures.mjs. The pane is an opt-in toolset (`filesystem.code_pane`, default
@@ -325,4 +325,59 @@ test("follow: a new jump still moves the pane after the operator scrolled away",
   await composer.press("Enter");
   await expect(page.getByText("Read the generated rows.").nth(1)).toBeVisible();
   await expect.poll(() => lineVisible(page, 2400), { timeout: 15_000 }).toBe(true);
+});
+
+test("pair on an unsaved selection, keep the draft across tabs and compare a concurrent edit", async ({ page }) => {
+  let revision = "first";
+  let text = "const value = 1;\r\n";
+  await page.route("**/api/fs/explore?*", (route) => route.fulfill({ json: {
+    entries: [{ kind: "file", path: "other.ts" }], write: true, truncated: false,
+  } }));
+  await page.route("**/api/fs/file**", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const body = request.postDataJSON();
+      if (body.revision !== revision) return route.fulfill({ status: 409, json: { detail: { code: "conflict", reason: "Changed" } } });
+      text = body.text;
+      revision = "saved";
+      return route.fulfill({ json: { path: body.path, revision } });
+    }
+    const path = new URL(request.url()).searchParams.get("path");
+    return route.fulfill({ json: {
+      project: "app", path, size: text.length, start: 1, end: 1, line_count: 1,
+      truncated: false, binary: false, language: "ts", text, revision,
+    } });
+  });
+
+  await send(page, "SHOWCODE: pair with me");
+  const pane = page.getByTestId("code-pane");
+  const editor = pane.locator(".cm-content");
+  await editor.click();
+  await editor.press("ControlOrMeta+Home");
+  await page.keyboard.insertText("export ");
+  await editor.press("ControlOrMeta+s");
+  await expect.poll(() => text).toBe("export const value = 1;\r\n");
+  await editor.press("ControlOrMeta+Home");
+  await page.keyboard.insertText("// draft ");
+  await editor.press("ControlOrMeta+a");
+  await pane.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByPlaceholder(/Message protoAgent/i)).toHaveValue(/unsaved draft[\s\S]*\/\/ draft export/);
+
+  await pane.getByRole("button", { name: "Explorer" }).click();
+  await pane.getByRole("button", { name: "other.ts", exact: true }).click();
+  await expect(page.getByTestId("code-pane-path")).toHaveText("other.ts");
+  text = "const value = 2;\r\n";
+  revision = "external";
+  await pane.getByTitle("app/src/server.ts", { exact: true }).filter({ hasText: "server.ts" }).first().click();
+  await expect(editor).toContainText("// draft export");
+  await expect(pane.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await pane.getByRole("button", { name: "Compare" }).click();
+  await expect(pane.locator(".ide-compare diffs-container")).toBeVisible();
+  await pane.getByRole("button", { name: "Keep draft for editing" }).click();
+  await expect(pane.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  expect(text).toBe("const value = 2;\r\n");
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText("// merged\nconst value = 2;\n");
+  await editor.press("ControlOrMeta+s");
+  await expect.poll(() => text).toBe("// merged\r\nconst value = 2;\r\n");
 });

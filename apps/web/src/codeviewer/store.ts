@@ -11,7 +11,7 @@ import { readKey, writeKey } from "../lib/storage";
 
 /** Where an open came from. Only telemetry-shaped today — the pane renders the same for all —
  *  but `follow` is what the throttle and the pin key off, so it has to be carried. */
-export type CodeRefSource = "link" | "component" | "follow" | "recent" | "diff" | "palette";
+export type CodeRefSource = "link" | "component" | "follow" | "recent" | "diff" | "palette" | "tab";
 
 export type CodeRef = {
   project: string;
@@ -132,7 +132,7 @@ export function showCodeRef(ref: CodeRef): CodeRef | null {
     tab: "file",
     // Revisiting from the trail keeps the trail's order — it's a history, not an MRU list
     // that reshuffles under the operator's cursor while they walk it.
-    recent: r.source === "recent" ? s.recent : [r, ...s.recent.filter((x) => !sameTarget(x, r))].slice(0, RECENT_CAP),
+    recent: r.source === "recent" || r.source === "tab" ? s.recent : [r, ...s.recent.filter((x) => !sameTarget(x, r))].slice(0, RECENT_CAP),
   }));
   return r;
 }

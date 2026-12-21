@@ -1,14 +1,19 @@
 ---
 name: repo-onboard
-description: Get the OPERATOR up to speed in an unfamiliar repository fast — clone or register it, find its manifest(s) and README and put them in front of the operator (the README as a markdown artifact, the manifest in the code pane), show the architecture (the repo's Atlas model in `architecture/` when the Atlas plugin is on and the repo has one — else a code-linked Mermaid overview, plus an offer to map it in Atlas), prove the toolchain, write a short repo card, then offer a guided tour one stop per turn (an Atlas tour when there's a model). Use when the operator points you at a new repo or directory, says "get up to speed", "onboard", "what is this codebase", "how does this project fit together", "show me the readme", "show me the package.json", or before debugging code you haven't mapped yet.
+description: Get the OPERATOR up to speed in an unfamiliar repository fast — clone or register it, find its manifest(s) and README and put them in front of the operator (the README as a markdown artifact, the manifest in the code pane), show the architecture (the repo's Atlas model in `architecture/` when the Atlas plugin is on and the repo has one — else a code-linked Mermaid overview, plus an offer to map it in Atlas), prove the toolchain, write a short repo card, then offer a guided tour one stop per turn (an Atlas tour when there's a model). Use when the operator points you at a new repo or directory, says "get up to speed", "onboard", "what is this codebase", "how does this project fit together", "show me the readme", "show me the package.json" or "show me around".
 ---
 
 # Repo onboard
 
+Use the full introduction for an onboarding request. For a feature or bug in a new
+repo, read only the relevant setup and code, then continue into implementation.
+If the operator requested both onboarding and a change, finish the introduction and
+proceed to the change without waiting for a tour choice.
+
 Goal: in a few minutes the **operator** knows what the code is, how it runs, and where to
 look, well enough to explain it. Steps 1–7 are plumbing: do them in **one turn**, then stop
 with a choice. The tour (step 8) is interactive: one stop per turn. Cite `path:line`.
-**Never change code during onboarding** — no edits, no writes, no commits. The one
+**Never change code during onboarding** alone — no edits, no writes, no commits. The one
 exception is the Atlas model (step 9), and only after the operator says yes to it.
 
 **Read with the filesystem tools** — `list_dir`, `find_files`, `search_files`, `read_file` —
@@ -157,7 +162,7 @@ Watch out: <anything surprising>
 ```
 
 Point at the three artifacts in a line ("README, the manifest and the overview are open
-beside chat — click any node to jump to its code"), then **end the turn with this choice**,
+beside chat — click any node to jump to its code"), for onboarding alone, **end the turn with this choice**,
 all three options, in one line: *"Want a guided tour of <flow 1>, <flow 2> or <flow 3>, a
 sequence diagram of one of them, or straight to the bug?"*
 

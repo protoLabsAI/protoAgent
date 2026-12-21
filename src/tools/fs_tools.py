@@ -140,7 +140,7 @@ def _read_text_verbatim(path: Path) -> str:
         return f.read()
 
 
-def _write_text_verbatim(path: Path, text: str) -> None:
+def _write_text_verbatim(path: Path, text: str, *, dir_fd: int | None = None) -> None:
     """Write text exactly as given — no newline translation (see :func:`_read_text_verbatim`).
 
     ``newline=""`` is what keeps a requested ``\\n`` a ``0A`` byte on Windows instead of
@@ -158,24 +158,31 @@ def _write_text_verbatim(path: Path, text: str) -> None:
     """
     existing_mode: int | None = None
     try:
-        existing_mode = stat.S_IMODE(os.stat(path).st_mode)
+        existing_mode = stat.S_IMODE(os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mode)
     except FileNotFoundError:
         pass
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    # Stay below NAME_MAX even when the destination already fills it.
+    tmp = path.with_name(f".protoagent-{secrets.token_hex(12)}.tmp")
     # 0o666 through os.open applies the process umask, exactly like open("w") on a new file —
     # mkstemp's 0o600 would quietly make every newly written file owner-only.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o666 if existing_mode is None else 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
             f.flush()
+            if existing_mode is not None and os.name != "nt":
+                os.fchmod(f.fileno(), existing_mode)
             os.fsync(f.fileno())
-        if existing_mode is not None:
+        if existing_mode is not None and os.name == "nt":
             os.chmod(tmp, existing_mode)
-        _replace_with_retry(tmp, path)
+        if dir_fd is None:
+            _replace_with_retry(tmp, path)
+        else:
+            os.replace(tmp, path, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
         try:
-            os.unlink(tmp)
+            os.unlink(tmp, dir_fd=dir_fd)
         except OSError:
             pass
         raise

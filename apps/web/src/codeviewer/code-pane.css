@@ -1,4 +1,4 @@
-/* The code pane (ADR 0112) — a read-only file + diff viewer docked beside chat.
+/* The code pane (ADR 0112) — a project editor + diff viewer docked beside chat.
    Pierre renders inside a shadow root; only its CSS custom properties cross in. */
 .code-pane {
   display: flex;
@@ -300,4 +300,141 @@
 }
 .code-pane__file-old {
   color: var(--pl-color-fg-muted);
+}
+
+/* The Code surface lives in any dock, so use its own width, including on desktop. */
+.code-pane { container: code / inline-size; }
+.code-pane__bar { justify-content: flex-start; overflow-x: auto; }
+.code-pane__bar .pl-tabs { margin-right: auto; flex: none; }
+.code-pane__body:has(.ide-editor) { margin-top: 0; overflow: hidden; }
+.ide-layout, .ide-main, .ide-editor, .ide-explorer {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.ide-main, .ide-editor, .ide-explorer { flex-direction: column; }
+.ide-layout, .ide-readonly {
+  font-size: var(--pl-font-size-xs);
+  color: var(--pl-color-fg-muted);
+}
+.ide-layout :is(.ide-tools, .ide-explorer, .ide-status, .ide-warning, .ide-tabs) button {
+  font: inherit;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: var(--pl-space-1) var(--pl-space-2);
+  border-radius: var(--pl-radius);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pl-space-1);
+  flex: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ide-layout :is(.ide-tools, .ide-explorer, .ide-status, .ide-warning, .ide-tabs) button:is(:enabled:hover, [aria-pressed=true]) {
+  background: var(--pl-color-bg-hover);
+  color: var(--pl-color-fg);
+}
+.ide-layout :is(.ide-tools, .ide-tabs, .ide-explorer) button:disabled {
+  opacity: .52;
+  cursor: default;
+}
+.ide-explorer {
+  flex: 0 0 clamp(182px, 26%, 290px);
+  background: var(--pl-color-bg-subtle);
+  border-right: 1px solid var(--pl-color-border);
+  padding: var(--pl-space-2) var(--pl-space-2) 0;
+  gap: var(--pl-space-1_5);
+  overflow: auto;
+}
+.ide-explorer :is(select, input) {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: var(--pl-color-fg);
+  border: 1px solid var(--pl-color-border);
+  border-radius: var(--pl-radius);
+  background: var(--pl-color-bg);
+  padding: var(--pl-space-1_5) var(--pl-space-2);
+}
+.ide-explorer select { font-weight: 600; }
+.ide-search { position: relative; }
+.ide-search svg { position: absolute; top: 50%; left: 8px; transform: translateY(-50%); }
+.ide-search input { padding-left: 28px; }
+.ide-tools, .ide-status, .ide-tabs, .ide-tabs > div {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.ide-tools { gap: var(--pl-space-1); }
+.ide-tools strong, .ide-entries span, .ide-entries small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+}
+.ide-tools strong { padding-left: var(--pl-space-1); font-weight: 500; }
+.ide-explorer .ide-tools strong { font-weight: 600; color: var(--pl-color-fg); }
+.ide-entries { overflow: auto; flex: 1; min-height: 80px; }
+.ide-entries button { width: 100%; }
+.ide-entries svg { flex: none; }
+.ide-entries small { display: block; font-family: var(--pl-font-mono); }
+.ide-entries button[aria-current=true] {
+  background: color-mix(in srgb, var(--pl-color-accent) 13%, transparent);
+  color: var(--pl-color-fg);
+}
+.ide-explorer p { padding-inline: var(--pl-space-1_5); overflow-wrap: anywhere; }
+.ide-explorer [role=alert] { color: var(--pl-color-status-error); }
+.ide-tabs {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--pl-color-border);
+  background: var(--pl-color-bg-subtle);
+}
+.ide-tabs > div {
+  border-right: 1px solid var(--pl-color-border);
+  border-top: 2px solid transparent;
+  padding: var(--pl-space-0_5);
+}
+.ide-tabs > div.is-current { color: var(--pl-color-fg); background: var(--pl-color-bg); border-top-color: var(--pl-color-accent); }
+.ide-dot, .ide-editor .ide-tools .ide-save:enabled { color: var(--pl-color-accent); }
+.ide-editor { height: 100%; }
+.ide-editor > .ide-tools {
+  padding: var(--pl-space-1) var(--pl-space-1_5);
+  border-bottom: 1px solid var(--pl-color-border);
+  overflow-x: auto;
+}
+.ide-editor .ide-tools .ide-save:enabled { background: color-mix(in srgb, var(--pl-color-accent) 12%, transparent); }
+.ide-warning {
+  flex: none;
+  color: var(--pl-color-status-warning);
+  background: var(--pl-color-bg-subtle);
+  padding: var(--pl-space-1_5) var(--pl-space-2_5);
+  overflow-wrap: anywhere;
+}
+.ide-warning button { text-decoration: underline; }
+.ide-compare { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--pl-color-border); }
+.ide-cm { min-height: 0; flex: 1; overflow: hidden; }
+.ide-cm .cm-editor { height: 100%; font-size: var(--pl-font-size-sm); color: var(--pl-color-fg); background: var(--pl-color-bg); }
+.ide-cm .cm-scroller { font-family: var(--pl-font-mono); line-height: 1.65; }
+.ide-cm .cm-editor.cm-focused { outline: none; }
+.ide-cm .cm-gutters { background: var(--pl-color-bg-subtle); color: var(--pl-color-fg-muted); border-color: var(--pl-color-border); }
+.ide-cm .ide-reference { background: color-mix(in srgb, var(--pl-color-accent) 15%, transparent); }
+.ide-cm .cm-panels { max-height: 45%; overflow: auto; }
+.ide-status { gap: var(--pl-space-2_5); padding: 0 var(--pl-space-2) 0 var(--pl-space-0_5); border-top: 1px solid var(--pl-color-border); font-variant-numeric: tabular-nums; }
+.ide-status button { margin-right: auto; }
+@container code (width < 520px) {
+  .ide-explorer { flex: 1; border: 0; }
+  .ide-explorer + .ide-main { display: none; }
+}
+@container code (width < 680px) {
+  .code-pane__project:has(+ .code-pane__sep), .code-pane__sep { display: none; }
+}
+@container code (width < 390px) {
+  .code-pane__bar { gap: var(--pl-space-0_5); }
+  .code-pane__follow button { font-size: 0; gap: 0; }
+  .ide-status { gap: var(--pl-space-1); }
 }

@@ -42,6 +42,8 @@
 --pl-color-status-info
 --pl-color-status-success
 --pl-color-status-warning
+--pl-flownode-border
+--pl-flownode-width
 --pl-font-base-size
 --pl-font-line-height-body
 --pl-font-line-height-heading

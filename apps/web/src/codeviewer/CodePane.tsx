@@ -11,6 +11,9 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  Maximize2,
+  PanelLeft,
+  SquareTerminal,
   FileDiff as FileDiffIcon,
   GitBranch,
   History,
@@ -19,7 +22,7 @@ import {
   PinOff,
   SquareArrowOutUpRight,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { FS_ROOTS_QUERY_KEY, useEditorLinker } from "../chat/useEditorLinker";
 import { api, ApiError, type FsDiffFile, type FsFile } from "../lib/api";
@@ -27,6 +30,11 @@ import { copyText } from "../lib/clipboard";
 import { editorLabel } from "../lib/editorLinks";
 import { useEditorPref } from "../lib/editorPref";
 import { useIsMobile } from "../lib/useIsMobile";
+import { openView } from "../app/palette/nav";
+import { useSurfaceFrame } from "../shell/SurfaceFrame";
+import { useUI } from "../state/uiStore";
+import { closeBuffer, dirty, fileId, useBuffers } from "./buffers";
+import { Explorer, FileTabs } from "./Explorer";
 import { refLabel } from "./codeRef";
 import { hasHunks, newLineForOld, splitPatch, type PatchFile } from "./diffParse";
 import { countCutLines, pageAfter, pageBefore, windowFor, type LineRange } from "./fileWindow";
@@ -45,10 +53,8 @@ import {
 import { useThemeMode } from "./themeMode";
 import { useStampPoll } from "./useStampPoll";
 
-// The code pane (ADR 0112) — a READ-ONLY view of the agent's project files beside chat, for
-// the operator as navigator: the agent points (show_code, a tool-card link, follow mode) and
-// the operator reads the evidence at their own pace. Lazy-loaded (CodeSurface.tsx): the
-// highlighter (@pierre/diffs over Shiki) is only fetched once the pane is first shown.
+const CodeEditor = lazy(() => import("./CodeEditor"));
+const TERMINAL = "plugin:terminal:terminal";
 
 // shiki pinned to the DS's 3.x so @pierre/diffs dedupes — protoContent#519 tracks Shiki 4.
 // (apps/web depends on shiki/@shikijs/{themes,transformers} 3.23.0 directly; the root
@@ -68,10 +74,25 @@ export default function CodePane() {
   const follow = useCodeViewer((s) => s.follow);
   const pinned = useCodeViewer((s) => s.pinned);
   const isMobile = useIsMobile();
+  const current = useCodeViewer((s) => s.current);
+  const expanded = useSurfaceFrame() === "modal";
+  const [explore, setExplore] = useState(!current || expanded);
+  const section = useRef<HTMLElement>(null);
+  const terminal = useUI(({ railOrder: ro }) =>
+    [...ro.left, ...ro.right, ...ro.bottom, ...(ro.hidden ?? [])].includes(TERMINAL));
+  useEffect(() => {
+    if (!current) setExplore(true);
+    else if ((section.current?.clientWidth ?? 0) < 520) setExplore(false);
+  }, [current]);
 
   return (
-    <section className="panel stage-panel code-pane" data-testid="code-pane">
+    <section ref={section} className="panel stage-panel code-pane" data-testid="code-pane">
       <div className="code-pane__bar">
+        <Button size="sm" icon variant="ghost" aria-label="Explorer" title="Browse files and search project"
+          aria-pressed={explore && tab === "file"} onClick={() => {
+            setExplore(tab !== "file" || !explore);
+            setCodeTab("file");
+          }}><PanelLeft size={15} /></Button>
         <Tabs
           active={tab}
           onSelect={(t) => setCodeTab(t as CodeTab)}
@@ -81,6 +102,15 @@ export default function CodePane() {
           ]}
           ariaLabel="Code pane view"
         />
+        {terminal && <Button size="sm" icon variant="ghost" aria-label="Open terminal" title="Open terminal"
+          onClick={() => {
+            if (expanded) useUI.getState().closeSurfaceModal();
+            openView(TERMINAL);
+          }}><SquareTerminal size={15} /></Button>}
+        {!isMobile && !expanded && (
+          <Button size="sm" icon variant="ghost" aria-label="Expand Code" title="Expand Code"
+            onClick={() => useUI.getState().openSurfaceModal("code")}><Maximize2 size={14} /></Button>
+        )}
         {/* Follow mode is desktop-only: on a phone the pane is a pushed screen, and moving
             it under the operator's thumb would be the pane driving, not them. */}
         {!isMobile ? (
@@ -117,7 +147,12 @@ export default function CodePane() {
           </div>
         ) : null}
       </div>
-      {tab === "file" ? <FileTab /> : <DiffTab />}
+      <div className="ide-layout">
+        {explore && tab === "file" && <Explorer />}
+        <div className="ide-main">
+          {tab === "file" ? <><FileTabs /><FileTab /></> : <DiffTab />}
+        </div>
+      </div>
     </section>
   );
 }
@@ -135,7 +170,7 @@ function FileTab() {
         <Empty
           icon={<FileCode2 size={22} />}
           title="No file open"
-          description="Click a file path in chat, or ask the agent to show_code — it opens here, at the lines it's talking about."
+          description="Choose a file in Explorer, search the project or open a code reference from chat."
         />
         <RecentTrail recent={recent} current={null} />
       </div>
@@ -218,21 +253,28 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
     queryKey: fileKey(current, seq, activePage),
     queryFn: () => loadFile(current, activePage),
     retry: false,
-    staleTime: Infinity,
+    refetchOnMount: "always",
     gcTime: 30_000,
     // FileView is keyed per FILE, so the previous data is always this same file: keep it on
     // screen while a re-open refetches instead of flashing "Loading…" between two lines.
     placeholderData: keepPreviousData,
   });
   const data = q.data;
+  const hasDraft = useBuffers((s) => {
+    const buf = s.files[fileId(current)];
+    return dirty(buf) || !!buf?.saving;
+  });
+  const editable = hasDraft || (!!data?.revision && data.path === current.path);
 
   // Adopt the server's CANONICAL path (`./src/x` and `src/x` are one file, one Recent entry).
   // Seed the renamed key first so the remount under the new path doesn't refetch.
   useEffect(() => {
-    if (!data?.path || data.path === current.path || data.project !== current.project) return;
+    if (hasDraft || !data?.path || data.path === current.path || data.project !== current.project) return;
     qc.setQueryData(fileKey({ ...current, path: data.path }, seq, activePage), data);
+    // The canonical tab may already have its own draft. Remove only the clean alias.
+    closeBuffer(fileId(current));
     canonicalizeRef(current.project, current.path, data.path);
-  }, [data, current, seq, activePage, qc]);
+  }, [data, current, seq, activePage, qc, hasDraft]);
 
   const file = useMemo(() => {
     if (!data || data.binary || data.text == null) return null;
@@ -264,7 +306,7 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
   );
 
   // A paged window scrolls to its own top, not back to the ref's line.
-  useScrollToLine(bodyRef, virtRef, activePage ? activePage.start : current.line, seq, Boolean(file), activePage);
+  useScrollToLine(bodyRef, virtRef, activePage ? activePage.start : current.line, seq, Boolean(file) && !editable, activePage);
   const shown: LineRange | null =
     data && data.start != null && data.end != null ? { start: data.start, end: data.end } : null;
   const lineCount = data?.line_count ?? null;
@@ -295,6 +337,7 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
           ) : null}
         </div>
         <div className="code-pane__actions">
+          {file && !editable && <span className="ide-readonly" title="Editing requires a complete text file in a writable project">Read only</span>}
           <Button size="sm" icon variant="ghost" aria-label="Copy path" title="Copy path" onClick={copyPath}>
             <Copy size={14} aria-hidden />
           </Button>
@@ -316,7 +359,7 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
           {current.note}
         </div>
       ) : null}
-      {partial && shown && lineCount != null ? (
+      {!editable && partial && shown && lineCount != null ? (
         <div className="code-pane__notice code-pane__pager" data-testid="code-pane-pager">
           <span>
             Lines {shown.start.toLocaleString()}–{shown.end.toLocaleString()} of {lineCount.toLocaleString()}
@@ -333,14 +376,18 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
           ) : null}
         </div>
       ) : null}
-      {cutLines > 0 ? (
+      {!editable && cutLines > 0 ? (
         <div className="code-pane__subnote" data-testid="code-pane-cut-lines">
           {cutLines === 1 ? "1 very long line is" : `${cutLines} very long lines are`} cut short (marked “… [line
           truncated]”).
         </div>
       ) : null}
       <div className="code-pane__body" ref={bodyRef} data-testid="code-pane-body">
-        {q.isPending ? (
+        {editable ? (
+          <Suspense fallback={<div className="code-pane__status">Opening editor…</div>}>
+            <CodeEditor current={current} seq={seq} disk={q.isError ? undefined : data} reload={() => void q.refetch()} />
+          </Suspense>
+        ) : q.isPending ? (
           <div className="code-pane__status">Loading {current.path}…</div>
         ) : q.isError ? (
           <FileError
