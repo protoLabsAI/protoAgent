@@ -44,6 +44,15 @@ config:                                              # recommended defaults (you
     # banner if it's missing. Pin an absolute path here when PATH isn't enough.
     binary: agent-browser
     headed: false
+  # `config:` seeds CORE sections too, not only plugin sections. Uncomment to give the
+  # archetype its own empty-chat suggestions (operator values always win; max 8 entries,
+  # an empty list shows none, show_starter_prompts: false hides them). The operator can
+  # change them later in Settings ▸ Behavior ▸ Starter prompts.
+  # chat:
+  #   show_starter_prompts: true
+  #   starter_prompts:
+  #     - { label: "Triage the board", prompt: "Walk the board and tell me what's blocked." }
+  #     - { label: "Draft a release note", prompt: "Summarise what merged since the last tag.", note: "Reads git history" }
 
 # MCP servers to seed into a new agent (ADR 0083 D5, #2011). Each item is catalog-shaped
 # (like config/mcp-catalog.json rows): a `template` (an mcp.servers entry, transport
