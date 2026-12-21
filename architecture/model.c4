@@ -40,7 +40,7 @@ model {
             adr '0118'
           }
         }
-        code_pane = component 'Code pane' 'Read-only file and diff pane beside chat' {
+        code_pane = component 'Code pane' 'Project explorer, editor and diff pane beside chat' {
           link /apps/web/src/codeviewer/CodeSurface.tsx#L9 'CodeSurface'
         }
       }

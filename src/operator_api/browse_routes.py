@@ -337,11 +337,19 @@ def register_browse_routes(app) -> None:
         return await asyncio.to_thread(_workspace, project, path, query.strip())
 
     @app.post("/api/fs/file")
-    async def _api_fs_save(body: dict):
+    async def _api_fs_save(request: Request):
         """Save against a GET revision, or exclusively create an empty file."""
         import asyncio
 
         _require_code_pane()
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise _fs_error(400, "bad_request", "Invalid JSON.") from exc
+        if not isinstance(body, dict):
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
         project, path = body.get("project"), body.get("path")
         if not isinstance(project, str) or not isinstance(path, str):
             raise _fs_error(400, "bad_request", "Project and path are required.")

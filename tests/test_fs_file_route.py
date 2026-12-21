@@ -415,3 +415,28 @@ def test_can_save_near_maximum_filename(writable, proj):
     base = _save(writable, name, create=True).json()["revision"]
     assert _save(writable, name, "edited", revision=base).status_code == 200
     assert (proj / name).read_bytes() == b"edited"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX search permissions")
+def test_read_and_edit_through_traverse_only_parent(writable, proj):
+    proj.chmod(0o111)
+    try:
+        base = _get(writable, "src/app.py").json()["revision"]
+        assert _save(writable, "src/app.py", "edited", revision=base).status_code == 200
+        assert writable.get("/api/fs/explore?project=repo&path=src").json()["entries"]
+    finally:
+        proj.chmod(0o755)
+
+
+@pytest.mark.parametrize("body", [b"", b"[1]", b"{"])
+def test_invalid_save_body_uses_fs_errors(writable, body):
+    result = writable.post("/api/fs/file", content=body, headers={"content-type": "application/json"})
+    assert result.status_code == 400
+    assert result.json()["detail"]["code"] == "bad_request"
+
+
+def test_missing_parent_is_a_bad_path_or_a_save_conflict(writable, proj):
+    base = _get(writable, "src/app.py").json()["revision"]
+    (proj / "src").rename(proj / "renamed")
+    assert _save(writable, "src/app.py", "edit", revision=base).status_code == 409
+    assert _save(writable, "src/new.py", create=True).json()["detail"]["code"] == "bad_path"

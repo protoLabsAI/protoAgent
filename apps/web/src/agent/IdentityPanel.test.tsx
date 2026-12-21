@@ -23,7 +23,7 @@ vi.mock("@protolabsai/ui/overlays", () => ({
 vi.mock("../chat/LazyMarkdown", () => ({
   Markdown: ({ children }: { children: string }) => h("div", { "data-testid": "md" }, children),
 }));
-vi.mock("../lib/api", () => ({ api: mocks }));
+vi.mock("../lib/api", () => ({ api: mocks, currentSlug: () => "ava" }));
 
 import { IdentityPanel } from "./IdentityPanel";
 
@@ -124,4 +124,27 @@ it("an existing Engineer can review the new preset and return to the saved perso
   act(() => button.click());
   expect(el.querySelector(".soul-preview")?.textContent).toBe("My own instructions");
   expect(mocks.applyConfig).not.toHaveBeenCalled();
+});
+
+it("keeps the preview unsaved if a simultaneous rename is refused", async () => {
+  mocks.soulPreset.mockResolvedValue({ name: "engineer", content: "Pair on code" });
+  mocks.saveSettings.mockResolvedValue({ ok: false, messages: ["Name unavailable"] });
+  const el = await mount("My own instructions", ["engineer"]);
+  const input = el.querySelector<HTMLInputElement>('[data-testid="identity-name"]')!;
+  const save = el.querySelector<HTMLButtonElement>('[data-testid="identity-save"]')!;
+  function rename(value: string) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  rename("ava ");
+  expect(save.disabled).toBe(true);
+  rename("new-name");
+  act(() => Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Preview Engineer preset")!.click());
+  await act(async () => save.click());
+  await flush();
+  expect(mocks.saveSettings).toHaveBeenCalledWith({ "identity.name": "new-name" });
+  expect(mocks.applyConfig).not.toHaveBeenCalled();
+  expect(el.querySelector(".soul-preview")?.textContent).toBe("Pair on code");
 });

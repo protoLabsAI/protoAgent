@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import time
@@ -44,7 +45,7 @@ def revision(target: Path, text: str) -> str | None:
 
 
 @contextmanager
-def pinned_directory(directory: Path):
+def pinned_directory(directory: Path, *, listing: bool = False):
     """Keep a concurrent directory-to-link swap from redirecting a fenced operation."""
     if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("Expected a resolved directory.")
@@ -70,13 +71,20 @@ def pinned_directory(directory: Path):
             yield None
         return
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # A readable file may sit below traverse-only parents. Only scandir needs
+    # a readable descriptor, and only on the destination directory.
+    traverse = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    flags = traverse | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(directory.anchor, flags)
     try:
         for part in directory.parts[1:]:
             child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
+        if listing:
+            readable = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = readable
         yield fd
     finally:
         os.close(fd)
@@ -94,7 +102,15 @@ def save_document(root: Path, target: Path, text: str, base: str | None) -> str:
             "up to 2 MiB, 20,000 lines and 2,000 characters per line.",
         )
     conflict = WorkspaceError(409, "conflict", "The file changed on disk. Compare your draft before reloading.")
-    with _edit_lock(target), pinned_directory(target.parent) as parent:
+    with _edit_lock(target), ExitStack() as stack:
+        try:
+            parent = stack.enter_context(pinned_directory(target.parent))
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+            if base is not None:
+                raise conflict from exc
+            raise WorkspaceError(400, "bad_path", "Choose an existing folder.") from exc
         leaf = target if parent is None else Path(target.name)
         if target.resolve() != target:
             raise conflict
@@ -136,7 +152,7 @@ def explore(root: Path, folder: Path, query: str) -> dict:
             continue
         with ExitStack() as stack:
             try:
-                parent = stack.enter_context(pinned_directory(directory))
+                parent = stack.enter_context(pinned_directory(directory, listing=True))
                 entries = stack.enter_context(os.scandir(directory if parent is None else parent))
             except (OSError, ValueError):
                 if directory == folder:
