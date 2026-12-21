@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.271.0",
+    "date": "2026-12-21",
+    "changes": [
+      "Engineer can write and verify code alongside you (#6003)."
+    ]
+  },
+  {
     "version": "v0.270.2",
     "date": "2026-12-20",
     "changes": [
