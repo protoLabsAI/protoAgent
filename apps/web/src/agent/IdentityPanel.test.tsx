@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   config: vi.fn(),
   soulHistory: vi.fn(),
+  soulPreset: vi.fn(),
   saveSettings: vi.fn(),
   applyConfig: vi.fn(),
 }));
@@ -41,8 +42,8 @@ async function flush(times = 6) {
   }
 }
 
-async function mount(soul: string) {
-  mocks.config.mockResolvedValue({ config: { identity: { name: "ava" } }, soul });
+async function mount(soul: string, enabled: string[] = []) {
+  mocks.config.mockResolvedValue({ config: { identity: { name: "ava" }, plugins: { enabled } }, soul });
   mocks.soulHistory.mockResolvedValue({ versions: [] });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -112,4 +113,15 @@ describe("IdentityPanel copy", () => {
     expect(preview?.textContent).toBe("# You are Ava");
     expectNoJargon(el);
   });
+});
+
+it("an existing Engineer can review the new preset and return to the saved persona without a write", async () => {
+  mocks.soulPreset.mockResolvedValue({ name: "engineer", content: "Pair on code" });
+  const el = await mount("My own instructions", ["engineer"]);
+  const button = Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Preview Engineer preset")!;
+  act(() => button.click());
+  expect(el.querySelector(".soul-preview")?.textContent).toBe("Pair on code");
+  act(() => button.click());
+  expect(el.querySelector(".soul-preview")?.textContent).toBe("My own instructions");
+  expect(mocks.applyConfig).not.toHaveBeenCalled();
 });

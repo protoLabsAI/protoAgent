@@ -26,8 +26,9 @@ fallback poll's ``/api/fs/stamp`` (a fingerprint only, never content) —
 but on the opposite side of that line: they return file CONTENT, so they never leave
 the fs fence (``tools.fs_tools.live_project_registry``, the ``read_file`` chokepoint),
 refuse secret-like names (``tools.fs_secrets``), and run git only through the hardened
-argv in ``tools.git_read``. Still read-only. They are an opt-in toolset
-(``filesystem.code_pane``, default off): off, all three answer 404 ``{code: "disabled"}`` —
+argv in ``tools.git_read``. Editing requires write access and a current revision.
+These routes are an opt-in toolset
+(``filesystem.code_pane``, default off): off, the routes answer 404 ``{code: "disabled"}`` —
 checked per request against the live config, so a settings save flips them without a
 restart.
 
@@ -189,14 +190,18 @@ def register_browse_routes(app) -> None:
         if not code_pane_enabled(getattr(STATE, "graph_config", None)):
             raise _fs_error(404, "disabled", "the code pane is off (filesystem.code_pane)")
 
-    def _fence(project: str, path: str):
-        """(registry project root, resolved target) or raise ValueError — the fs-tool fence."""
+    def _resolve(project: str, path: str):
+        """(registry project, resolved target) or raise ValueError — the fs-tool fence."""
         from runtime.state import STATE
         from tools.fs_tools import live_project_registry
 
         registry = live_project_registry(getattr(STATE, "graph_config", None))
         target = registry.resolve(project, path)
-        return registry.get(project).root, target
+        return registry.get(project), target
+
+    def _fence(project: str, path: str):
+        proj, target = _resolve(project, path)
+        return proj.root, target
 
     def _read_file(project: str, path: str, start: int, end: int | None) -> dict:
         import os
@@ -205,7 +210,8 @@ def register_browse_routes(app) -> None:
         from tools.fs_view import NotARegularFile, guess_language, open_regular, read_window, sniff_binary
 
         try:
-            root, target = _fence(project, path)
+            proj, target = _resolve(project, path)
+            root = proj.root
         except ValueError as exc:
             raise _fs_error(400, "bad_path", str(exc)) from exc
         # Denied BEFORE any existence check — a 403-vs-404 split would be an oracle for
@@ -249,6 +255,11 @@ def register_browse_routes(app) -> None:
                 win = read_window(fh, start, end)
             except ValueError as exc:
                 raise _fs_error(400, "bad_range", str(exc)) from exc
+        if proj.write and start == 1 and end is None and not win.truncated:
+            from tools.code_workspace import hidden, revision
+
+            if not hidden(rel) and (token := revision(target, win.text)):
+                base["revision"] = token
         return {
             **base,
             "line_count": win.line_count,
@@ -284,6 +295,57 @@ def register_browse_routes(app) -> None:
             raise
         except OSError as exc:
             raise _fs_error(400, "unreadable", f"can't read {path}: {exc}") from exc
+
+    def _workspace(project: str, path: str, query: str = "", body: dict | None = None):
+        from graph.fs_changes import publish_fs_changed
+        from tools.code_workspace import WorkspaceError, explore, hidden, save_document
+
+        try:
+            if not path.strip() or ".." in Path(path).parts:
+                raise ValueError("Choose a project-relative path.")
+            proj, target = _resolve(project, path)
+            rel = target.relative_to(proj.root).as_posix()
+            if hidden(path) or hidden(rel):
+                raise _fs_error(403, "denied", "This path is hidden.")
+            if body is None:
+                return {**explore(proj.root, target, query), "write": proj.write}
+            if not proj.write:
+                raise _fs_error(403, "read_only", "This project is read-only.")
+            base = body.get("revision")
+            text = body.get("text")
+            creating = body.get("create") is True
+            if not isinstance(text, str) or (base is not None if creating else not isinstance(base, str)):
+                raise _fs_error(400, "bad_request", "Provide text and a base revision or request file creation.")
+            if rel != path:
+                raise ValueError("Use the canonical project path.")
+            token = save_document(proj.root, target, text, base)
+            publish_fs_changed(project, [rel], source="operator")
+            return {"path": rel, "revision": token}
+        except WorkspaceError as exc:
+            raise _fs_error(exc.status, exc.code, str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise _fs_error(400, "bad_path", str(exc)) from exc
+        except OSError as exc:
+            raise _fs_error(400, "io_error", exc.strerror or "File operation failed.") from exc
+
+    @app.get("/api/fs/explore")
+    async def _api_fs_explore(project: str, path: str = ".", query: str = ""):
+        """List a fenced folder or search for a literal in paths and code."""
+        import asyncio
+
+        _require_code_pane()
+        return await asyncio.to_thread(_workspace, project, path, query.strip())
+
+    @app.post("/api/fs/file")
+    async def _api_fs_save(body: dict):
+        """Save against a GET revision, or exclusively create an empty file."""
+        import asyncio
+
+        _require_code_pane()
+        project, path = body.get("project"), body.get("path")
+        if not isinstance(project, str) or not isinstance(path, str):
+            raise _fs_error(400, "bad_request", "Project and path are required.")
+        return await asyncio.to_thread(_workspace, project, path, body=body)
 
     def _diff(project: str) -> dict:
         from tools.git_read import working_tree_diff

@@ -28,7 +28,7 @@
       "label": "Engineer",
       "icon": "Compass",
       "bundle": "https://github.com/protoLabsAI/engineer-archetype",
-      "blurb": "A hands-on pair-programming navigator — onboards any repo, reproduces the bug, and points at the evidence; you write the fix, it reviews. A code pane beside chat, a real terminal, and your editor one click away.",
+      "blurb": "Pair on features and bugs. Engineer explores the repo, writes code, explains decisions and runs checks. Edit files beside chat, share selections and review the diff together.",
       "soul_preset": "engineer"
     },
     {

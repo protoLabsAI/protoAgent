@@ -123,14 +123,34 @@ command approvals, and hosting credentials still apply. See the
 for examples and the [bundle](https://github.com/protoLabsAI/technical-writer-archetype)
 for setup requirements.
 
-### The Engineer archetype — a navigator, not a solver
+### The Engineer archetype — pair programming {#the-engineer-archetype-a-navigator-not-a-solver}
 
-Choose **Engineer** for guided repository onboarding and debugging on your machine.
-It asks you to form a hypothesis and make the change, then helps check the result;
-it edits or commits only when asked. The bundle includes a terminal view and
-read-only GitHub access. Configure its starting checkout and GitHub write access
-when creating it. See the [Engineer skill pack](https://github.com/protoLabsAI/protoAgent/tree/main/plugins/engineer)
-for the procedures and [coding agents](./coding-agents.md) to delegate implementation.
+Choose **Engineer** and a local checkout when creating an agent. Give the project
+write access for edits. Ask Engineer to build a feature or fix a failing test. It can
+investigate, write code, explain its decisions and run checks in the same turn.
+Ask for a walkthrough or review when you want to drive. Commits, pushes and GitHub
+writes require a request. GitHub access starts read-only.
+
+Already using Engineer? With the Engineer plugin enabled, open **Personality** and
+choose **Preview Engineer preset**. Review the new persona, carry over any custom
+instructions with **Edit**, then **Save**. Your existing persona stays in place until
+you save. Start a fresh chat to leave earlier coaching instructions behind.
+
+1. Open **Code** and choose **Explorer** or **Expand Code**. Select a project, open a file, search
+   paths and text or create a new file in an existing folder.
+2. Edit in a tab. Use **Find and replace**, click the line and column to jump, and
+   save with **⌘S** on Mac or **Ctrl+S** on Windows and Linux. A dot marks an
+   unsaved tab. Save before closing or reloading the window.
+3. Select code and click **Ask** to put the selection and location into your current
+   chat draft. With no selection, it takes the current line. Add your question and
+   send it. Unsaved code is marked as a draft.
+4. Open **Terminal** for the bundle's shell and **Diff** to review changes on disk.
+   If another editor or the agent changes a file you are editing, **Compare** shows
+   the disk version against your draft. **Keep draft for editing** lets you merge
+   the changes by hand before saving. **Reload disk** asks before discarding the draft.
+
+See [Code pane settings](../reference/configuration.md#filesystem) and the
+[Engineer skill pack](https://github.com/protoLabsAI/protoAgent/tree/main/plugins/engineer).
 
 ## Tiered stores — private by default, share what should be shared
 

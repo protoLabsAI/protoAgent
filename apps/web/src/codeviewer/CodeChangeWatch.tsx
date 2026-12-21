@@ -23,7 +23,7 @@ export function CodeChangeWatch() {
       const change = parseFsChanged(data);
       if (!change) return;
       coalescer.note(change.project, change.paths);
-      if (change.source !== "agent" && change.paths.length > 0) followDiff(change.project, change.paths[0]);
+      if (change.source === "delegate" && change.paths.length > 0) followDiff(change.project, change.paths[0]);
     });
     return () => {
       off();

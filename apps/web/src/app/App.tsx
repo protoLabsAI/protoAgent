@@ -938,7 +938,7 @@ function WorkspaceApp({ runtime }: { runtime: RuntimeStatus | null }) {
       // digests, hot memory, per-turn injection record.
       case "memory":
         return <MemorySurface />;
-      // The code pane (ADR 0112) — read-only file + diff viewer; the heavy part is lazy.
+      // The code pane (ADR 0112) — project editor + diff viewer; the heavy part is lazy.
       case "code":
         return codePane ? <CodeSurface /> : null;
       // Settings is no longer a rail surface (2026-06 consolidation) — it's a utility-bar

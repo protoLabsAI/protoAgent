@@ -1508,7 +1508,7 @@ FIELDS: list[Field] = [
         "Code pane",
         "bool",
         "Filesystem",
-        "Show a read-only file and change viewer beside chat. When on, the agent can show a file at a chosen "
+        "Explore files and review diffs beside chat. Edit and save in writable projects. When on, the agent can show a file at a chosen "
         "line with a note. File paths in tool output open in the Code pane, and Settings → Chat → Open files in "
         "offers protoAgent. Off, the default: the tool and pane are unavailable, and file links open in your "
         "external editor.",

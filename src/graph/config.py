@@ -2238,7 +2238,7 @@ class LangGraphConfig:
     filesystem_editor_command: str = ""
     # The console code pane (ADR 0112) as an opt-in toolset — OFF by default. On: the
     # ``show_code`` fs tool is bound (it emits the ``code-ref`` chip) and the console's
-    # read-only ``/api/fs/file`` + ``/api/fs/diff`` routes answer; the console shows the
+    # fenced file, explorer and diff routes answer; the console shows the
     # Code surface. Off: none of that exists — no tool, the routes answer 404
     # ``{code: "disabled"}``, and file links go to the external editor. Needs
     # ``filesystem.enabled`` (it reads through the same fence). Hot-reloadable.
