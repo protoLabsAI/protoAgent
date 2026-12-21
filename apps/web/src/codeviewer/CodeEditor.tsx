@@ -16,6 +16,7 @@ import { navigate } from "../app/palette/nav";
 import { useUI } from "../state/uiStore";
 import { prefillChatDraft } from "../chat/slashDispatch";
 import { api, type FsFile } from "../lib/api";
+import { copyText } from "../lib/clipboard";
 import { dirty, fileId, putBuffer, useBuffers, type Buffer } from "./buffers";
 import { diffQueryKey, fileQueryPrefix } from "./liveRefresh";
 import type { CodeRef } from "./store";
@@ -173,6 +174,11 @@ export default function CodeEditor({ current, seq, disk, reload }: Props) {
     });
   }, [seq, current, session]);
 
+  async function copyDraft(buffer: Buffer) {
+    if (await copyText(contents(buffer))) toast({ tone: "success", title: "Draft copied", message: current.path });
+    else toast({ tone: "error", title: "Couldn’t copy draft", message: "Select all in the editor and copy manually." });
+  }
+
   function ask() {
     const state = view.current?.state;
     if (!state) return;
@@ -202,15 +208,26 @@ export default function CodeEditor({ current, seq, disk, reload }: Props) {
       </div>
       {(stale || buf?.error || !disk) && (
         <div className="ide-warning" role="alert">
-          {stale ? "File changed on disk. Your draft is preserved." : buf?.error || "Waiting for a current copy from disk."}
-          {disk?.text != null && stale && <button onClick={() => setCompare(!compare)}>{compare ? "Hide comparison" : "Compare"}</button>}
-          <button disabled={buf?.saving} onClick={() => {
-            if (!disk?.revision) { reload(); return; }
+          {disk && !disk.revision ? "This file can no longer be edited. Your draft is preserved."
+            : stale ? "File changed on disk. Your draft is preserved." : buf?.error || "Waiting for a current copy from disk."}
+          {modified && buf && <button onClick={() => void copyDraft(buf)}>Copy draft</button>}
+          {disk?.text != null && !disk.truncated && stale && <button onClick={() => setCompare(!compare)}>{compare ? "Hide comparison" : "Compare"}</button>}
+          {!disk?.revision && <button disabled={buf?.saving} onClick={reload}>Retry</button>}
+          {disk && <button disabled={buf?.saving} onClick={() => {
             if (modified && !discard) { setDiscard(true); return; }
-            putBuffer(id, initialBuffer(disk));
+            if (disk.revision) putBuffer(id, initialBuffer(disk));
+            else {
+              // Drop only the draft. The open tab falls back to the read-only viewer.
+              useBuffers.setState(({ files }) => {
+                const next = { ...files };
+                delete next[id];
+                return { files: next };
+              });
+              reload();
+            }
             setDiscard(false);
             setCompare(false);
-          }}>{!disk?.revision ? "Retry" : discard ? "Discard draft and reload" : "Reload disk"}</button>
+          }}>{discard ? "Discard draft and reload" : "Reload disk"}</button>}
           {discard && <button onClick={() => setDiscard(false)}>Cancel</button>}
           {compare && stale && disk?.revision && buf && !buf.saving && (
             <button title="Keep the editor contents as an unsaved draft against this disk version" onClick={() => {
@@ -223,7 +240,7 @@ export default function CodeEditor({ current, seq, disk, reload }: Props) {
           )}
         </div>
       )}
-      {compare && stale && disk?.text != null && buf && (
+      {compare && stale && disk?.text != null && !disk.truncated && buf && (
         <div className="ide-compare">
           <MultiFileDiff oldFile={{ name: current.path, contents: disk.text }} newFile={{ name: current.path, contents: contents(buf) }}
             options={{ themeType: mode, diffStyle: "unified", disableFileHeader: true }} />

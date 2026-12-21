@@ -93,10 +93,10 @@ describe("CodeChangeWatch", () => {
     expect(s.diffFocus).toMatchObject({ project: "app", path: "src/calc.py" });
   });
 
-  it("Follow on: the agent's OWN edit does not jump here (the tool stream follows it)", () => {
+  it.each(["agent", "operator"])("Follow on: a local %s edit does not jump to the diff", (source) => {
     mount();
     act(() => setFollow(true));
-    act(() => publish({ project: "app", paths: ["src/calc.py"], source: "agent" }));
+    act(() => publish({ project: "app", paths: ["src/calc.py"], source }));
     expect(useCodeViewer.getState().diffFocus).toBeNull();
     expect(useCodeViewer.getState().tab).toBe("file");
   });

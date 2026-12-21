@@ -41,7 +41,7 @@ export function IdentityPanel() {
 
   const baseName = data?.config?.identity?.name || "";
   const baseSoul = data?.soul || "";
-  const dirty = seeded && (name !== baseName || soul !== baseSoul);
+  const dirty = seeded && (name.trim() !== baseName || soul !== baseSoul);
 
   // An archetype seeds the persona once. Let existing Engineers review the new
   // pairing behavior without rewriting custom instructions during an upgrade.
