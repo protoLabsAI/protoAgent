@@ -151,6 +151,9 @@ def _before(target: Path) -> tuple[str | None, str | None]:
             if target.resolve() != target:
                 raise OSError("File changed during snapshot")
             with open_regular(leaf, dir_fd=parent) as stream:
+                # Another name for the same file could be a protected path.
+                if os.fstat(stream.fileno()).st_nlink > 1:
+                    raise OSError("Cannot safely snapshot a file with multiple hard links")
                 data = stream.read(MAX_RESPONSE_BYTES + 1)
     except FileNotFoundError:
         return _ABSENT, None
@@ -170,6 +173,9 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
 
     entry.pop("undone", None)
     if hidden(entry["path"]) or hidden(path.strip()) or hidden(target.as_posix()):
+        # A secret alias can surface after the first write. Revoke that snapshot.
+        entry.pop("prior_revision", None)
+        entry.pop("last_revision", None)
         entry["reason"] = "Secret-like path or Git metadata."
     if "reason" in entry:
         return None  # An excluded path stays excluded for the entire turn.
@@ -226,9 +232,9 @@ def record_write(
             manifest = _current(directory, turn, project)
             _prepare(directory)
             snapshot = directory / token
-            if "reason" in entry:
-                entry.pop("prior_revision", None)
-                entry.pop("last_revision", None)
+            # Unsupported later writes disqualify undo but leave the first
+            # snapshot and last known revision intact.
+            if "prior_revision" not in entry:
                 snapshot.unlink(missing_ok=True)
             elif prior is not None:
                 atomic_write(snapshot, prior, mode=0o600)
@@ -304,6 +310,8 @@ def list_turns(session: str) -> list[dict]:
 def load_turn(session: str, turn: str) -> dict:
     """As list_turns, plus files keyed by path. prior is bytes or None for absent.
 
+    Only paths in "paths" are candidates for undo. A later unsupported write
+    leaves the original in "files" with a reason and the last known revision.
     prior_revision and last_revision use "absent" for a missing file. Unknown
     or pruned turns (and incomplete snapshots) raise FileNotFoundError.
     """
@@ -313,8 +321,9 @@ def load_turn(session: str, turn: str) -> dict:
         result = _summary(manifest)
         files = result["files"] = {}
         _, entries = _paths(manifest)
-        for path in result["paths"]:
-            entry = entries[path]
+        for path, entry in entries.items():
+            if entry.get("reason") and "prior_revision" not in entry:
+                continue
             prior = None
             if entry["prior_revision"] != _ABSENT:
                 with open_regular(directory / _safe(entry["project"] + "\0" + entry["path"])) as stream:

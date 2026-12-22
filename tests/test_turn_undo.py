@@ -87,6 +87,28 @@ def test_save_between_agent_edits_is_a_sticky_conflict(workspace):
     assert entry["last_revision"] == revision(target, "their save")
 
 
+@pytest.mark.parametrize(
+    "unsupported", ["a\0b", "a\r\nb\n", "x" * (MAX_RESPONSE_BYTES + 1)], ids=["binary", "mixed", "oversized"],
+)
+def test_later_unsupported_write_keeps_original_snapshot(workspace, unsupported):
+    root, call, _ = workspace
+    target = root / "a"
+    target.write_bytes(b"original\r\n")
+    call("write_file", "a", content="first")
+    for content in (unsupported, "valid again"):
+        assert "Overwrote" in call("write_file", "a", content=content)
+        mark_undone("s", "t", ["a"])
+        row, = list_turns("s")
+        assert not row["paths"] and not row["undone_paths"]
+        excluded, = row["not_undoable"]
+        assert excluded["path"] == "a" and excluded["reason"]
+        entry = load_turn("s", "t")["files"]["a"]
+        assert entry["prior"] == b"original\r\n"
+        assert entry["prior_revision"] == revision(target, "original\r\n")
+        assert entry["last_revision"] == revision(target, "first")
+        assert entry["reason"] == excluded["reason"]
+
+
 def test_create_delete_recreate_and_partial_marks(workspace, monkeypatch):
     root, call, _ = workspace
     monkeypatch.setattr("langgraph.types.interrupt", lambda _: True)
@@ -125,6 +147,9 @@ def test_same_relative_path_in_different_projects_is_distinct(workspace):
 def test_exclusions_never_persist_content(workspace):
     root, call, _ = workspace
     secret = b"should never reach storage"
+    (root / ".env").write_bytes(secret)
+    (root / "alias").hardlink_to(root / ".env")
+    assert "Overwrote" in call("write_file", "alias", content="replacement")
     cases = dict.fromkeys([".env", "id_rsa", "credentials.json", "nested/.git/config"], secret)
     cases.update({
         "binary": secret + b"\0", "bad-utf8": secret + b"\xff", "mixed": secret + b"\r\nline\n",
@@ -138,7 +163,7 @@ def test_exclusions_never_persist_content(workspace):
     call("write_file", "bad-post", content="new\0binary")
     call("write_file", "binary", content="still excluded")
     row, = list_turns("s")
-    assert {e["path"] for e in row["not_undoable"] if e["reason"]} == set(cases) | {"bad-post"}
+    assert {e["path"] for e in row["not_undoable"] if e["reason"]} == set(cases) | {"alias", "bad-post"}
     assert not load_turn("s", "t")["files"]
     for entry in instance_paths().store("turn-undo").rglob("*"):
         if entry.is_file():
@@ -150,10 +175,13 @@ def test_checks_both_link_and_resolved_secret_names(workspace):
     root, call, _ = workspace
     for link, target in (("notes", ".env"), ("id_rsa", "ordinary")):
         (root / target).write_bytes(b"secret")
+        if target == "ordinary":
+            call("write_file", target, content="first")
         (root / link).symlink_to(target)
         call("write_file", link, content="replacement")
     assert len(list_turns("s")[0]["not_undoable"]) == 2
     assert not load_turn("s", "t")["files"]
+    assert not any(f.name != "manifest.json" for f in instance_paths().store("turn-undo").rglob("*") if f.is_file())
 
 
 @pytest.mark.asyncio
