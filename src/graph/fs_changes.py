@@ -11,7 +11,9 @@ module turns a write the runtime *observes* into one small bus event the console
   paths (capped). An event only ever names a path inside a registered project's root: a
   write anywhere else is not the pane's business and is dropped here.
 * ``source`` — ``"agent"`` (protoAgent's own ``write_file``/``edit_file``/``delete_file``)
-  or ``"operator"`` (Code editor saves) or ``"delegate"`` (a coder's tool call, reported through ``graph.delegate_progress``).
+  or ``"operator"`` (Code editor saves) or ``"delegate"`` (a coder's tool call, reported through ``graph.delegate_progress``)
+  or ``"undo"`` (``tools.turn_restore`` putting files back from the per-turn undo journal,
+  including a rollback after a failed undo).
   The console's follow mode already tracks the agent's own tools on the live chat stream,
   so it follows only ``delegate`` events from here; every source refreshes the pane.
 * ``target`` — the delegate's name, when there is one.
