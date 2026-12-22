@@ -110,6 +110,20 @@ def test_agent_saves_during_one_turn_then_routes_flip_and_keep(ws, root):
     assert (root / "a").read_bytes() == b"two\r\n"
 
 
+@pytest.mark.parametrize("action", ["", "/switch", "/keep"])
+def test_turn_starting_after_the_first_check_is_refused_for_every_action(ws, root, monkeypatch, action):
+    """The worker thread re-checks the busy signal for save as well as switch and keep."""
+    first, _ = _two_variations(ws, root)
+    before = _files(root, "a", "b", "c")
+    checks = iter([False])
+    monkeypatch.setattr(turn_activity, "is_active", lambda _session: next(checks, True))
+    body = {"session": "s", "turn": "t", **({"variant": first} if action else {})}
+    refused = ws.post("/api/fs/undo/variants" + action, json=body)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "turn_running"
+    assert _files(root, "a", "b", "c") == before
+    assert len(turn_variants.list_variants("s", "t")["variants"]) == 3  # Original + A + B: nothing saved
+
+
 @pytest.mark.parametrize("use_active", [False, True])
 def test_keep_tool_targets_the_earlier_turn(ws, root, use_active):
     first, _ = _two_variations(ws, root)

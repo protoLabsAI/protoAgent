@@ -648,20 +648,23 @@ def register_browse_routes(app) -> None:
         try:
             return fn(*args, registry=registry, **kwargs)
         except turn_variants.UnknownVariant as exc:
-            code = "unknown_variant" if "Variation" in str(exc) else "unknown_turn"
-            raise _fs_error(404, code, str(exc)) from exc
+            raise _fs_error(404, exc.code, str(exc)) from exc
         except turn_variants.VariantConflict as exc:
-            when = "during" if exc.during_turn else "after"
+            if exc.unsavable:
+                reason = "Nothing was saved: some files of the turn can't be saved."
+            else:
+                reason = f"Nothing was saved: files changed {'during' if exc.during_turn else 'after'} the turn."
             raise HTTPException(status_code=409, detail={
-                "code": "conflict", "reason": f"Nothing was saved: files changed {when} the turn.",
+                "code": "conflict", "reason": reason,
                 "conflicts": exc.conflicts,
             }) from exc
         except turn_variants.VariantError as exc:
             raise _fs_error(400, "bad_variant", str(exc)) from exc
 
     def _variant_result(result) -> dict:
-        if any("read-only" in row["reason"] for row in result.conflicts):
-            raise _fs_error(403, "read_only", result.conflicts[0]["reason"])
+        read_only = [row for row in result.conflicts if "read-only" in row["reason"]]
+        if read_only:
+            raise _fs_error(403, "read_only", read_only[0]["reason"])
         if result.conflicts:
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
@@ -686,11 +689,11 @@ def register_browse_routes(app) -> None:
         _refuse_if_turn_running(session)
 
         def run() -> dict:
+            # A turn may have started while we read the request — re-check for every action.
+            _refuse_if_turn_running(session)
             if action == "save":
                 return _variant_call(turn_variants.save_variant, session, turn, label=body.get("label", ""))
             fn = turn_variants.switch_variant if action == "switch" else turn_variants.keep_variant
-            # A turn may have started while we read the request.
-            _refuse_if_turn_running(session)
             return _variant_result(_variant_call(fn, session, turn, body["variant"]))
 
         try:

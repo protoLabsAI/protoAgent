@@ -60,16 +60,23 @@ class VariantError(ValueError):
 
 
 class UnknownVariant(LookupError):
-    """The turn or variation is not in the journal (404)."""
+    """The turn or variation is not in the journal (404). ``code`` names which one."""
+
+    def __init__(self, message: str, *, code: str = "unknown_turn"):
+        super().__init__(message)
+        self.code = code
 
 
 class VariantConflict(Exception):
     """Files changed after the journal's last expected state; nothing was stored or written."""
 
-    def __init__(self, conflicts: list[dict], *, during_turn: bool = False):
+    def __init__(self, conflicts: list[dict], *, during_turn: bool = False, unsavable: bool = False):
         super().__init__("; ".join(row["reason"] for row in conflicts))
         self.conflicts = conflicts
         self.during_turn = during_turn
+        #: True when files can't be stored at all (fence, secret path, missing project) rather
+        #: than having changed after the turn.
+        self.unsavable = unsavable
 
 
 @dataclass
@@ -99,7 +106,6 @@ class _Step:
     project: str
     rel: str
     expected: str
-    expected_mode: int | None
     target: str  # revision to write ("absent" = remove)
     target_mode: int | None
     text: str | None  # bytes to write, None = remove
@@ -173,7 +179,7 @@ def _find(state: dict, variant: str | None) -> dict:
     for item in state["items"]:
         if item["id"] == variant:
             return item
-    raise UnknownVariant(f"Variation {variant!r} is not stored for this turn.")
+    raise UnknownVariant(f"Variation {variant!r} is not stored for this turn.", code="unknown_variant")
 
 
 def _refuse_undone(entries: dict[str, dict]) -> None:
@@ -262,7 +268,7 @@ def save_variant(
         else:
             targets[token] = path
     if conflicts:
-        raise VariantConflict(conflicts)
+        raise VariantConflict(conflicts, unsavable=True)
 
     with ExitStack() as stack:
         for target in sorted({str(path) for path in targets.values()}):
@@ -447,7 +453,7 @@ def _apply(
                     continue
                 steps.append(_Step(
                     token=token, display=shown, project=entry["project"], rel=entry["path"], expected=current,
-                    expected_mode=mode, target=target, target_mode=target_mode, text=wanted, path=at,
+                    target=target, target_mode=target_mode, text=wanted, path=at,
                     saved=None if current == _ABSENT else text, saved_mode=mode,
                 ))
             if result.conflicts:
