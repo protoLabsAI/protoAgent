@@ -1,0 +1,1 @@
+- **Engineer records file edits by turn.** A private, bounded journal keeps the original text and flags intervening saves, unsupported files, and changes that commands or delegates may make outside the journal.

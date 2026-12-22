@@ -1,0 +1,337 @@
+"""Private, best-effort journal for the agent's own project file tools.
+
+The caller holds the Code editor's per-target lock across record_write. A separate
+lock serializes manifest updates (parallel tools can touch different files) and
+pruning. Neither operator saves nor failed writes go through the commit path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+import stat
+import threading
+import time
+from collections.abc import Iterable
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
+
+from infra.paths import atomic_write, instance_paths
+from tools.fs_view import MAX_RESPONSE_BYTES, open_regular
+from tools.session import _session_id_from
+
+if TYPE_CHECKING:
+    from tools.fs_tools import ProjectRegistry
+
+log = logging.getLogger(__name__)
+_MAX_TURNS = 20
+_MAX_BYTES = 64 * 1024 * 1024
+_LOCK = threading.Lock()
+_ABSENT = "absent"
+_REASONS = {
+    "run_command": "Commands run with run_command can change files that undo does not track.",
+    "delegate_to": "Delegates can change files that undo does not track.",
+}
+
+
+def turn_key(state: Any) -> tuple[str, str] | None:
+    """The latest operator message, never an earlier turn if that message lacks an id."""
+    if not isinstance(state, dict) or not (state.get("session_id") or "").strip():
+        return None
+    for message in reversed(state.get("messages") or []):
+        if getattr(message, "type", None) != "human":
+            continue
+        stamps = message.additional_kwargs
+        # Foreground delegate_to also appends synthetic HumanMessages to the room.
+        if stamps.get("steered") or stamps.get("lc_source") == "room":
+            continue
+        session = _session_id_from(state)
+        return (session, message.id) if session and message.id and message.id.strip() else None
+    return None
+
+
+def _safe(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _root() -> Path:
+    return instance_paths().instance_root.resolve() / "turn-undo"
+
+
+def _directory(session: str, turn: str, registry: ProjectRegistry | None = None) -> Path:
+    root = _root()
+    directory = root / _safe(session) / _safe(turn)
+    # Neither opaque ids nor pre-existing links may redirect a snapshot into a project.
+    if directory.resolve() != directory:
+        raise OSError("Unexpected link in undo journal")
+    if registry is not None:
+        for name in registry.names():
+            project = registry.get(name).root
+            if root.is_relative_to(project) or project.is_relative_to(root):
+                raise OSError("Undo journal overlaps a project")
+    return directory
+
+
+def _read(directory: Path) -> dict:
+    with open_regular(directory / "manifest.json") as stream:
+        return json.load(stream)
+
+
+def _current(directory: Path, turn: str, project: str) -> dict:
+    try:
+        return _read(directory)
+    except FileNotFoundError:
+        return {"turn": turn, "at": time.time(), "project": project, "files": {}, "unrecorded": []}
+
+
+def _prepare(directory: Path) -> None:
+    for path in (directory.parent.parent, directory.parent, directory):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name != "nt":
+            path.chmod(0o700)
+
+
+def _save(directory: Path, manifest: dict) -> None:
+    atomic_write(directory / "manifest.json", json.dumps(manifest), mode=0o600)
+    _prune(directory.parent.parent)
+
+
+def _children(parent: Path):
+    """Only descend into our own hashed directories, never links or junctions."""
+    if not parent.is_dir() or parent.resolve() != parent:
+        return
+    for child in parent.iterdir():
+        if len(child.name) != 64 or child.name.strip("0123456789abcdef"):
+            continue
+        info = child.lstat()
+        if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            yield child
+
+
+def _prune(root: Path) -> None:
+    """Count snapshots AND metadata. Updating an old turn doesn't make it new."""
+    kept = []
+    total = 0
+    for session in _children(root):
+        turns = []
+        for directory in _children(session):
+            try:
+                at = float(_read(directory)["at"])
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                # Incomplete turns count against the budget but expire first.
+                at = 0
+            size = sum(f.lstat().st_size for f in directory.iterdir())
+            turns.append((at, directory, size))
+        turns.sort(reverse=True)
+        for _, directory, _ in turns[_MAX_TURNS:]:
+            shutil.rmtree(directory)
+        for item in turns[:_MAX_TURNS]:
+            kept.append(item)
+            total += item[2]
+    if total > _MAX_BYTES:
+        for _, directory, size in sorted(kept):
+            shutil.rmtree(directory)
+            total -= size
+            if total <= _MAX_BYTES:
+                break
+
+
+def _before(target: Path) -> tuple[str | None, str | None]:
+    """Bound the prior read and retain the exact UTF-8 bytes (including CRLF)."""
+    from tools.code_workspace import pinned_directory, revision
+
+    try:
+        with pinned_directory(target.parent) as parent:
+            leaf = target if parent is None else Path(target.name)
+            if target.resolve() != target:
+                raise OSError("File changed during snapshot")
+            with open_regular(leaf, dir_fd=parent) as stream:
+                data = stream.read(MAX_RESPONSE_BYTES + 1)
+    except FileNotFoundError:
+        return _ABSENT, None
+    if len(data) > MAX_RESPONSE_BYTES:
+        return None, None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, None
+    return revision(target, text), text
+
+
+def _capture(entry: dict, path: str, target: Path, content: str | None) -> str | None:
+    """Prepare metadata in memory. Only the first eligible touch needs a snapshot."""
+    # code_workspace imports the underlying fs_tools writer and lock.
+    from tools.code_workspace import hidden, revision
+
+    entry.pop("undone", None)
+    if hidden(entry["path"]) or hidden(path.strip()) or hidden(target.as_posix()):
+        entry["reason"] = "Secret-like path or Git metadata."
+    if "reason" in entry:
+        return None  # An excluded path stays excluded for the entire turn.
+
+    try:
+        before, prior = _before(target)
+    except OSError:
+        log.warning("Could not read prior file for undo", exc_info=True)
+        before, prior = None, None
+        entry["reason"] = "Could not read the prior file safely."
+    if "last_revision" in entry and entry["last_revision"] != before:
+        entry["changed"] = True
+    # The writer preserves bytes verbatim. Re-reading after the write could
+    # attribute a racing external editor's save to the agent.
+    after = _ABSENT if content is None else revision(target, content)
+    if before is None or after is None:
+        entry.setdefault("reason", "Binary, mixed line endings, or outside Code editor size limits.")
+        return None
+    entry["last_revision"] = after
+    if "prior_revision" not in entry:
+        entry["prior_revision"] = before
+        return prior
+    return None
+
+
+@contextmanager
+def record_write(
+    state: Any, registry: ProjectRegistry, project: str, path: str, target: Path, content: str | None,
+):
+    """Wrap one verbatim replacement (or unlink for None). Never swallow its errors."""
+    try:
+        key = turn_key(state)
+        if key:
+            session, turn = key
+            directory = _directory(session, turn, registry)
+            rel = target.relative_to(registry.get(project).root).as_posix()
+            token = _safe(project + "\0" + rel)
+            with _LOCK:
+                files = _current(directory, turn, project)["files"]
+                entry = files.get(token, {"project": project, "path": rel})
+            prior = _capture(entry, path, target, content)
+    except Exception:
+        log.warning("Could not prepare undo journal", exc_info=True)
+        key = None
+
+    yield
+
+    if not key:
+        return
+    try:
+        with _LOCK:
+            # Merge other paths written concurrently. The caller still holds
+            # _edit_lock for this one, so its original snapshot cannot change.
+            manifest = _current(directory, turn, project)
+            _prepare(directory)
+            snapshot = directory / token
+            if "reason" in entry:
+                entry.pop("prior_revision", None)
+                entry.pop("last_revision", None)
+                snapshot.unlink(missing_ok=True)
+            elif prior is not None:
+                atomic_write(snapshot, prior, mode=0o600)
+            manifest["files"][token] = entry
+            _save(directory, manifest)
+    except Exception:
+        log.warning("Could not record file edit for undo", exc_info=True)
+
+
+def note_unrecorded(state: Any, tool: str, project: str = "", registry: ProjectRegistry | None = None) -> None:
+    """One warning per writer kind, even when it was the only tool in the turn."""
+    try:
+        key = turn_key(state)
+        if not key:
+            return
+        if registry is None:
+            from tools.fs_tools import live_project_registry
+
+            registry = live_project_registry()
+        session, turn = key
+        with _LOCK:
+            directory = _directory(session, turn, registry)
+            manifest = _current(directory, turn, project)
+            warning = {"tool": tool, "reason": _REASONS[tool]}
+            if warning not in manifest["unrecorded"]:
+                manifest["unrecorded"].append(warning)
+                _prepare(directory)
+                _save(directory, manifest)
+    except Exception:
+        log.warning("Could not note unrecorded writer for undo", exc_info=True)
+
+
+def _paths(manifest: dict) -> tuple[str, dict]:
+    """Qualify mixed turns so equal relative paths in two projects stay distinct."""
+    files = manifest["files"].values()
+    projects = {entry["project"] for entry in files}
+    if len(projects) <= 1:
+        return next(iter(projects), manifest["project"]), {entry["path"]: entry for entry in files}
+    return "", {quote(entry["project"], safe="") + "/" + entry["path"]: entry for entry in files}
+
+
+def _summary(manifest: dict) -> dict:
+    project, files = _paths(manifest)
+    result = {
+        "turn": manifest["turn"], "at": manifest["at"], "project": project,
+        "paths": [], "not_undoable": [], "changed_during_turn": [],
+        "unrecorded": manifest["unrecorded"], "undone_paths": [],
+    }
+    for path, entry in files.items():
+        if entry.get("reason"):
+            result["not_undoable"].append({"path": path, "reason": entry["reason"]})
+        else:
+            result["paths"].append(path)
+        if entry.get("changed"):
+            result["changed_during_turn"].append(path)
+        if entry.get("undone"):
+            result["undone_paths"].append(path)
+    return result
+
+
+def list_turns(session: str) -> list[dict]:
+    """Newest first. Read only the manifests, never file content."""
+    with _LOCK:
+        turns = []
+        for directory in _children(_root() / _safe(session)):
+            try:
+                turns.append(_summary(_read(directory)))
+            except (OSError, ValueError, KeyError, TypeError):
+                log.warning("Skipping incomplete undo manifest", exc_info=True)
+        return sorted(turns, key=lambda row: row["at"], reverse=True)
+
+
+def load_turn(session: str, turn: str) -> dict:
+    """As list_turns, plus files keyed by path. prior is bytes or None for absent.
+
+    prior_revision and last_revision use "absent" for a missing file. Unknown
+    or pruned turns (and incomplete snapshots) raise FileNotFoundError.
+    """
+    with _LOCK:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        result = _summary(manifest)
+        files = result["files"] = {}
+        _, entries = _paths(manifest)
+        for path in result["paths"]:
+            entry = entries[path]
+            prior = None
+            if entry["prior_revision"] != _ABSENT:
+                with open_regular(directory / _safe(entry["project"] + "\0" + entry["path"])) as stream:
+                    prior = stream.read(MAX_RESPONSE_BYTES + 1)
+                if len(prior) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Invalid undo snapshot")
+            files[path] = {**entry, "prior": prior}
+        return result
+
+
+def mark_undone(session: str, turn: str, paths: Iterable[str]) -> None:
+    """Persist successful restores only. Repeating a mark is harmless."""
+    with _LOCK:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        _, entries = _paths(manifest)
+        for path in entries.keys() & set(paths):
+            if not entries[path].get("reason"):
+                entries[path]["undone"] = True
+        _save(directory, manifest)
