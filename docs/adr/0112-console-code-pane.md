@@ -440,9 +440,9 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   (`runtime.turn_activity`, no new tracker), runs in the route before any write and again just
   before the restore, and only looks at the requested session. `GET` stays allowed during a
   turn.
-- **Redo.** Before undo writes, it saves the bytes and mode it replaces (or "absent"
-  for a missing file) with the revision and mode it writes, as a redo record on the
-  newest turn of its range.
+- **Redo.** Before undo writes, it saves the bytes and mode it replaces (or "absent" for a
+  missing file) with the revision and mode it writes, as a redo record on the newest turn of
+  its range.
   The bytes follow the journal's rules: never for secret-like or `.git` paths, within the
   per-file size limit and the 64 MiB cap, pruned with the turn. A file whose bytes can't be
   saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes and

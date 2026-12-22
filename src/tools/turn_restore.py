@@ -488,11 +488,13 @@ def _prepare_modes(pending: list[_Plan], result: UndoResult) -> tuple[list[_Plan
             plan.target_mode = plan.saved_mode
         if _WINDOWS and plan.target_mode is not None and plan.target_mode != plan.saved_mode:
             uncovered.add(plan.display)
-            # Keep the existing byte restore for deleted files. A change to a
-            # present file's mode cannot be applied or marked undone safely.
             if plan.saved_mode is not None:
-                result.not_restored.append({"path": plan.display, "reason": "Cannot restore file permissions on Windows."})
-                continue
+                if plan.expected == plan.target_revision:
+                    # Only the mode changed, and it cannot be applied here: nothing to restore.
+                    result.not_restored.append({"path": plan.display, "reason": "Cannot restore file permissions on Windows."})
+                    continue
+                # Restore the bytes and keep the current mode; redo then checks that mode.
+                plan.target_mode = plan.saved_mode
         ready.append(plan)
     return ready, uncovered
 

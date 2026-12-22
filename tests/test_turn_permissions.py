@@ -168,6 +168,24 @@ def test_windows_reports_uncovered_permissions_with_bounded_names(ws, monkeypatc
 
 
 @posix
+def test_windows_still_restores_bytes_when_the_mode_also_changed(ws, monkeypatch):
+    path = ws.root / "a"
+    path.write_bytes(b"before")
+    path.chmod(0o640)
+    with turn_undo.record_write(ws.state, ws.registry, "p", "a", path, "after"):
+        path.write_bytes(b"after")
+        path.chmod(0o600)
+    monkeypatch.setattr(turn_restore, "_WINDOWS", True)
+    result = ws.undo()
+    assert path.read_bytes() == b"before" and _mode(path) == 0o600
+    assert result.restored == ["a"] and result.incomplete
+    assert result.incomplete_reasons == ["File permissions are not covered by undo on this system: a."]
+    assert not result.message.startswith("Restored")
+    # Redo checks the mode undo kept, then puts the turn's bytes back.
+    assert ws.redo().ok and path.read_bytes() == b"after"
+
+
+@posix
 @pytest.mark.parametrize("next_turn", [False, True])
 async def test_mode_gap_before_a_command_blocks_undo(ws, next_turn):
     path = _agent_edit(ws, "a")
