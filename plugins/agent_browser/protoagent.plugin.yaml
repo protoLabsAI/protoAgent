@@ -70,6 +70,7 @@ config:
   # Runtime / launch options — a curated set passed to `agent-browser open` so you can
   # shape and lock down the browser the agent spins up. Blank/0/false = CLI default.
   headed: false             # show a real browser window instead of headless
+  device_scale_factor: 2    # Preview rendering scale at Chrome launch (1 = omit the flag)
   profile: ""               # path to a browser profile dir (isolation + persisted auth/cookies)
   device: ""                # device emulation, e.g. "iPhone 16 Pro"
   allowed_domains: ""       # comma-separated navigable-domain whitelist (e.g. "example.com,*.foo.com")
@@ -99,6 +100,7 @@ settings:
   - { key: home_url, label: "Homepage URL", type: string, description: "The page the interactive panel opens to. When set, it auto-opens if no browser page is open, and the empty state shows a Start button. Blank = a Start button that opens about:blank." }
   - { key: stealth, label: "Anti-detection (stealth)", type: bool, description: "Help pages that block automated/headless browsers (Google, Reddit, Cloudflare). Drops the navigator.webdriver flag and, when headless, uses a real desktop User-Agent. Most reliable paired with Headed + a logged-in Browser profile. No setting defeats detection entirely." }
   - { key: headed, label: "Headed browser", type: bool, description: "Show a real browser window instead of running headless. Also far less bot-detectable than headless." }
+  - { key: device_scale_factor, label: "Device scale factor", type: number, description: "Chrome rendering scale for Preview (1–2). The default of 2 gives sharper frames. Set to 1 to use Chrome's own scale. A scale in Extra Chrome args takes precedence. Relaunch the browser after changing this setting." }
   - { key: user_agent, label: "User-Agent override", type: string, description: "Override the browser User-Agent. Blank = CLI default (stealth may set a realistic one when headless)." }
   - { key: browser_args, label: "Extra Chrome args", type: string, description: "Extra Chrome launch args, comma/newline separated (e.g. --disable-blink-features=AutomationControlled)." }
   - { key: allowed_domains, label: "Allowed domains", type: string, description: "Comma-separated navigable-domain allowlist (e.g. example.com,*.foo.com). Blank = unrestricted." }
