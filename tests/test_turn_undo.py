@@ -197,7 +197,7 @@ async def test_unrecorded_writers_need_no_file_edits(workspace):
     state = _state()
     command = {"project": "p", "command": "echo ok", "state": state}
     assert "ok" in await tools["run_command"].ainvoke(command)
-    assert [w["tool"] for w in list_turns("s")[0]["unrecorded"]] == ["run_command"]
+    assert not list_turns("s")[0]["unrecorded"]
 
     async def dispatch(*args, **kwargs):
         return "reply"
@@ -207,8 +207,7 @@ async def test_unrecorded_writers_need_no_file_edits(workspace):
     assert await delegate.coroutine("peer", "help", state=_state("other"), item_id="job") == "reply"
     latest, first = list_turns("s")
     assert [w["tool"] for w in latest["unrecorded"]] == ["delegate_to"]
-    for row in (latest, first):
-        assert not row["paths"] and row["unrecorded"][0]["reason"]
+    assert not first["paths"] and not latest["paths"] and latest["unrecorded"][0]["reason"]
 
     state = _state("room")
     reply = await delegate.coroutine("peer", "help", state=state, tool_call_id="send")

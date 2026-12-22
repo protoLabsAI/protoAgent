@@ -14,7 +14,7 @@ from operator_api.browse_routes import register_browse_routes
 from runtime.state import STATE
 from tools import turn_restore, turn_undo
 from tools.code_workspace import revision, save_document
-from tools.fs_tools import build_fs_tools
+from tools.fs_tools import build_fs_tools, live_project_registry
 
 pytestmark = pytest.mark.platform_sensitive
 
@@ -76,7 +76,8 @@ def test_list_has_no_content_and_post_restores(ws, root):
     assert listed.status_code == 200
     row, = listed.json()["turns"]
     assert set(row) == {"turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-                        "unrecorded", "undone_paths"}
+                        "captured_during_command", "unrecorded", "undone_paths"}
+    assert row["captured_during_command"] == []
     assert (row["turn"], row["project"], row["paths"], row["undone_paths"]) == ("t", "p", ["a.txt"], [])
     assert "secret original body" not in listed.text and "agent text" not in listed.text
 
@@ -86,9 +87,28 @@ def test_list_has_no_content_and_post_restores(ws, root):
     done = _undo(ws, turns=["t"])
     assert done.status_code == 200, done.text
     body = done.json()
+    assert body["captured_during_command"] == []
     assert body["restored"] == ["a.txt"] and body["incomplete"] is False and body["incomplete_reasons"] == []
     assert a.read_bytes() == b"secret original body\n"
     assert ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"][0]["undone_paths"] == ["a.txt"]
+
+
+def test_list_shows_all_command_captures_and_undo_reports_only_pending_selection(ws, root):
+    ws.call("write_file", "direct", content="agent\n")
+    changes = {}
+    for name in ("a", "b"):
+        target = root / name
+        target.write_bytes(b"generated\n")
+        changes[name] = {"prior_revision": turn_undo._ABSENT, "last_revision": revision(target, "generated\n")}
+    turn_undo.record_command(("s", "t"), live_project_registry(STATE.graph_config), "p", changes, [])
+
+    row, = ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]
+    assert sorted(row["captured_during_command"]) == ["a", "b"]
+    subset = _undo(ws, turns=["t"], paths=["b"]).json()
+    assert subset["captured_during_command"] == ["b"]
+    remaining = _undo(ws, turns=["t"]).json()
+    assert remaining["captured_during_command"] == ["a"]
+    assert remaining["already_undone"] == ["b"]
 
 
 def test_two_contiguous_turns_restore_oldest_prior_and_gaps_are_400(ws, root):

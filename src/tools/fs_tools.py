@@ -2029,8 +2029,11 @@ def build_fs_tools(config) -> list:
             # and friends → it could write real data) or credential-shaped vars. Operator names
             # in filesystem.run_command_env_passthrough are kept.
             base = scrub_agent_env(child_env(), passthrough=run_env_passthrough)
-            turn_undo.note_unrecorded(state, "run_command", project, registry)
-            res = await _shell_run(argv, cwd=str(root), timeout=timeout, base_env=base)
+            from tools import turn_capture
+
+            res = await turn_capture.run(
+                state, registry, project, lambda: _shell_run(argv, cwd=str(root), timeout=timeout, base_env=base),
+            )
             if res.error:
                 raise ToolException(res.error)
             body = res.stdout or "(no output)"
