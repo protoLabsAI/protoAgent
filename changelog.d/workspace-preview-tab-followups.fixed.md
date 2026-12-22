@@ -1,0 +1,1 @@
+- **Preview recovers after connection failures and project switches.** The Code pane waits for the current project before opening a server and keeps late Retry refusals from replacing newer runs. Start and error cards scroll in short panes, and Esc ends Pick even when the preview has focus. Refs #6022.

@@ -342,7 +342,7 @@ describe("PluginView — the protoagent:theme re-post carries updated values", (
 // cross-origin under the desktop app), so the PAGE reports it. These pin the host half:
 // what it accepts, where the menu lands, what the item does when chosen, and that nothing
 // outlives the frame.
-describe("PluginView — embedded Configure mode", () => {
+describe("PluginView — embedded mode", () => {
   let container: HTMLElement;
   let root: Root;
 
@@ -358,6 +358,20 @@ describe("PluginView — embedded Configure mode", () => {
     container.remove();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("routes Escape from the trusted preview frame to its host", async () => {
+    const view = { id: "preview", label: "Preview", path: "/plugins/agent_browser/panel?embed=preview" };
+    const onEscape = vi.fn();
+    await act(async () => root.render(h(PluginView, { view, embedded: true, onEscape })));
+    const frame = container.querySelector("iframe")!;
+    const escape = (origin: string) => window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow, origin, data: { type: "protoagent:keydown", combo: "escape" },
+    }));
+    escape("https://foreign.example");
+    expect(onEscape).not.toHaveBeenCalled();
+    escape(window.location.origin);
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the iframe bridge but ignores rail background-mount requests", async () => {

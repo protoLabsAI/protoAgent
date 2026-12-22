@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
 import { resetCodeViewer, setDiffProject } from "./store";
+import "./code-pane.css";
 
-const mocks = vi.hoisted(() => ({ prefill: vi.fn((_text: string) => true), mobile: false }));
+const mocks = vi.hoisted(() => ({
+  prefill: vi.fn((_text: string) => true), mobile: false, streamEscape: undefined as (() => void) | undefined,
+}));
 
 vi.mock("@protolabsai/ui/overlays", () => ({
   useToast: () => vi.fn(),
@@ -15,7 +18,10 @@ vi.mock("@protolabsai/ui/overlays", () => ({
 }));
 // The stream client is the agent_browser panel page; the frame host itself is PluginView's to test.
 vi.mock("../app/PluginView", () => ({
-  PluginView: ({ view }: { view: { path: string } }) => <div data-testid="preview-stream" data-path={view.path} />,
+  PluginView: ({ view, onEscape }: { view: { path: string }; onEscape?: () => void }) => {
+    mocks.streamEscape = onEscape;
+    return <div data-testid="preview-stream" data-path={view.path} />;
+  },
 }));
 vi.mock("../app/chatSlashPalette", () => ({ onChatReady: (act: () => void) => act() }));
 vi.mock("../chat/slashDispatch", () => ({ prefillChatDraft: mocks.prefill }));
@@ -49,7 +55,10 @@ const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clie
 
 async function flush() {
   // React Query batches its notifications on a 0 ms timer, so let macrotasks run too.
-  for (let i = 0; i < 4; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  for (let i = 0; i < 4; i++) await act(async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(1);
+    else await new Promise((r) => setTimeout(r, 0));
+  });
 }
 
 async function render(node: ReactNode) {
@@ -75,6 +84,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   width = 0;
   mocks.mobile = false;
+  mocks.streamEscape = undefined;
   mocks.prefill.mockClear();
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
   resetCodeViewer();
@@ -83,6 +93,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  client.clear();
+  vi.useRealTimers();
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -231,9 +243,29 @@ describe("loading and running", () => {
     await act(async () => pick.click());
     expect(pick.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector("[aria-live=polite]")?.textContent).toBe("Pick on. Click an element, Esc to stop.");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(pick.getAttribute("aria-pressed")).toBe("false");
+    expect(host.querySelector("[aria-live=polite]")?.textContent).toBe("Pick off.");
 
     expect(host.querySelector('[aria-label="Device size"]')?.textContent).toContain("Fit");
     expect(device).not.toHaveBeenCalled();
+  });
+
+  it("choosing Phone 390 sets the session device and sizes the preview frame", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const device = vi.spyOn(api, "previewDevice").mockResolvedValue({ ok: true, ...stateOf(server(), "app", "phone") });
+    await render(<PreviewTab project="app" />);
+    await act(async () => {
+      button("Device size").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const phone = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
+      .find((option) => option.textContent === "Phone 390");
+    await act(async () => phone!.click());
+    await flush();
+    expect(device).toHaveBeenCalledWith("phone");
+    expect(button("Device size").textContent).toBe("Phone 390");
+    expect(host.querySelector<HTMLElement>(".preview-tab__frame")!.style.width).toBe("390px");
   });
 
   it("~700px: the address moves into the size menu and Size/Pick are icon buttons; 360px hides the size menu", async () => {
@@ -257,6 +289,9 @@ describe("loading and running", () => {
     expect(pick.hasAttribute("aria-pressed")).toBe(false);
     await act(async () => pick.click());
     expect(pick.textContent).toBe("Done");
+    // Escape comes through the plugin bridge when the stream has focus.
+    await act(async () => mocks.streamEscape!());
+    expect(pick.textContent).toBe("Pick");
   });
 });
 
@@ -286,6 +321,32 @@ describe("failed", () => {
   const SCRIPTS = { predev: "node gen.js", dev: "vite", postdev: "echo done" };
   const failedRun = (over: Partial<PreviewServer> = {}) =>
     server({ running: false, exit_code: 1, log, package_json_revision: "rev-approved", scripts: SCRIPTS, ...over });
+
+  it("keeps the newer run's refusal when the first Retry is refused last", async () => {
+    const session = fakeSession(stateOf(failedRun()));
+    vi.spyOn(api, "previewCommand").mockResolvedValue({ ...CMD, scripts: SCRIPTS });
+    let refuse!: (error: ApiError) => void;
+    const start = vi.spyOn(api, "previewStart")
+      .mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }))
+      .mockRejectedValue(new ApiError(409, "changed"));
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Retry").click());
+    session.set(stateOf(server({ started_at: 2000 })));
+    await act(async () => { await client.invalidateQueries(); });
+    await flush();
+    expect(tab().dataset.phase).toBe("running");
+    session.set(stateOf(failedRun({ started_at: 2000, scripts: { ...SCRIPTS, dev: "vite --host" } })));
+    await act(async () => { await client.invalidateQueries(); });
+    await flush();
+    await act(async () => button("Retry").click());
+    await flush();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain("Changed: dev.");
+    await act(async () => refuse(new ApiError(409, "old run changed")));
+    await flush();
+    expect(host.textContent).toContain("Changed: dev.");
+    expect(hasButton("Start dev server")).toBe(true);
+  });
 
   it("Retry re-sends the revision the operator approved, not a fresh one", async () => {
     // A fresh mount over an exited server == a page reload: the revision comes from the session.
@@ -367,6 +428,27 @@ describe("failed", () => {
 });
 
 describe("What runs", () => {
+  it("scrolls the whole card, including long scripts and the actions, in a short pane", async () => {
+    const session = fakeSession(stateOf(null));
+    const scripts = { predev: "node prepare.js && ".repeat(50), dev: "vite", postdev: "echo done" };
+    vi.spyOn(api, "previewCommand").mockResolvedValue({ ...CMD, scripts });
+    await render(<PreviewTab project="app" />);
+    const pane = tab();
+    pane.style.height = "90px";
+    await act(async () => pane.querySelector("summary")!.click());
+    expect(pane.querySelector("details")!.open).toBe(true);
+    expect(Array.from(pane.querySelectorAll("dd"), (el) => el.textContent)).toEqual(Object.values(scripts));
+    expect(getComputedStyle(pane).overflowY).toBe("auto");
+    expect(pane.contains(button("Start dev server"))).toBe(true);
+
+    session.set(stateOf(server({ running: false, exit_code: 1, log: Array(6).fill("error") })));
+    await act(async () => { await client.invalidateQueries(); });
+    await flush();
+    expect(getComputedStyle(pane).overflowY).toBe("auto");
+    expect(pane.contains(button("Ask Engineer to fix"))).toBe(true);
+    expect(pane.contains(button("Retry"))).toBe(true);
+  });
+
   it("lists the predev, dev and postdev script texts, closed when nothing changed", async () => {
     fakeSession(stateOf(null));
     vi.spyOn(api, "previewCommand").mockResolvedValue({
@@ -442,12 +524,107 @@ describe("showing the dev server in the shared browser", () => {
   });
 });
 
-describe("plugin missing", () => {
-  it("explains that Preview needs the Browser plugin", async () => {
-    vi.spyOn(api, "previewBindProject").mockRejectedValue(new ApiError(404, "Not Found"));
-    vi.spyOn(api, "previewState").mockRejectedValue(new ApiError(404, "Not Found"));
+describe("session recovery", () => {
+  async function advance(ms: number) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await flush();
+  }
+
+  it("finishes an in-flight bind before sending the next project's bind across remounts", async () => {
+    const session = fakeSession(stateOf(null, ""));
+    vi.spyOn(api, "previewCommand").mockResolvedValue(CMD);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    session.bind.mockImplementationOnce(async (project) => {
+      await slow;
+      const first = stateOf(null, project);
+      session.set(first);
+      return first;
+    });
+    await render(<PreviewTab key="app" project="app" />);
+    await render(<PreviewTab key="web" project="web" />);
+    const phaseWhileWaiting = tab().dataset.phase;
+    await act(async () => release());
+    await flush();
+    expect(phaseWhileWaiting).toBe("binding");
+    expect(session.bind.mock.calls).toEqual([["app"], ["web"]]);
+    expect((await api.previewState()).project).toBe("web");
+    expect(tab().dataset.phase).toBe("idle");
+  });
+
+  it("binds again if a poll finds a different project", async () => {
+    const session = fakeSession(stateOf(server()));
+    vi.spyOn(api, "previewCommand").mockResolvedValue(CMD);
     await render(<PreviewTab project="app" />);
+    session.set(stateOf(server({ url: "http://localhost:4200/" }), "other"));
+    await act(async () => { await client.invalidateQueries(); });
+    await flush();
+    expect(session.bind.mock.calls).toEqual([["app"], ["app"]]);
+    expect(tab().dataset.phase).toBe("idle");
+    expect(session.nav).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a cached run hidden and never opens its URL before the return bind finishes", async () => {
+    const session = fakeSession(stateOf(server()));
+    vi.spyOn(api, "previewCommand").mockResolvedValue(CMD);
+    await render(<PreviewTab project="app" />);
+    await render(<PreviewTab project="web" />);
+    resetPreviewOpens();
+    let finish!: (state: PreviewState) => void;
+    session.bind.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.phase).toBe("binding");
+    expect(host.textContent).toContain("Opening app");
+    expect(host.querySelector("[data-testid=preview-address]")).toBeNull();
+    expect(session.nav).toHaveBeenCalledTimes(1);
+    await act(async () => finish(stateOf(null)));
+    await flush();
+    expect(tab().dataset.phase).toBe("idle");
+  });
+
+  it("backs off after a network error and a 500 and resumes the live preview", async () => {
+    vi.useFakeTimers();
+    const session = fakeSession(stateOf(server()));
+    const poll = vi.mocked(api.previewState)
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockRejectedValueOnce(new ApiError(500, "restarting"));
+    await render(<PreviewTab project="app" />);
+    await advance(5_000);
+    expect(host.textContent).toContain("offline");
+    expect(host.textContent).not.toContain("needs the Browser plugin");
+    await advance(1_000);
+    expect(host.textContent).toContain("restarting");
+    expect(host.textContent).not.toContain("needs the Browser plugin");
+    await advance(1_000);
+    expect(poll).toHaveBeenCalledTimes(2);
+    session.set(stateOf(server({ started_at: 2000, url: "http://localhost:5174/" })));
+    await advance(1_000);
+    expect(tab().dataset.phase).toBe("running");
+    expect(hasButton("Reload")).toBe(true);
+    expect(session.nav).toHaveBeenLastCalledWith("open", "http://localhost:5174/", { unlessOnOrigin: true });
+  });
+
+  it("retries a failed bind without reopening the tab", async () => {
+    vi.useFakeTimers();
+    const { bind } = fakeSession(stateOf(server()));
+    bind.mockRejectedValueOnce(new ApiError(503, "starting"));
+    await render(<PreviewTab project="app" />);
+    expect(host.textContent).toContain("Preview isn’t available");
+    await advance(1_000);
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(tab().dataset.phase).toBe("running");
+  });
+
+  it.each(["bind", "poll"])("shows the Browser plugin hint on a %s 404 until the route returns", async (route) => {
+    vi.useFakeTimers();
+    const { bind } = fakeSession(stateOf(server()));
+    const request = route === "bind" ? bind : vi.mocked(api.previewState);
+    request.mockRejectedValueOnce(new ApiError(404, "Not Found"));
+    await render(<PreviewTab project="app" />);
+    if (route === "poll") await advance(5_000);
     expect(host.textContent).toContain("Preview needs the Browser plugin");
+    await advance(1_000);
+    expect(tab().dataset.phase).toBe("running");
   });
 });
 

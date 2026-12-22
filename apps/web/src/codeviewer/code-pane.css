@@ -449,9 +449,11 @@
   overflow: hidden;
   color: var(--pl-color-fg);
 }
-.preview-tab:has(> .preview-tab__start),
+.preview-tab[data-phase="idle"],
+.preview-tab[data-phase="failed"] { overflow-y: auto; }
 .preview-tab:has(> .pl-empty) { justify-content: center; }
-.preview-tab__start { display: flex; flex-direction: column; gap: var(--pl-space-3); }
+/* Auto margins center a short card without pushing a tall card above the scroll origin. */
+.preview-tab__start { flex: none; margin-block: auto; display: flex; flex-direction: column; gap: var(--pl-space-3); }
 .preview-tab__start .pl-empty__desc { display: flex; flex-direction: column; gap: var(--pl-space-1); }
 .preview-tab__command-line code,
 .preview-tab__menu-address { font-family: var(--pl-font-mono); overflow-wrap: anywhere; }
@@ -481,6 +483,7 @@
 .preview-tab__unconfirmed { margin: 0; color: var(--pl-color-fg-muted); overflow-wrap: anywhere; }
 /* Failed: title, log and actions stack in ONE column at every width; the log scrolls
    sideways inside its own box (§4.4). */
+.preview-tab__failed { flex: none; }
 .preview-tab__failed .pl-alert__body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .preview-tab__failed .pl-alert__text { display: flex; flex-direction: column; gap: var(--pl-space-2); min-width: 0; }
 .preview-tab__log {
