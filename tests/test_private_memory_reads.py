@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from graph import session_gist
 from graph.compaction_engine import summary_message
 from graph.compaction_op import compact_thread
-from graph.conversation_audience import is_private_message
+from graph.conversation_audience import is_private_message, message_audience
 from graph.conversation_harvest import harvest_thread
 from graph.fence_scope import private_segment_scope
 from graph.middleware.compaction import CountingSummarizationMiddleware
@@ -186,7 +186,11 @@ async def test_private_turn_input_is_stamped(box):
     assert is_private_message(folded["messages"][0])
     steering.enqueue(SID, "ordinary")
     ordinary = SteeringMiddleware._inject({"session_id": SID, "messages": []})["messages"][0]
-    assert set(ordinary.additional_kwargs) == {"protoagent_sent_at"}
+    # A steering fold carries the turn-undo "steered" marker (it stays in the running turn);
+    # the marker is not an audience, so the ordinary fold stays public and archivable.
+    assert set(ordinary.additional_kwargs) == {"protoagent_sent_at", "steered"}
+    assert message_audience(ordinary) is None and not is_private_message(ordinary)
+    assert public_part([ordinary], SID) == [ordinary]
 
 
 async def test_archive_drops_whole_private_turns(box):
