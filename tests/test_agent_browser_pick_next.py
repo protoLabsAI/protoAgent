@@ -286,6 +286,15 @@ async def test_fresh_load_resolves_client_server_and_next_image_lines_exactly(pa
     assert bool(page.dev.posts) == (file == "app/page.tsx")
 
 
+async def test_unreadable_screencast_frame_keeps_next_source_line(session):
+    session.cdp.last_frame = b"bad jpeg", {"deviceWidth": 200, "deviceHeight": 100}
+    result = await session.pick(20, 15)
+    data = _content(result)
+    assert (data["file"], result["line"], result["line_status"]) == ("app/card.tsx", 5, "exact")
+    assert data["styles"] == {"color": "red"}
+    assert result["screenshot"] is None and "Picture missing" in result["screenshot_error"]
+
+
 @pytest.mark.parametrize(("target", "line"), [("code", 26), ("image", 15)])
 async def test_prerender_after_edit_uses_only_once_decoded_module_map(page, session, target, line):
     _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)

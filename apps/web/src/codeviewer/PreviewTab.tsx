@@ -28,6 +28,7 @@ import { prefillChatDraft } from "../chat/slashDispatch";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { useUI } from "../state/uiStore";
+import { markRetryRefused, useCodeViewer } from "./store";
 
 /** The plugin page the frame hosts: the Browser panel's stream client without its toolbar. */
 export const PREVIEW_STREAM_PATH = "/plugins/agent_browser/panel?embed=preview";
@@ -45,11 +46,11 @@ export function previewLayout(width: number): PreviewLayout {
 }
 
 /** The size menu, in the spec's order. `Custom…` has no backend yet, so it shows disabled. */
-const SIZES: { value: string; label: string; short: string }[] = [
-  { value: "fit", label: "Fit", short: "Fit" },
-  { value: "laptop", label: "Laptop 1440", short: "Laptop" },
-  { value: "tablet", label: "Tablet 820", short: "Tablet" },
-  { value: "phone", label: "Phone 390", short: "Phone" },
+const SIZES = [
+  { value: "fit", label: "Fit" },
+  { value: "laptop", label: "Laptop 1440" },
+  { value: "tablet", label: "Tablet 820" },
+  { value: "phone", label: "Phone 390" },
 ];
 const CUSTOM = "custom";
 
@@ -174,11 +175,11 @@ export default function PreviewTab({ project }: { project: string }) {
   });
   const state = stateQ.data;
   const server = state?.server ?? null;
-  // A failed run whose package changed since its approval (Retry got a 409): the session still
-  // reports that exited server, so remember it here and show the Start card instead.
-  const [needsStart, setNeedsStart] = useState<string | null>(null);
+  // After a 409 the session still reports the exited server, including on remount.
+  const refusedRetry = useCodeViewer((s) => s.refusedRetry);
   let phase: Phase = bindError || stateQ.error ? "unavailable" : phaseOf(state, project);
-  const refused = phase === "failed" && needsStart != null && server != null && runId(server) === needsStart;
+  const refused = phase === "failed" && server != null &&
+    refusedRetry?.project === project && refusedRetry.runId === runId(server);
   if (refused) phase = "idle";
 
   // A confirmed URL is shown in the shared browser session once per server run.
@@ -216,7 +217,7 @@ export default function PreviewTab({ project }: { project: string }) {
     body = <OpenFailed project={project} server={server!} error={open?.error ?? ""}
       onRetry={() => openKey && openRunOnce(openKey, server!.url, true)} />;
   } else if (phase === "failed") {
-    body = <Failed project={project} server={server!} onNeedsStart={() => setNeedsStart(runId(server!))} />;
+    body = <Failed project={project} server={server!} />;
   } else {
     body = <Running project={project} state={state!} phase={phase} layout={layout} />;
   }
@@ -356,11 +357,7 @@ function NotStarted({ project, approved, refused }: {
 
 // ── Failed (§4.4) ────────────────────────────────────────────────────────────────────────
 
-function Failed({ project, server, onNeedsStart }: {
-  project: string;
-  server: PreviewServer;
-  onNeedsStart: () => void;
-}) {
+function Failed({ project, server }: { project: string; server: PreviewServer }) {
   const qc = useQueryClient();
   const toast = useToast();
   const lines = (server.log ?? []).slice(-6);
@@ -393,7 +390,7 @@ function Failed({ project, server, onNeedsStart }: {
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         await qc.invalidateQueries({ queryKey: commandKey(project) });
-        onNeedsStart();
+        markRetryRefused(project, runId(server));
       } else {
         toast({ tone: "error", title: "Couldn’t restart the dev server", message: errorText(error) });
       }
@@ -484,7 +481,7 @@ function Running({ project, state, phase, layout }: {
   }
 
   const sizeOptions: { value: string; label: string; disabled?: boolean }[] = [
-    ...SIZES.map((s) => ({ value: s.value, label: s.label })),
+    ...SIZES,
     ...(SIZES.some((s) => s.value === device) || device === "fit" ? [] : [{ value: device, label }]),
     { value: CUSTOM, label: "Custom…", disabled: true },
   ];

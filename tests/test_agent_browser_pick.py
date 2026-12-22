@@ -12,6 +12,7 @@ import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -53,6 +54,7 @@ class Chrome:
         self.reloads = 0
         self.owners = [{"tag": "a", "stack": STACK}]
         self.clicks = []
+        self.capture_error = None
         self.on_reload = lambda: None
 
     def __aiter__(self):
@@ -88,6 +90,8 @@ class Chrome:
                      "rect": [10, 10, 50, 30], "owners": self.owners}
             result = {"result": {"value": value}}
         elif cmd == "Page.captureScreenshot":
+            if self.capture_error:
+                raise self.capture_error
             result = {"data": "anBlZw=="}
         elif cmd == "Page.reload":
             self.reloads += 1
@@ -129,7 +133,8 @@ async def session(page):
         await asyncio.gather(cdp.reader_task, return_exceptions=True)
 
 
-async def test_scrolled_vite_pick_includes_verified_location_crop_and_untrusted_styles(session, monkeypatch):
+@pytest.fixture
+def design_check(monkeypatch):
     class DesignCheck:
         name = "ds_check"
 
@@ -138,14 +143,45 @@ async def test_scrolled_vite_pick_includes_verified_location_crop_and_untrusted_
 
     monkeypatch.setattr(pick, "_ds_check", None)
     pick.bind_design_tools([DesignCheck()], None)
+
+
+async def test_scrolled_vite_pick_includes_verified_location_crop_and_untrusted_styles(session, design_check):
     result = await session.pick(20, 15)
     data = _content(result)
     assert (data["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
     assert result["number"] == 1 and not result["reloaded"]
     assert data["text"] == "first" and data["design_system"] == "use --pl-color-link"
     assert data["styles"] == {"color": "rgb(1, 2, 3)", "margin": "x" * 128}
+    assert "screenshot_error" not in result
     with Image.open(io.BytesIO(base64.b64decode(result["screenshot"]))) as crop:
         assert crop.size == (80, 40)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
+async def test_capture_failure_keeps_numbered_pick_and_recovers_on_next_click(page, session, design_check, error):
+    session.cdp.last_frame = None
+    page.chrome.capture_error = error("private page details")
+    result = await session.pick(20, 15)
+    data = _content(result)
+    assert (result["t"], result["number"], result["screenshot"]) == ("pick", 1, None)
+    assert result["screenshot_error"] == "Picture missing: the screenshot could not be taken"
+    assert (data["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
+    assert data["styles"] == {"color": "rgb(1, 2, 3)", "margin": "x" * 128}
+    assert data["text"] == "first" and data["design_system"] == "use --pl-color-link"
+
+    page.chrome.capture_error = None
+    again = await session.pick(20, 15)
+    assert again["number"] == 2 and again["screenshot"] == "anBlZw=="
+    assert "screenshot_error" not in again
+
+
+async def test_element_and_source_lookup_failures_still_abort_pick(page, session, monkeypatch):
+    with pytest.raises(ValueError):
+        await session.pick(-1, 15)
+    monkeypatch.setattr(pick.ViteResolver, "resolve", AsyncMock(side_effect=RuntimeError("source lookup")))
+    with pytest.raises(RuntimeError, match="source lookup"):
+        await session.pick(20, 15)
+    assert page.manager.server.picks == 0
 
 
 @pytest.mark.parametrize("shift", [1, -1])

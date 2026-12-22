@@ -281,6 +281,13 @@ async def _screenshot(cdp, rect, scroll, viewport):
     return (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85, clip=clip))["data"]
 
 
+async def _try_screenshot(cdp, rect, scroll, viewport) -> str | None:
+    try:
+        return await _screenshot(cdp, rect, scroll, viewport)
+    except Exception:  # A failed JPEG crop or Chrome capture must not discard the pick.
+        return None
+
+
 def _prepare_jpeg():
     # Keep Pillow's first decoder import out of the click path.
     from PIL import Image
@@ -443,7 +450,7 @@ class Picker:
         tag = element["tag"][:100]
         styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
         screenshot, source, design = await asyncio.gather(
-            _screenshot(self.cdp, element["rect"], scroll, viewport),
+            _try_screenshot(self.cdp, element["rect"], scroll, viewport),
             self._resolve(resolver, element), _design_match(tag, styles))
         # Check the disk after any slow optional design tool, immediately before delivery.
         location = await self._location(root, source)
@@ -488,9 +495,12 @@ class Picker:
         content = {"tag": tag, "text": element["text"][:512], "styles": styles,
                    "file": path, "design_system": design}
         number = await asyncio.to_thread(self.manager.number_pick, server)
-        return {"t": "pick", "number": number, "line": line,
-                "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
-                "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
+        result = {"t": "pick", "number": number, "line": line,
+                  "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
+                  "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
+        if screenshot is None:
+            result["screenshot_error"] = "Picture missing: the screenshot could not be taken"
+        return result
 
 
 from .pick_next import NextResolver  # noqa: E402  (imports this module's contract)
