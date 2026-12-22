@@ -1,0 +1,65 @@
+{
+  "code": {
+    "tag": "code",
+    "stack": "    at Home (about://React/Prerender/file:///project/.next/dev/server/chunks/ssr/%5Broot-of-the-server%5D__1wews7dgy1oag._.js?8:81:284)"
+  },
+  "image": {
+    "tag": "",
+    "stack": "    at Home (about://React/Prerender/file:///project/.next/dev/server/chunks/ssr/%5Broot-of-the-server%5D__1wews7dgy1oag._.js?5:62:268)"
+  },
+  "hot-code": {
+    "tag": "code",
+    "stack": "    at Home (about://React/Prerender/file:///project/.next/dev/server/chunks/ssr/%255Broot-of-the-server%255D__1wews7dgy1oag._.js?id=%255Bproject%255D/app/page.tsx+%255Bapp-rsc%255D+(ecmascript)?8:48:284)"
+  },
+  "hot-image": {
+    "tag": "",
+    "stack": "    at Home (about://React/Prerender/file:///project/.next/dev/server/chunks/ssr/%255Broot-of-the-server%255D__1wews7dgy1oag._.js?id=%255Bproject%255D/app/page.tsx+%255Bapp-rsc%255D+(ecmascript)?5:29:268)"
+  },
+  "button": {
+    "tag": "button",
+    "stack": "    at Counter (http://localhost:3000/_next/static/chunks/app_cc_tsx_1lonlx5b9590k._.js:18:221)"
+  },
+  "hot-button": {
+    "tag": "button",
+    "stack": "    at Counter (http://localhost:3000/_next/static/chunks/app_cc_tsx_1lonlx5b9590k._.js:20:221)"
+  },
+  "code-response": [
+    {
+      "status": "fulfilled",
+      "value": {
+        "originalStackFrame": {
+          "arguments": [],
+          "file": "app/page.tsx",
+          "line1": 23,
+          "column1": 13,
+          "ignored": false,
+          "methodName": "Home"
+        },
+        "originalCodeFrame": "  \u001b[90m21 |\u001b[0m           <h1>\n  \u001b[90m22 |\u001b[0m             \u001b[33mTo\u001b[0m get started, edit the{\u001b[32m\" \"\u001b[0m}\n\u001b[31m\u001b[1m>\u001b[0m \u001b[90m23 |\u001b[0m             <code className={styles.code}>page.tsx</code> file.\n  \u001b[90m   |\u001b[0m             \u001b[31m\u001b[1m^\u001b[0m\n  \u001b[90m24 |\u001b[0m           </h1>\n  \u001b[90m25 |\u001b[0m           <p>\n  \u001b[90m26 |\u001b[0m             \u001b[33mLooking\u001b[0m \u001b[36mfor\u001b[0m a starting point or more instructions? \u001b[33mHead\u001b[0m over to{\u001b[32m\" \"\u001b[0m}"
+      }
+    }
+  ],
+  "image-response": [
+    {
+      "status": "fulfilled",
+      "value": {
+        "originalStackFrame": {
+          "arguments": [],
+          "file": "app/page.tsx",
+          "line1": 12,
+          "column1": 9,
+          "ignored": false,
+          "methodName": "Home"
+        },
+        "originalCodeFrame": "  \u001b[90m10 |\u001b[0m       <main className={styles.main}>\n  \u001b[90m11 |\u001b[0m         <\u001b[33mCounter\u001b[0m />\n\u001b[31m\u001b[1m>\u001b[0m \u001b[90m12 |\u001b[0m         <\u001b[33mImage\u001b[0m\n  \u001b[90m   |\u001b[0m         \u001b[31m\u001b[1m^\u001b[0m\n  \u001b[90m13 |\u001b[0m           className={styles.logo}\n  \u001b[90m14 |\u001b[0m           src=\u001b[32m\"/next.svg\"\u001b[0m\n  \u001b[90m15 |\u001b[0m           alt=\u001b[32m\"Next.js logo\"\u001b[0m"
+      }
+    }
+  ],
+  "rejected-response": [
+    {
+      "status": "rejected",
+      "reason": "[Error: Reading is not possible on the virtual file system\n\nDebug info:\n- Execution of project_trace_source_operation failed\n- Execution of *SourceMap::new_from_rope_cached failed\n- Execution of get_source_map_rope failed\n- Execution of <VirtualFileSystem as FileSystem>::read failed\n- Reading is not possible on the virtual file system] {\n  code: 'GenericFailure'\n}"
+    }
+  ],
+  "hot-filename": "file:///project/.next/dev/server/chunks/ssr/%5Broot-of-the-server%5D__1wews7dgy1oag._.js?id=%5Bproject%5D/app/page.tsx+%5Bapp-rsc%5D+(ecmascript)"
+}
