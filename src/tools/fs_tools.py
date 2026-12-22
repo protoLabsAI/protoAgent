@@ -141,7 +141,22 @@ def _read_text_verbatim(path: Path) -> str:
         return f.read()
 
 
-def _write_text_verbatim(path: Path, text: str, *, dir_fd: int | None = None) -> None:
+class _ModeError(OSError):
+    """The filesystem could not restore the requested permission bits."""
+
+
+def _restore_mode(fd: int, mode: int) -> None:
+    """Change only the open file, and detect filesystems that silently drop bits."""
+    try:
+        os.chmod(fd, mode)
+        actual = stat.S_IMODE(os.fstat(fd).st_mode)
+    except (OSError, NotImplementedError, AttributeError, TypeError, ValueError) as exc:
+        raise _ModeError("Could not restore file permissions") from exc
+    if actual != mode:
+        raise _ModeError("The filesystem did not retain the requested file permissions")
+
+
+def _write_text_verbatim(path: Path, text: str, *, dir_fd: int | None = None, restore_mode: int | None = None) -> None:
     """Write text exactly as given — no newline translation (see :func:`_read_text_verbatim`).
 
     ``newline=""`` is what keeps a requested ``\\n`` a ``0A`` byte on Windows instead of
@@ -154,7 +169,8 @@ def _write_text_verbatim(path: Path, text: str, *, dir_fd: int | None = None) ->
     parallel tool call, or a read issued right after ``edit_file`` returned — saw a 0-byte file
     (reported as "not valid JSON: line 1 column 1"). Now a reader sees the old bytes or the new
     bytes, never an empty or half-written file. An existing file's permission bits are carried
-    over; a new file gets the same umask-derived mode ``open("w")`` would have given it. If
+    over unless a restore supplies explicit bits for the replacement before it becomes
+    visible. A new file gets the same umask-derived mode ``open("w")`` would have given it. If
     anything fails, the temp is removed and the original is untouched.
     """
     existing_mode: int | None = None
@@ -167,12 +183,14 @@ def _write_text_verbatim(path: Path, text: str, *, dir_fd: int | None = None) ->
     # 0o666 through os.open applies the process umask, exactly like open("w") on a new file —
     # mkstemp's 0o600 would quietly make every newly written file owner-only.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp, flags, 0o666 if existing_mode is None else 0o600, dir_fd=dir_fd)
+    fd = os.open(tmp, flags, 0o666 if existing_mode is None and restore_mode is None else 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
             f.flush()
-            if existing_mode is not None and os.name != "nt":
+            if restore_mode is not None:
+                _restore_mode(f.fileno(), restore_mode)
+            elif existing_mode is not None and os.name != "nt":
                 os.fchmod(f.fileno(), existing_mode)
             os.fsync(f.fileno())
         if existing_mode is not None and os.name == "nt":

@@ -254,6 +254,11 @@ def begin_command(key: tuple[str, str], registry: ProjectRegistry, project: str)
     return pending
 
 
+def modes_differ(left: int | None, right: int | None) -> bool:
+    """Older journals lack modes. Only known bits can establish a conflict."""
+    return left is not None and right is not None and left != right
+
+
 def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str,
                    changes: dict[str, dict], warnings: list[str], *, pending: str | None = None) -> None:
     """Merge a scan delta in one manifest write, preserving the first touch and any gaps."""
@@ -276,7 +281,8 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
             # Only a delta that carries revisions can show an outside change between captures;
             # a reason-only delta has nothing to compare and must not invent a conflict.
             if delta.get("changed") or ("last_revision" in entry and "prior_revision" in delta
-                                        and entry["last_revision"] != delta["prior_revision"]):
+                                        and (entry["last_revision"] != delta["prior_revision"]
+                                             or modes_differ(entry.get("last_mode"), delta.get("prior_mode")))):
                 entry["changed"] = True
             if "reason" in entry:
                 continue
@@ -292,7 +298,9 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
                         continue
                     entry["blob"] = digest
                 entry["prior_revision"] = delta["prior_revision"]
+                entry["prior_mode"] = delta.get("prior_mode")
             entry["last_revision"] = delta["last_revision"]
+            entry["last_mode"] = delta.get("last_mode")
             if not entry.get("changed"):
                 entry["captured_during_command"] = True
         missed = [entry["path"] for entry in manifest["files"].values()
@@ -318,7 +326,7 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
         _remember(key, {**manifest, "files": blocked})
 
 
-def _before(target: Path) -> tuple[str | None, str | None]:
+def _before(target: Path) -> tuple[str | None, str | None, int | None]:
     """Bound the prior read and retain the exact UTF-8 bytes (including CRLF)."""
     from tools.code_workspace import pinned_directory, revision
 
@@ -329,18 +337,32 @@ def _before(target: Path) -> tuple[str | None, str | None]:
                 raise OSError("File changed during snapshot")
             with open_regular(leaf, dir_fd=parent) as stream:
                 # Another name for the same file could be a protected path.
-                if os.fstat(stream.fileno()).st_nlink > 1:
+                info = os.fstat(stream.fileno())
+                if info.st_nlink > 1:
                     raise OSError("Cannot safely snapshot a file with multiple hard links")
                 data = stream.read(MAX_RESPONSE_BYTES + 1)
     except FileNotFoundError:
-        return _ABSENT, None
+        return _ABSENT, None, None
+    mode = stat.S_IMODE(info.st_mode)
     if len(data) > MAX_RESPONSE_BYTES:
-        return None, None
+        return None, None, mode
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return None, None
-    return revision(target, text), text
+        return None, None, mode
+    return revision(target, text), text, mode
+
+
+def _written_mode(target: Path) -> int:
+    """Inspect only the mode after an agent write, under the same fence as the prior read."""
+    from tools.code_workspace import pinned_directory
+
+    with pinned_directory(target.parent) as parent:
+        leaf = target if parent is None else Path(target.name)
+        info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Unsafe file after write")
+        return stat.S_IMODE(info.st_mode)
 
 
 def _capture(entry: dict, path: str, target: Path, content: str | None) -> str | None:
@@ -354,17 +376,19 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
         entry.pop("prior_revision", None)
         entry.pop("blob", None)
         entry.pop("last_revision", None)
+        entry.pop("prior_mode", None)
+        entry.pop("last_mode", None)
         entry["reason"] = "Secret-like path or Git metadata."
     if "reason" in entry:
         return None  # An excluded path stays excluded for the entire turn.
 
     try:
-        before, prior = _before(target)
+        before, prior, mode = _before(target)
     except OSError:
         log.warning("Could not read prior file for undo", exc_info=True)
-        before, prior = None, None
+        before, prior, mode = None, None, None
         entry["reason"] = "Could not read the prior file safely."
-    if "last_revision" in entry and entry["last_revision"] != before:
+    if "last_revision" in entry and (entry["last_revision"] != before or modes_differ(entry.get("last_mode"), mode)):
         entry["changed"] = True
     # The writer preserves bytes verbatim. Re-reading after the write could
     # attribute a racing external editor's save to the agent.
@@ -375,6 +399,7 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
     entry["last_revision"] = after
     if "prior_revision" not in entry:
         entry["prior_revision"] = before
+        entry["prior_mode"] = mode
         return prior
     return None
 
@@ -539,6 +564,8 @@ def record_write(
         _failed_write(key, project, token, rel)
         return
     try:
+        if not entry.get("reason"):
+            entry["last_mode"] = None if content is None else _written_mode(target)
         with _LOCK:
             # Merge other paths written concurrently. The caller still holds
             # _edit_lock for this one, so its original snapshot cannot change.
@@ -740,9 +767,9 @@ def mark_redone(session: str, turn: str, paths: Iterable[str]) -> None:
 
 
 # ── redo records ─────────────────────────────────────────────────────────────────
-# Before undo writes, it saves the bytes it replaces (or "absent") as a redo record on the
-# newest turn of its range: {project, path, seq, wrote, saved, stored, marks}. ``wrote`` is
-# the revision undo puts on disk, ``saved`` the revision of the saved bytes, ``marks`` the
+# Before undo writes, it saves the bytes and mode it replaces (or "absent") as a redo
+# record on the newest turn of its range. ``wrote`` and ``saved`` are the revisions undo
+# writes and replaces, each paired with its corresponding mode. ``marks`` holds the
 # (turn, manifest path) pairs the undo marked. The bytes live beside the manifest as
 # ``redo-<token>`` so the 64 MiB cap and turn retention count and prune them with the turn.
 # A new operator message expires every record in the session (``expire_redo``).
@@ -774,8 +801,9 @@ def _drop_records(directory: Path, manifest: dict, tokens: Iterable[str] | None 
 def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegistry | None = None) -> dict[str, str]:
     """Save redo records for one undo. Returns ``{name: reason}`` for each item NOT saved.
 
-    ``items``: ``[{name, project, path, wrote, saved, text, marks}]``, ``text`` None for a
-    file the undo removes. Never raises: a failure makes the files not redoable, nothing more.
+    Each item supplies name, project, path, wrote, wrote_mode, saved, saved_mode, text
+    and marks. Text is None for a file absent before undo. Never raises, so even a
+    failed redo snapshot leaves undo available.
     """
     from tools.code_workspace import hidden
 
@@ -818,6 +846,7 @@ def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegis
                 records[token] = {
                     "project": item["project"], "path": item["path"], "seq": time.time_ns(),
                     "wrote": item["wrote"], "saved": item["saved"], "stored": data is not None,
+                    "wrote_mode": item.get("wrote_mode"), "saved_mode": item.get("saved_mode"),
                     "marks": [list(mark) for mark in item["marks"]],
                 }
             manifest.pop("redo_expired", None)

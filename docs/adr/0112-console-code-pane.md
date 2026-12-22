@@ -383,8 +383,15 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   refused. Bounded to the newest 20 turns per session and 64 MB in total; the oldest turns go
   first. Only the first touch of a path in a turn keeps a snapshot. Binary, mixed-line-ending
   or over-size files are recorded as **not undoable** with a reason.
+- **File permissions.** The manifest records the permission bits before and after each
+  file edit, including a command that only runs `chmod`. An absent file has no mode.
+  Undo, redo and rollback restore the bits with the bytes. Conflict checks compare
+  both across edits, between turns and against disk. When a mode cannot be restored
+  (Windows, a filesystem that refuses the change or an older journal without modes),
+  the result reports incomplete coverage and names the affected files. Ownership,
+  ACLs, extended attributes and timestamps are outside this journal's scope.
 - **`changed_during_turn`.** When a file the agent already wrote this turn holds different
-  bytes at its next agent write, the path is marked. Undoing it is then a conflict ("changed
+  bytes or permission bits at its next agent write, the path is marked. Undoing it is then a conflict ("changed
   during the turn") because the journal can't separate the agent's text from the other change.
 - **All-or-nothing by default, explicit subsets.** With no `paths`, every path the range
   changed is restored or none is: any conflict writes nothing. With `paths`, only those files
@@ -432,11 +439,12 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   (`runtime.turn_activity`, no new tracker), runs in the route before any write and again just
   before the restore, and only looks at the requested session. `GET` stays allowed during a
   turn.
-- **Redo.** Before undo writes, it saves the bytes it replaces (or "absent" for a file it
-  removes) with the revision it writes, as a redo record on the newest turn of its range.
+- **Redo.** Before undo writes, it saves the bytes and mode it replaces (or "absent"
+  for a missing file) with the revision and mode it writes, as a redo record on the
+  newest turn of its range.
   The bytes follow the journal's rules: never for secret-like or `.git` paths, within the
   per-file size limit and the 64 MiB cap, pruned with the turn. A file whose bytes can't be
-  saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes only
+  saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes and mode only
   when each file still holds exactly what undo wrote (or is still absent); otherwise it is a
   conflict (`<path> changed after the undo`, never naming a writer) and nothing changes.
   It shares undo's write path: all-or-nothing by default, a `paths` subset, the same locks,
