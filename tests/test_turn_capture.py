@@ -119,6 +119,18 @@ async def test_save_during_command_is_a_sticky_conflict(ws, monkeypatch):
     assert "during" in result.conflicts[0]["reason"] and a.read_bytes() == b"mine"
 
 
+async def test_later_reason_only_delta_is_not_a_conflict_and_drops_captured(ws):
+    a = ws.root / "a.txt"
+    a.write_bytes(b"old\n")
+    await ws.run("echo new>a.txt")
+    row = turn_undo.load_turn("s", "t")
+    assert row["captured_during_command"] == ["a.txt"] and not row["changed_during_turn"]
+    turn_undo.record_command(("s", "t"), ws.registry, "p", {"a.txt": {"changed": False, "reason": "x."}}, [])
+    row = turn_undo.load_turn("s", "t")
+    assert not row["changed_during_turn"] and not row["captured_during_command"]
+    assert row["not_undoable"] == [{"path": "a.txt", "reason": "x."}]
+
+
 async def test_replace_with_same_size_and_mtime_and_delete(ws, monkeypatch):
     a, b = ws.root / "a", ws.root / "b"
     a.write_bytes(b"old")

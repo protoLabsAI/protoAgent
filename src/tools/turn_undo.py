@@ -250,12 +250,17 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
             token = _safe(project + "\0" + rel)
             entry = manifest["files"].setdefault(token, {"project": project, "path": rel})
             entry.pop("undone", None)
-            if delta.get("changed") or ("last_revision" in entry and entry["last_revision"] != delta.get("prior_revision")):
+            # Only a delta that carries revisions can show an outside change between captures;
+            # a reason-only delta has nothing to compare and must not invent a conflict.
+            if delta.get("changed") or ("last_revision" in entry and "prior_revision" in delta
+                                        and entry["last_revision"] != delta["prior_revision"]):
                 entry["changed"] = True
             if "reason" in entry:
                 continue
             if "reason" in delta:
                 entry["reason"] = delta["reason"]
+                # Not undoable now, so it will not be written back; don't list it as captured.
+                entry.pop("captured_during_command", None)
                 continue
             if "prior_revision" not in entry:
                 if digest := delta.get("blob"):
