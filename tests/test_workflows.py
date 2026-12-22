@@ -14,6 +14,9 @@ from plugins.workflows.engine import (
 )
 from plugins.workflows.registry import WorkflowRegistry
 
+# Imports tools.turn_undo (POSIX/Windows permission branches) for the undo-journal test.
+pytestmark = pytest.mark.platform_sensitive
+
 VALID = {
     "name": "demo",
     "inputs": [{"name": "topic", "required": True}, {"name": "depth", "default": "deep"}],

@@ -38,6 +38,7 @@ Three things the in-tree copy adds (#3451):
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import logging
@@ -49,6 +50,8 @@ import subprocess  # noqa: F401
 import threading
 import time
 import weakref
+from io import BytesIO
+from pathlib import Path
 from typing import Annotated, Any
 
 from langchain_core.tools import tool
@@ -215,6 +218,29 @@ def _explain_stale_ref(out: str) -> str:
     return (f"Error: {ref} is stale or unknown — the page changed since the snapshot that issued "
             f"it. Run browser_snapshot again and use a fresh ref; for a form field, address it by "
             f"its visible LABEL instead (browser_form_read lists them), which survives re-renders.")
+
+
+def _screenshot_result(text: str, target: Path) -> str:
+    """Fit oversized Chrome captures for vision without rewriting the saved artifact."""
+    from graph import image_limits
+
+    # Use the actual capture dimensions: a running browser can predate a scale change.
+    # Only decode the extra range a 2x capture adds over a safe 1x page. Leave larger
+    # canvases to the normal omission guard, and ordinary screenshots to the SDK.
+    attachment = {"path": str(target)}
+    with target.open("rb") as capture:
+        dims = image_limits.image_dimensions(capture.read(65536))
+        cap = image_limits.MAX_DECODE_PIXELS
+        if dims and cap < dims[0] * dims[1] <= 4 * cap:
+            from PIL import Image
+
+            side = image_limits.max_side()
+            with Image.open(capture) as image:
+                image.thumbnail((side, side), Image.Resampling.LANCZOS)
+                buf = BytesIO()
+                image.save(buf, format="PNG")
+            attachment = {"b64": base64.b64encode(buf.getvalue()).decode(), "mime": "image/png"}
+    return multimodal_tool_result(text, images=[attachment])
 
 
 def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = False):
@@ -726,7 +752,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
                      "animations), so a viewport-only capture was saved instead.")
         if view:
             try:
-                return multimodal_tool_result(body + note, images=[{"path": str(target)}])
+                return await asyncio.to_thread(_screenshot_result, body + note, target)
             except Exception as e:  # noqa: BLE001 — the capture is already saved
                 log.warning("Could not attach screenshot for viewing: %s", e)
         return body + note

@@ -375,11 +375,26 @@ build the same thing without re-deriving it.
 
 - Preview uses the existing `agent_browser` CDP stream
   (`plugins/agent_browser/browser_stream.py`) without a second browser or a native view.
-- Placing Preview in a **Code-pane tab** is a proposal pending Josh's approval of the
-  workspace design.
+- Preview is a **third tab in the Code pane** (`File · Diff · Preview`), decided with
+  Josh's approval of the workspace design on 2026-12-22. There is no new rail tab.
 - It follows the current project: switching project switches what Preview shows.
 - The project's dev server starts **only with operator approval**; Preview never starts
   one on its own.
+
+**Design decisions (approved by Josh, 2026-12-22).** The full approved spec is
+`docs/design/engineer-workspace.md` (a design doc excluded from the published docs build, so
+cited as a path rather than a link).
+
+1. **Preview is a third tab in the Code pane:** `File · Diff · Preview`. No new rail tab.
+2. **Picks are numbered chips above the existing message box**, not inline markers in the text.
+3. **Undo on a file that changed after the turn:** refuse, name the file, and offer to undo
+   the other files. Never merge or overwrite.
+4. **Variations:** flip one at a time at every width, plus a side-by-side grid at full width
+   only.
+
+The chat is protoAgent's existing chat, extended, not duplicated. It gains only picks as
+attachments on the existing composer, changed files with Undo on a turn's result, and the
+variations row above the composer.
 
 **Step-1 proof (Claude Code, 2026-12-22, corrected).** Real `CDPStream`, headless Chrome on
 macOS, against Vite 8 + React 19 and Next.js 16.5 (Turbopack). Latency is measured at the
