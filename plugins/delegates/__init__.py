@@ -763,6 +763,17 @@ def _is_coordinating(state: Any) -> bool:
     return any((getattr(m, "additional_kwargs", {}) or {}).get("room") for m in messages)
 
 
+def _note_delegation(registry, target, state, project) -> None:
+    """Flag actual sends and accepted background jobs, including turns with no file tools."""
+    try:
+        from tools.turn_undo import note_unrecorded
+
+        if registry.get(target) is not None:
+            note_unrecorded(state, "delegate_to", getattr(project, "name", ""))
+    except Exception:  # A host without the journal must still be able to dispatch.
+        log.warning("[delegates] could not note delegation for undo", exc_info=True)
+
+
 async def _dispatch_into_room(
     registry: DelegateRegistry,
     target: str,
@@ -796,6 +807,8 @@ async def _dispatch_into_room(
     ``background=True`` never reaches here, but keys its own a2a sends to the same thread
     (``_spawn_background_delegation``, #5939), so it continues this conversation too.
     """
+    _note_delegation(registry, target, state, project)
+
     async def plain() -> str:
         extra = {"fresh_session": True} if fresh_session and not resume_task_id else {}
         if join_task_id:
@@ -979,6 +992,7 @@ async def _spawn_background_delegation(
     from . import conversations
 
     if mgr is None:
+        _note_delegation(registry, target, state, project)
         with conversations.delegate_summary(summary):
             return await registry.dispatch(
                 target, query, item_id=item_id or None, resume_task_id=resume_task_id or None, timeout=timeout, **extra
@@ -1109,6 +1123,7 @@ async def _spawn_background_delegation(
     if dedupe_key is not None:
         inflight_owner["id"] = job_id
         _INFLIGHT_DELEGATIONS[dedupe_key] = job_id
+    _note_delegation(registry, target, state, project)
     return (
         f"Started a background delegation to {target!r} (job `{job_id}`). It runs detached — "
         f"its reply comes back to me automatically on a later turn, so I should END my turn "

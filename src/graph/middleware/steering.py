@@ -130,6 +130,7 @@ class SteeringMiddleware(AgentMiddleware):
         # Stamped like a chat message, so a compaction's verbatim operator block can date it.
         # A fold into a private segment stays part of that private turn (never archived).
         stamps = sent_at_kwargs()
+        stamps["steered"] = True  # Part of the running turn, even after checkpoint replay.
         if audience == steering.AUDIENCE_PRIVATE:
             from graph.conversation_audience import AUDIENCE_KWARG, PRIVATE_AUDIENCE
 

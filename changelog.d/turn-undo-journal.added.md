@@ -1,0 +1,1 @@
+- **Engineer records file edits by turn.** A private, bounded journal keeps the original text and flags intervening saves, unsupported files, and changes that tools outside the journal may make: commands, delegates, executed code, plugin devkit writes, coder solves, and workflow runs. A change the journal fails to record marks that file not undoable and the turn incomplete.

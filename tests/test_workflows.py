@@ -14,6 +14,9 @@ from plugins.workflows.engine import (
 )
 from plugins.workflows.registry import WorkflowRegistry
 
+# Imports tools.turn_undo (POSIX/Windows permission branches) for the undo-journal test.
+pytestmark = pytest.mark.platform_sensitive
+
 VALID = {
     "name": "demo",
     "inputs": [{"name": "topic", "required": True}, {"name": "depth", "default": "deep"}],
@@ -657,6 +660,25 @@ def _register_plugin(tmp_path, monkeypatch, run_subagent):
     reg = _CapturingReg()
     wf.register(reg)
     return reg.tools
+
+
+async def test_run_workflow_tool_flags_the_turn_as_unrecorded(tmp_path, monkeypatch):
+    """Workflow steps can change project files outside the per-turn undo journal."""
+    from langchain_core.messages import HumanMessage
+
+    from tools.turn_undo import list_turns
+
+    async def run_subagent(subagent_type, prompt, description="", **_sdk_kwargs):
+        return "done"
+
+    tools = _register_plugin(tmp_path, monkeypatch, run_subagent)
+    await tools["save_workflow"].ainvoke(
+        {"name": "one-step", "description": "one step", "steps": [{"id": "a", "subagent": "researcher", "prompt": "go"}]}
+    )
+    state = {"session_id": "wf-undo", "messages": [HumanMessage("run it", id="turn")]}
+    assert "done" in await tools["run_workflow"].ainvoke({"name": "one-step", "state": state})
+    (row,) = list_turns("wf-undo")
+    assert [w["tool"] for w in row["unrecorded"]] == ["run_workflow"]
 
 
 GATED_STEPS = [

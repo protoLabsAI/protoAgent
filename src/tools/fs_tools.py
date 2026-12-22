@@ -44,6 +44,7 @@ from langgraph.prebuilt import InjectedState
 
 from graph.multimodal import multimodal_tool_result
 from tools import command_output as _command_output
+from tools import turn_undo
 from infra.proc import child_env, detached_kwargs, scrub_agent_env
 from tools.fs_view import split_lines
 from tools.run_auto_approve import compile_auto_approve, match_auto_approve
@@ -1661,7 +1662,9 @@ def build_fs_tools(config) -> list:
         )
 
     @tool
-    def write_file(project: str, path: str, content: str) -> str:
+    def write_file(
+        project: str, path: str, content: str, state: Annotated[Any, InjectedState] = None,
+    ) -> str:
         """Write (create/overwrite) a text file in a read-write managed project."""
         registry = registry_ref.get()
         try:
@@ -1678,7 +1681,8 @@ def build_fs_tools(config) -> list:
             # while both calls reported success.
             with _edit_lock(target):
                 existed = target.exists()
-                _write_text_verbatim(target, content)
+                with turn_undo.record_write(state, registry, project, path, target, content):
+                    _write_text_verbatim(target, content)
         except OSError as exc:
             return f"Error: cannot write {path}: {exc}"
         _announce_change(project, proj.root, target)
@@ -1691,6 +1695,7 @@ def build_fs_tools(config) -> list:
         old: str = "",
         new: str = "",
         edits: list[dict[str, str]] | None = None,
+        state: Annotated[Any, InjectedState] = None,
     ) -> str:
         """Edit a file in a read-write project: replace the one exact occurrence of `old` with `new`,
         or pass `edits=[{"old": ..., "new": ...}, ...]` to change several places in ONE call —
@@ -1746,10 +1751,6 @@ def build_fs_tools(config) -> list:
                         problem = "not found" if matches == 0 else f"not unique ({matches} matches) — add context"
                         return f"Error: edit {n} of {total}: old={shown}… {problem}"
                     text = text.replace(needle, replacement, 1)
-                try:
-                    _write_text_verbatim(target, text)
-                except OSError as exc:
-                    return f"Error: cannot write {path}: {exc}"
             else:
                 needle, replacement = old, new
                 if needle not in text and "\r\n" in text:
@@ -1761,17 +1762,19 @@ def build_fs_tools(config) -> list:
                     return f"Error: `old` not found in {path}."
                 if text.count(needle) > 1:
                     return f"Error: `old` is not unique in {path} ({text.count(needle)} matches) — add context."
-                try:
-                    _write_text_verbatim(target, text.replace(needle, replacement, 1))
-                except OSError as exc:
-                    return f"Error: cannot write {path}: {exc}"
+                text = text.replace(needle, replacement, 1)
+            try:
+                with turn_undo.record_write(state, registry, project, path, target, text):
+                    _write_text_verbatim(target, text)
+            except OSError as exc:
+                return f"Error: cannot write {path}: {exc}"
         _announce_change(project, proj.root, target)
         if pairs is not None:
             return f"Edited {path} ({len(pairs)} edits)."
         return f"Edited {path}."
 
     @tool
-    def delete_file(project: str, path: str) -> str:
+    def delete_file(project: str, path: str, state: Annotated[Any, InjectedState] = None) -> str:
         # The approval is a permanent-delete floor that even bypass-permissions mode can't skip.
         """Permanently delete ONE file (not a directory) in a managed project (relative path).
 
@@ -1814,7 +1817,8 @@ def build_fs_tools(config) -> list:
                 "Do not retry; wait for the operator's next instruction or ask how to proceed."
             )
         try:
-            target.unlink()
+            with _edit_lock(target), turn_undo.record_write(state, registry, project, path, target, None):
+                target.unlink()
         except OSError as exc:
             return f"Error: cannot delete {path}: {exc}"
         _announce_change(project, proj.root, target)
@@ -1930,7 +1934,10 @@ def build_fs_tools(config) -> list:
     if allow_run:
 
         @tool
-        async def run_command(project: str, command: str, timeout: float = 60.0, shell: str = "default") -> str:
+        async def run_command(
+            project: str, command: str, timeout: float = 60.0, shell: str = "default",
+            state: Annotated[Any, InjectedState] = None,
+        ) -> str:
             # Dual-use like execute_code: arbitrary argv with a fenced cwd, not a sandbox.
             """Run a shell command in a managed project's directory (fenced cwd).
 
@@ -2020,6 +2027,7 @@ def build_fs_tools(config) -> list:
             # and friends → it could write real data) or credential-shaped vars. Operator names
             # in filesystem.run_command_env_passthrough are kept.
             base = scrub_agent_env(child_env(), passthrough=run_env_passthrough)
+            turn_undo.note_unrecorded(state, "run_command", project, registry)
             res = await _shell_run(argv, cwd=str(root), timeout=timeout, base_env=base)
             if res.error:
                 raise ToolException(res.error)
