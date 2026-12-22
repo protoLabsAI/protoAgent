@@ -149,37 +149,84 @@ function useElementSize<T extends HTMLElement>() {
   return [ref, size] as const;
 }
 
-export default function PreviewTab({ project }: { project: string }) {
+function retryDelay(failures: number) {
+  return Math.min(1_000 * 2 ** (failures - 1), 30_000);
+}
+
+// The backend has ONE session. A bind can stop a server, so ignoring its late reply
+// isn't enough: serialize the requests even when CodePane remounts us for a new project.
+let bindQueue = Promise.resolve();
+
+function usePreviewSession(project: string) {
   const qc = useQueryClient();
+  const [bound, setBound] = useState<string | null>(null);
+  const [bindError, setBindError] = useState<unknown>(null);
+  const failures = useRef(0);
+  const stateQ = useQuery({
+    queryKey: previewStateKey(project),
+    enabled: bound === project,
+    queryFn: async ({ signal }) => {
+      try {
+        const state = await api.previewState();
+        if (!signal.aborted) failures.current = 0;
+        return state;
+      } catch (error) {
+        if (!signal.aborted) failures.current++;
+        throw error;
+      }
+    },
+    staleTime: 1_500,
+    retry: false,
+    refetchInterval: (q) => q.state.error ? retryDelay(failures.current)
+      : phaseOf(q.state.data, project) === "running" ? 5_000 : 1_500,
+  });
+
+  // A new mount must bind even if this project's cache still holds a confirmed URL.
+  // A restart (or another client) can also change the binding under a live poll.
+  const needsBind = bound !== project || stateQ.data?.project !== project;
+  useEffect(() => {
+    if (!needsBind) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    setBound(null);
+    setBindError(null);
+    failures.current = 0;
+    async function bind() {
+      if (!live) return;
+      try {
+        const state = await api.previewBindProject(project);
+        if (!live) return;
+        if (state.project !== project) throw new Error("Preview changed projects. Retrying…");
+        failures.current = 0;
+        qc.setQueryData(previewStateKey(project), state);
+        setBindError(null);
+        setBound(project);
+      } catch (error) {
+        if (!live) return;
+        setBindError(error);
+        timer = setTimeout(enqueue, retryDelay(++failures.current));
+      }
+    }
+    function enqueue() {
+      bindQueue = bindQueue.then(bind);
+    }
+    enqueue();
+    return () => { live = false; clearTimeout(timer); };
+  }, [needsBind, project, qc]);
+
+  return needsBind ? { data: undefined, error: bindError } : stateQ;
+}
+
+export default function PreviewTab({ project }: { project: string }) {
   const isMobile = useIsMobile();
   const [rootRef, rootSize] = useElementSize<HTMLDivElement>();
   const layout: PreviewLayout = isMobile ? "phone" : previewLayout(rootSize.width);
-
-  // Follow the pane: bind the plugin's preview session to this project (a different project
-  // ends the old session and stops its dev server), then poll the session.
-  const [bindError, setBindError] = useState<unknown>(null);
-  useEffect(() => {
-    let live = true;
-    api.previewBindProject(project).then(
-      (state) => { if (live) qc.setQueryData(previewStateKey(project), state); },
-      (error) => { if (live) setBindError(error); },
-    );
-    return () => { live = false; };
-  }, [project, qc]);
-
-  const stateQ = useQuery({
-    queryKey: previewStateKey(project),
-    queryFn: () => api.previewState(),
-    retry: false,
-    refetchInterval: (q) => (q.state.error ? false : phaseOf(q.state.data, project) === "running" ? 5_000 : 1_500),
-  });
-  const state = stateQ.data;
+  const { data: state, error } = usePreviewSession(project);
   const server = state?.server ?? null;
   // After a 409 the session still reports the exited server, including on remount.
-  const refusedRetry = useCodeViewer((s) => s.refusedRetry);
-  let phase: Phase = bindError || stateQ.error ? "unavailable" : phaseOf(state, project);
-  const refused = phase === "failed" && server != null &&
-    refusedRetry?.project === project && refusedRetry.runId === runId(server);
+  const refusedRun = useCodeViewer((s) => s.refusedRetries.get(project));
+  let phase: Phase = error ? "unavailable" : phaseOf(state, project);
+  const refused = phase === "failed" && server != null && refusedRun === runId(server);
   if (refused) phase = "idle";
 
   // A confirmed URL is shown in the shared browser session once per server run.
@@ -193,7 +240,6 @@ export default function PreviewTab({ project }: { project: string }) {
 
   let body;
   if (phase === "unavailable") {
-    const error = bindError ?? stateQ.error;
     const missing = error instanceof ApiError && error.status === 404;
     body = (
       <Empty
@@ -217,7 +263,7 @@ export default function PreviewTab({ project }: { project: string }) {
     body = <OpenFailed project={project} server={server!} error={open?.error ?? ""}
       onRetry={() => openKey && openRunOnce(openKey, server!.url, true)} />;
   } else if (phase === "failed") {
-    body = <Failed project={project} server={server!} />;
+    body = <Failed key={runId(server!)} project={project} server={server!} />;
   } else {
     body = <Running project={project} state={state!} phase={phase} layout={layout} />;
   }
@@ -389,8 +435,11 @@ function Failed({ project, server }: { project: string; server: PreviewServer })
       qc.setQueryData(previewStateKey(project), next);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        await qc.invalidateQueries({ queryKey: commandKey(project) });
+        // A poll may already have reported a newer run, even one with its own refusal.
+        const current = qc.getQueryData<PreviewState>(previewStateKey(project));
+        if (current?.project !== project || !current.server || runId(current.server) !== runId(server)) return;
         markRetryRefused(project, runId(server));
+        await qc.invalidateQueries({ queryKey: commandKey(project) });
       } else {
         toast({ tone: "error", title: "Couldn’t restart the dev server", message: errorText(error) });
       }
@@ -464,11 +513,24 @@ function Running({ project, state, phase, layout }: {
   // Pick, size and Reload exist only while the server runs (§2): leaving "running" ends Pick.
   useEffect(() => { if (!running) setPicking(false); }, [running]);
 
-  function togglePick() {
-    const next = !picking;
+  function setPick(next: boolean) {
     setPicking(next);
     setAnnounce(next ? "Pick on. Click an element, Esc to stop." : "Pick off.");
   }
+
+  function togglePick() { setPick(!picking); }
+
+  useEffect(() => {
+    if (!picking) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPick(false);
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [picking]);
 
   async function setDevice(value: string) {
     if (value === CUSTOM || value === device) return;
@@ -568,7 +630,8 @@ function Running({ project, state, phase, layout }: {
             state={running ? "live" : "building"}
             height={fit && fit.height ? fit.height : stage.height > HEAD ? stage.height - HEAD : undefined}
           >
-            {running ? <PluginView key={`${server.pid}`} view={STREAM_VIEW} embedded /> : null}
+            {running ? <PluginView key={`${server.pid}`} view={STREAM_VIEW} embedded
+              onEscape={() => { if (picking) setPick(false); }} /> : null}
           </InlineFrameCard>
         </div>
       </div>
