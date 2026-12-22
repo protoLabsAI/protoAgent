@@ -238,14 +238,10 @@ def fake_run(rc=0, stdout="ok", stderr="", record=None):
 async def test_open_passes_url_and_curated_launch_flags(monkeypatch):
     rec = []
     monkeypatch.setattr(tools.subprocess, "Popen", fake_popen(out="OPENED", record=rec))
-    # headless, but the anti-throttle --args now ride every session (#4510), before `open`
+    # Headless also gets the default Chrome args before `open`.
     t = _toolmap({"binary": "ab", "allowed_domains": "x.com", "max_output": 500})
     out = await t["browser_open"].ainvoke({"url": "https://x.com"})
     assert "OPENED" in out
-    anti = (
-        "--disable-backgrounding-occluded-windows,--disable-renderer-backgrounding,"
-        "--disable-background-timer-throttling"
-    )
     # rec[0] is the navigation; the wall probe's eval follows it (walls.py)
     assert rec[1] == ["ab", "eval", "--stdin"]
     assert rec[0] == [
@@ -255,7 +251,7 @@ async def test_open_passes_url_and_curated_launch_flags(monkeypatch):
         "--max-output",
         "500",
         "--args",
-        anti,
+        _DEFAULT_CHROME_ARGS,
         "open",
         "https://x.com",
     ]
@@ -4833,8 +4829,9 @@ _ANTI_THROTTLE = {
     "--disable-renderer-backgrounding",
     "--disable-background-timer-throttling",
 }
-_ANTI_THROTTLE_ARGS = (
-    "--disable-backgrounding-occluded-windows,--disable-renderer-backgrounding,--disable-background-timer-throttling"
+_DEFAULT_CHROME_ARGS = (
+    "--disable-backgrounding-occluded-windows,--disable-renderer-backgrounding,"
+    "--disable-background-timer-throttling,--force-device-scale-factor=2"
 )
 
 
@@ -4844,7 +4841,7 @@ def test_headless_default_injects_anti_throttle_args():
     # rAF animations never start. (Was `== []` before #4510.)
     for cfg in ({}, None):
         f = rt.launch_flags(cfg)
-        assert f == ["--args", _ANTI_THROTTLE_ARGS]  # just the anti-throttle args, no --headed
+        assert f == ["--args", _DEFAULT_CHROME_ARGS]
         assert "--headed" not in f
 
 
@@ -4870,22 +4867,21 @@ def test_curated_flags_stable_order():
         "--max-output",
         "500",
         "--args",
-        _ANTI_THROTTLE_ARGS,
+        _DEFAULT_CHROME_ARGS,
     ]
 
 
 def test_headed_injects_anti_throttle_args():
-    # r2: headed output is unchanged from before #4510 (pinned exactly).
     f = rt.launch_flags({"headed": True})
-    assert f == ["--headed", "--args", _ANTI_THROTTLE_ARGS]
-    assert set(f[2].split(",")) == _ANTI_THROTTLE  # keep a headed window rendering unfocused
+    assert f == ["--headed", "--args", _DEFAULT_CHROME_ARGS]
+    assert _ANTI_THROTTLE <= set(f[2].split(","))  # keep a headed window rendering unfocused
 
 
 def test_headless_also_injects_anti_throttle_args():
     # r1 (#4510): used to be a clean argv (no --args); now the three args ride headless too,
     # appended after the curated flags.
     f = rt.launch_flags({"allowed_domains": "x.com"})
-    assert f == ["--allowed-domains", "x.com", "--args", _ANTI_THROTTLE_ARGS]
+    assert f == ["--allowed-domains", "x.com", "--args", _DEFAULT_CHROME_ARGS]
     assert "--headed" not in f
 
 
@@ -4915,7 +4911,7 @@ def test_browser_args_without_stealth_passes_through():
     f = rt.launch_flags({"browser_args": "--mute-audio"})
     args = f[f.index("--args") + 1].split(",")
     assert args[0] == "--mute-audio"  # the user arg leads; the anti-throttle args merge after
-    assert set(args[1:]) == _ANTI_THROTTLE
+    assert args[1:] == _DEFAULT_CHROME_ARGS.split(",")
     assert "--user-agent" not in f  # no stealth → no UA injection
 
 
@@ -5752,8 +5748,8 @@ def test_register_still_contributes_everything_with_garbage_numbers(monkeypatch)
 
 def test_a_non_numeric_max_output_never_breaks_launch_flags():
     # junk → no --max-output, no crash (the anti-throttle --args still rides along, #4510)
-    assert rt.launch_flags({"max_output": "lots"}) == ["--args", _ANTI_THROTTLE_ARGS]
-    assert rt.launch_flags({"max_output": "250"}) == ["--max-output", "250", "--args", _ANTI_THROTTLE_ARGS]
+    assert rt.launch_flags({"max_output": "lots"}) == ["--args", _DEFAULT_CHROME_ARGS]
+    assert rt.launch_flags({"max_output": "250"}) == ["--max-output", "250", "--args", _DEFAULT_CHROME_ARGS]
 
 
 def test_the_panel_router_builds_with_garbage_numbers():
