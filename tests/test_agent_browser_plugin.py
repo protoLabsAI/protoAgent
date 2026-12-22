@@ -1019,7 +1019,7 @@ def _writing_popen(data=b"bytes", record=None, rc=0, url="https://example.test/"
             return _FakeProc(argv, out=content.encode())
         if argv[1] in ("screenshot", "pdf"):
             if data is not None:
-                Path(argv[2]).write_bytes(data)
+                Path(argv[3] if argv[2] == "--full" else argv[2]).write_bytes(data)
             return _FakeProc(argv, out=b"(ok)" if rc == 0 else b"", err=b"" if rc == 0 else b"boom", rc=rc)
         return _FakeProc(argv, out=b"ok")
 
@@ -1059,6 +1059,25 @@ async def test_screenshot_attaches_saved_image_and_preserves_artifact_warning(mo
     assert len(envelope["images"]) == 1
     assert envelope["images"][0]["mime"] == "image/png"
     assert base64.b64decode(envelope["images"][0]["b64"]) == target.read_bytes() == data
+
+
+async def test_tall_full_page_screenshot_at_2x_attaches_a_fitted_copy(monkeypatch):
+    from PIL import Image
+
+    from graph.image_limits import fit_image
+
+    # A 1280 × 10,000 CSS pixel page at 2x exceeds the model's 40 MP decode cap.
+    png = io.BytesIO()
+    Image.new("L", (2560, 20_000), "white").save(png, format="PNG", compress_level=1)
+    data = png.getvalue()
+    assert fit_image(data, "image/png") is None
+    monkeypatch.setattr(tools.subprocess, "Popen", _writing_popen(data=data))
+    tool = _toolmap({"binary": "ab", "device_scale_factor": 2})["browser_screenshot"]
+    out = await tool.ainvoke({"path": "tall.png", "full_page": True})
+
+    assert (storage.capture_root() / "tall.png").read_bytes() == data
+    attachment, = parse_multimodal_result(out)["images"]
+    assert fit_image(base64.b64decode(attachment["b64"]), attachment["mime"]) is not None
 
 
 async def test_screenshot_attachment_failure_preserves_saved_result(monkeypatch, caplog):
