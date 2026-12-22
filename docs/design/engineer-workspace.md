@@ -83,6 +83,15 @@ explainable (§4.7).
 One primary button: **Start dev server**. Pressing it is the operator's OK to run the project.
 If the script changes (agent or human), this card comes back before the next run.
 
+**What runs:** a disclosure under the command lists every script the package manager runs for
+it, by name and full text: `predev` (when present), `dev`, `postdev` (when present). It is
+closed by default. When something changed since the last approval (a Retry refused because
+package.json changed, or a Start refused for the same reason), it opens on its own and each
+changed script carries a `changed` badge (`new` or `removed` when the script appeared or went
+away). Retry re-runs only what was approved for that run (the package.json revision the
+session reports with the server, also after a reload or when the agent's own approval card
+started it), so any edit since brings this card back instead of running unseen text.
+
 ### 4.4 Preview: running
 Bar: address (read-only URL), Reload, device size (`Fit · Laptop 1440 · Tablet 820 · Phone 390 ·
 Custom…`), **Pick**. Pick is a toggle (`aria-pressed`), shortcut shown with `Kbd`.

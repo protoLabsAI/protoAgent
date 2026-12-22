@@ -388,3 +388,25 @@ async def test_an_approval_covers_only_the_command_the_card_showed(tmp_path, mon
     out = await tools["browser_preview_start"].ainvoke({"project": "app"})
     assert "changed while the approval card was open" in out and sp.calls == []
     assert "T|tools:1" not in pv._SHOWN
+
+
+# ── the Code pane's Preview tab (docs/design/engineer-workspace.md §4.4) ───────────────
+
+
+def test_state_carries_the_last_six_log_lines_and_the_laptop_size(tmp_path):
+    root = _project(tmp_path, "app")
+    mgr, _ = _manager(tmp_path, {"app": root})
+    _, _, cmd, _ = mgr.resolve("app")
+    srv = mgr.start("app", root, cmd, {"decision": "approve"})
+    assert mgr.wait_for_url(2.0)  # the pump has drained the fake server's one line
+    srv.log.extend(f"line {i}" for i in range(10))
+    assert mgr.state()["server"]["log"] == [f"line {i}" for i in range(4, 10)]
+    assert mgr.state()["presets"]["laptop"] == {"width": 1440, "height": 900}
+    assert mgr.set_device("Laptop") == "laptop" and pv.preset_size("laptop") == (1440, 900)
+
+
+def test_the_panel_page_has_an_embedded_preview_mode():
+    page = bp._INTERACTIVE_PAGE
+    assert 'get("embed")==="preview"' in page and ".embed .bar{display:none}" in page
+    # Embedded in Preview, the homepage is never auto-opened over the dev server.
+    assert "let autoStarted=EMBED;" in page

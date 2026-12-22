@@ -18,7 +18,7 @@ async function openDiffTab(page: Page) {
   await composer.fill("SHOWCODE: open the pane");
   await composer.press("Enter");
   await expect(page.getByTestId("code-pane")).toBeVisible();
-  await page.getByTestId("code-pane").getByRole("tab", { name: "Diff", exact: true }).click();
+  await page.getByTestId("code-pane").getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "Diff", exact: true }).click();
 }
 
 /** The working tree is clean until `state.changed` flips — then the mock's real diff. */
@@ -58,10 +58,10 @@ test.describe("follow mode", () => {
     await composer.press("Enter");
     await expect(page.getByTestId("code-pane-path")).toHaveText("src/server.ts");
     const pane = page.getByTestId("code-pane");
-    await expect(pane.getByRole("tab", { name: "File", exact: true, selected: true })).toBeVisible();
+    await expect(pane.getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "File", exact: true, pressed: true })).toBeVisible();
 
     await page.getByTestId("code-follow").click();
-    await expect(pane.getByRole("tab", { name: "Diff", exact: true, selected: true })).toBeVisible({ timeout: 5_000 });
+    await expect(pane.getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "Diff", exact: true, pressed: true })).toBeVisible({ timeout: 5_000 });
     await expect(page.locator(".code-pane__file-row.is-active")).toContainText("notes/todo.md");
     const diffHost = page.locator(".code-pane__body--diff diffs-container");
     await expect

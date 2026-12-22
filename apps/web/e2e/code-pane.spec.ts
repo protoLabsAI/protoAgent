@@ -108,7 +108,7 @@ test("a line-less open starts at the TOP of the file, not scrolled to its end", 
 test("Diff tab: file list with +/- counts, a hidden secret, and a click opens the line", async ({ page }) => {
   await send(page, "SHOWCODE: diff please");
   await expect(page.getByTestId("code-pane")).toBeVisible();
-  await page.getByTestId("code-pane").getByRole("tab", { name: "Diff", exact: true }).click();
+  await page.getByTestId("code-pane").getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "Diff", exact: true }).click();
 
   const list = page.getByTestId("code-pane-files");
   await expect(list.locator("button")).toHaveCount(7);
@@ -128,12 +128,12 @@ test("Diff tab: file list with +/- counts, a hidden secret, and a click opens th
     const row = rows.find((r) => r.getAttribute("data-line") === "25") ?? rows[0];
     row?.click();
   });
-  await expect(page.getByTestId("code-pane").getByRole("tab", { name: "File", exact: true, selected: true })).toBeVisible();
+  await expect(page.getByTestId("code-pane").getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "File", exact: true, pressed: true })).toBeVisible();
   await expect(page.getByTestId("code-pane-path")).toHaveText("src/server.ts");
   await expect(page.getByTestId("code-pane-range")).toHaveText(/^L2\d$/);
 
   // Another file in the list swaps the patch.
-  await page.getByTestId("code-pane").getByRole("tab", { name: "Diff", exact: true }).click();
+  await page.getByTestId("code-pane").getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "Diff", exact: true }).click();
   await list.locator("button", { hasText: "notes/todo.md" }).click();
   await expect
     .poll(() => diffHost.evaluate((el) => el.shadowRoot?.textContent?.includes("rate-limit") ?? false))
@@ -155,7 +155,7 @@ for (const [prompt, testId, text] of [
 test("Diff tab: a pure rename, an oversized new file, and a DELETED line opening the current file", async ({ page }) => {
   await send(page, "SHOWCODE: diff edge cases");
   await expect(page.getByTestId("code-pane")).toBeVisible();
-  await page.getByTestId("code-pane").getByRole("tab", { name: "Diff", exact: true }).click();
+  await page.getByTestId("code-pane").getByRole("group", { name: "Workspace view" }).getByRole("button", { name: "Diff", exact: true }).click();
   const list = page.getByTestId("code-pane-files");
 
   // A rename with no hunks: never a blank body.
