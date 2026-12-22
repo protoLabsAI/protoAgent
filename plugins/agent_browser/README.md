@@ -74,6 +74,7 @@ Homebrew, Cargo), or a path pinned in the `binary` setting, always wins over the
 | `setup_steps.py` | the setup steps behind the Download agent-browser / Install Chrome buttons |
 | `browser_panel.py` | the Browser panel page + routes — the interactive canvas, the gated nav / stream-ticket / WS-stream routes |
 | `browser_stream.py` | the CDP bridge — screencast frames out, input in, viewport resize + nav re-arm; the WS ticket auth |
+| `preview.py` | the Workspace Preview session — bound to the Code pane's project, the approval-gated dev server (Vite / Next.js `dev` script), device presets, and the `browser_preview_*` tools |
 | `walls.py` | bot-wall / sign-in-wall detection after `browser_open` — a dependency-free probe (`PROBE_JS`) + classifier (`check`) other plugins can reuse |
 | `runner.py` | the one hardened subprocess path (aggregate byte cap, process-group kill, bounded joins, stdin feeder) the tools and the client both run on, plus the process-wide per-session guard |
 | `client.py` | the browser client OTHER plugins get from the `agent_browser.client` service — see [For plugin authors](#for-plugin-authors-the-browser-client) |

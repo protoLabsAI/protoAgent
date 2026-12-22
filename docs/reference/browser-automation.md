@@ -375,6 +375,30 @@ operator bearer, and the `WS /stream` bridge self-gates with a **single-use, 30-
 ticket** minted only by that gated route — because the host's auth middleware is HTTP-only
 and does not cover WebSocket handshakes.
 
+### Workspace Preview
+
+The Engineer workspace's **Preview** ([ADR 0112](/adr/0112-console-code-pane#workspace-preview))
+rides this same stream; it adds a preview *session* bound to the Code pane's current
+project, not a second browser:
+
+- **Follows the project.** The console reports the Code pane's project with `POST
+  /api/plugins/agent_browser/preview/project`. A different project ends the old session
+  and stops its dev server.
+- **Dev server only on approval.** `browser_preview_start` reads the project's
+  `package.json` `dev` script (Vite or Next.js; the package manager follows the lockfile)
+  and shows an approval card before running it. A denial starts nothing. There is no HTTP
+  start route. Once approved, the URL the server prints is opened in the shared session,
+  so the panel shows it.
+- **Stops with the session.** `browser_preview_stop`, `POST …/preview/stop`, a project
+  switch, or host shutdown stops the dev server and its child processes.
+- **Device sizes.** `desktop` (1280×800), `tablet` (820×1180) and `phone` (390×844) CSS
+  pixels, or `fit` to follow the panel. Set them with `browser_preview_device`, `POST
+  …/preview/device`, or a `{t:"device", name}` stream message; every open viewport
+  follows. A preset sets the layout viewport without changing the browser's scale
+  factor. Sharpness comes from the browser's launch flag, not from emulation or CSS zoom.
+- **Untrusted.** Dev-server output returned by `browser_preview_status` sits inside the
+  same untrusted-content markers as page text.
+
 ## Which browser an agent drives
 
 **One browser per agent.** The CLI keeps a browser per *session name* — its own daemon,

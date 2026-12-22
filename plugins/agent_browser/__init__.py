@@ -107,6 +107,18 @@ def register(registry) -> None:
     except Exception:  # noqa: BLE001 — tools are the foundation; log loudly if they fail
         log.exception("[agent_browser] registering browser tools failed")
 
+    # Workspace Preview (preview.py, ADR 0112 #workspace-preview): the agent's preview tools,
+    # bound to the Code pane's project. Registered apart from the browser worker's toolset —
+    # starting a dev server needs an approval card, which a delegated subagent can't show.
+    # The surface's ``stop`` ends the preview session at shutdown so no dev server outlives it.
+    try:
+        from . import preview
+        for t in preview.build_preview_tools(cfg):
+            registry.register_tool(t)
+        registry.register_surface(_noop_start, stop=preview.MANAGER.shutdown, name="agent_browser_preview")
+    except Exception:  # noqa: BLE001 — Preview is an add-on; the browser tools still serve
+        log.exception("[agent_browser] registering the preview tools failed")
+
     # Interactive Browser panel console view. Register it best-effort so the tools still
     # serve if the panel can't import. TWO routers at DISTINCT prefixes: the PAGE stays on
     # the public /plugins/agent_browser (an iframe page-load can't carry a bearer); the
@@ -139,6 +151,11 @@ def register(registry) -> None:
             and any(c in profile for c in "/\\~")):
         log.warning("[agent_browser] session_scope=per_session with profile=%r: only one chat at "
                     "a time can hold that profile dir; the others' browser_open will fail", profile)
+
+
+def _noop_start():
+    """The preview surface has nothing to run at boot — it exists for its ``stop``."""
+    return None
 
 
 def _browser_worker(tool_names: list[str]):

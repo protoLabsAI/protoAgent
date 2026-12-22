@@ -45,7 +45,7 @@ import subprocess
 from fastapi import APIRouter, Body, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import browser_stream, preflight, runtime
+from . import browser_stream, preflight, preview, runtime
 from .runtime import bad_operand, flag, launch_flags, number
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
@@ -70,6 +70,25 @@ def _bind_device(ws, device_id: str | None) -> None:
     except ImportError:
         return
     bind_device(ws, device_id)
+
+
+async def _apply_device(cdp, device) -> None:
+    """Apply a Preview preset to one stream: its CSS size, or back to the panel for ``fit``."""
+    await cdp.set_device(preview.preset_size(device), preview.PRESET_FRAME_DPR)
+
+
+def _follow_device(cdp):
+    """Subscribe ``cdp`` to the session's preset changes. A change can come from any thread
+    (a route's worker thread, a tool), so it is handed to this stream's loop."""
+    loop = asyncio.get_running_loop()
+
+    def on_change(device):
+        def run():
+            task = loop.create_task(_apply_device(cdp, device))
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())  # never "never retrieved"
+        loop.call_soon_threadsafe(run)
+
+    return preview.MANAGER.subscribe(on_change)
 
 
 def build_panel_router(cfg: dict | None):
@@ -207,10 +226,16 @@ def build_panel_data_router(cfg: dict | None):
                 pass
 
         send_task = None
+        unsubscribe = None
         try:
             async with browser_stream.CDPStream(page_ws, on_frame, quality=quality, nav_cb=on_nav) as cdp:
                 await cdp.start_screencast()
                 send_task = asyncio.create_task(sender())
+                # Preview device presets (preview.py): the session's preset pins this stream's
+                # viewport now and on every later change, from the panel, a route or a tool.
+                unsubscribe = _follow_device(cdp)
+                if preview.MANAGER.device != preview.FIT:   # fit = the panel's own resize path
+                    await _apply_device(cdp, preview.MANAGER.device)
                 while True:
                     # race operator input against the CDP socket dying — if the page target
                     # goes away, break so the client reconnects to the live page fast.
@@ -220,7 +245,13 @@ def build_panel_data_router(cfg: dict | None):
                     if recv not in done:
                         recv.cancel()
                         break
-                    await cdp.dispatch(recv.result())
+                    msg = recv.result()
+                    if isinstance(msg, dict) and msg.get("t") == "device":
+                        # Through the session, so every open viewport follows (and a reconnect
+                        # keeps it); the listener above applies it to this stream.
+                        await asyncio.to_thread(preview.MANAGER.set_device, msg.get("name"))
+                        continue
+                    await cdp.dispatch(msg)
         except WebSocketDisconnect:
             pass
         except Exception:  # noqa: BLE001 — a CDP/stream fault must not take down the worker
@@ -230,8 +261,36 @@ def build_panel_data_router(cfg: dict | None):
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            if unsubscribe:
+                unsubscribe()
             if send_task:
                 send_task.cancel()
+
+    # ── Workspace Preview session (preview.py) — gated HTTP like /nav ─────────────
+    # No START route: the dev server starts only from browser_preview_start's approval card.
+    @router.get("/preview")
+    async def _preview_state():
+        return JSONResponse(preview.MANAGER.state())
+
+    @router.post("/preview/project")
+    async def _preview_project(body: dict = Body(...)):
+        """The Code pane's current project. A different project ends the old preview
+        session (its dev server stops)."""
+        project = str(body.get("project") or "").strip()
+        return JSONResponse(await asyncio.to_thread(preview.MANAGER.bind_project, project))
+
+    @router.post("/preview/device")
+    async def _preview_device(body: dict = Body(...)):
+        dev = await asyncio.to_thread(preview.MANAGER.set_device, body.get("device"))
+        if dev is None:
+            return JSONResponse({"ok": False, "error": f"unknown device {body.get('device')!r}"},
+                                status_code=400)
+        return JSONResponse({"ok": True, **preview.MANAGER.state()})
+
+    @router.post("/preview/stop")
+    async def _preview_stop():
+        stopped = await asyncio.to_thread(preview.MANAGER.stop)
+        return JSONResponse({"ok": True, "stopped": stopped, **preview.MANAGER.state()})
 
     @router.post("/nav")
     async def _nav(body: dict = Body(...)):

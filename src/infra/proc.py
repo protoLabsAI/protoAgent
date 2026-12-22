@@ -28,9 +28,9 @@ The contract:
 POSIX primitives are process groups (``setsid``/``killpg``); Windows uses
 ``taskkill /T`` — the built-in tree walker — with every wait BOUNDED so a
 stalled taskkill can never extend a caller's own timeout (#2413 review).
-Windows Job Objects would be the airtight upgrade (a tree that can't detach);
-taskkill is deliberate for now — no pywin32 dependency, and the frozen sidecar
-stays stdlib-only. Revisit in ADR 0098 if tree-escape shows up in practice.
+For launchers that may exit before their children, :func:`popen_tree` and
+:func:`stop_popen_tree` retain a Windows Job Object because taskkill needs
+a live root. PID-only callers continue to use taskkill.
 """
 
 from __future__ import annotations
@@ -214,6 +214,85 @@ def child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
         else:
             del env[key]
     return env
+
+
+# ── synchronous trees whose children can outlive the launcher ─────────────────
+
+
+def popen_tree(args, **kwargs) -> subprocess.Popen:
+    """Start a tree with a stable group identity. Pair with :func:`stop_popen_tree`
+    even if the launcher (for example a package manager) has already exited.
+    """
+    options = group_kwargs()
+    if _WINDOWS:
+        # Assign the job before the launcher can spawn a child or exit.
+        options["creationflags"] |= 0x00000004  # CREATE_SUSPENDED
+    proc = subprocess.Popen(args, **kwargs, **options)
+    if _WINDOWS:
+        try:
+            proc._tree_job = _resume_in_job(proc)
+        except Exception:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise
+    return proc
+
+
+def _resume_in_job(proc):
+    """Keep a Windows tree handle even after the root exits, when taskkill /T loses it."""
+    import ctypes
+    from ctypes.wintypes import HANDLE
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = HANDLE
+    job = HANDLE(kernel.CreateJobObjectW(None, None))
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process = HANDLE(int(proc._handle))
+        if not kernel.AssignProcessToJobObject(job, process):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # Popen closes the primary thread handle, retaining only the process handle.
+        status = ctypes.WinDLL("ntdll").NtResumeProcess(process)
+        if status < 0:
+            raise OSError(f"Could not resume preview process (NTSTATUS {status:#x})")
+        return job
+    except Exception:
+        kernel.CloseHandle(job)
+        raise
+
+
+def stop_popen_tree(proc: subprocess.Popen, *, grace_s: float = 5.0) -> None:
+    """Stop a :func:`popen_tree` group even when the original process has exited."""
+    if _WINDOWS:
+        import ctypes
+
+        job = proc._tree_job
+        if job is None:
+            return
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        try:
+            if not kernel.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(job)
+            proc._tree_job = None
+    else:
+        # start_new_session made the launcher's PID the group ID. It remains
+        # usable after the launcher exits, unlike getpgid(proc.pid).
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            deadline = time.monotonic() + grace_s
+            while time.monotonic() < deadline:
+                proc.poll()  # reap the launcher so it doesn't keep the group alive
+                os.killpg(proc.pid, 0)
+                time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
+    proc.wait(timeout=grace_s)
 
 
 # ── tree teardown ────────────────────────────────────────────────────────────
@@ -841,6 +920,8 @@ __all__ = [
     "host_teardown_started",
     "kill_tree",
     "pid_alive",
+    "popen_tree",
+    "stop_popen_tree",
     "reap_tracked_trees",
     "signal_tree",
     "sweep_orphaned_trees",

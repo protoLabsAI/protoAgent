@@ -16,6 +16,12 @@ description: >-
   keyboard/scroll over a gated same-origin WebSocket), so you can click and type in the
   page alongside the agent.
 
+  **Workspace Preview** reads the selected project's `package.json` and checks for
+  lockfiles. With operator approval, it runs the project's `dev` script through npm,
+  pnpm, Yarn or Bun. The script runs with the host user's permissions. Like
+  `run_command`, Preview filters agent identity and credential variables from the
+  child environment unless listed in `filesystem.run_command_env_passthrough`.
+
   The **`agent-browser`** CLI installs itself: with none on PATH, the plugin downloads
   the pinned, checksum-verified release on first use (or from the setup banner's
   **Download agent-browser** button), and the banner's **Install Chrome** button fetches
@@ -129,3 +135,7 @@ capabilities:
   filesystem: scoped        # ENFORCED (#3451): browser_screenshot / browser_pdf write only
                             # inside this plugin's own instance store (sdk.plugin_store),
                             # and a traversing/absolute path is refused, not redirected.
+                            # Preview reads package.json and checks lockfiles in the
+                            # registered project. The capture fence does not sandbox scripts.
+  # Browser CLI, macOS display wake, and Preview's operator-approved dev script.
+  subprocess: ["agent-browser", "caffeinate", "npm", "pnpm", "yarn", "bun"]
