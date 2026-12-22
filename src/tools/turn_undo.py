@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 _MAX_TURNS = 20
 _MAX_BYTES = 64 * 1024 * 1024
+_MAX_PREVIEW_CHARS = 8_000_000  # one base64 JPEG
 _LOCK = threading.Lock()
 _ABSENT = "absent"
 _REASONS = {
@@ -258,6 +259,73 @@ def _failed_write(key: tuple[str, str], project: str, token: str | None, rel: st
     _mark_incomplete(key, project, marker)
 
 
+def _preview_before(project: str, root: Path) -> tuple[str, str] | None:
+    """Optional, outside the manifest lock. Browser failure must never affect undo."""
+    try:
+        from graph.plugin_services import get_service
+
+        capture = get_service("agent_browser.preview_before")
+        if capture:
+            return capture(project, root)
+    except Exception:
+        log.debug("Preview unavailable before edit", exc_info=True)
+    return None
+
+
+def _preview_path(directory: Path, project: str) -> Path:
+    # A direct child so both count and byte pruning include the pair. Keep image
+    # data out of the manifests read by list_turns and every pruning pass.
+    return directory / f"preview-{_safe(project)}.json"
+
+
+def _record_preview(directory: Path, manifest: dict, project: str, path: str,
+                    before: tuple[str, str] | None) -> None:
+    previews = manifest.get("previews", {})
+    if before and project not in previews:
+        binding, image = before
+        if not isinstance(binding, str) or not isinstance(image, str) or not 0 < len(image) <= _MAX_PREVIEW_CHARS:
+            raise ValueError("Invalid Preview baseline")
+        atomic_write(_preview_path(directory, project), json.dumps({"before": image}), mode=0o600)
+        previews[project] = {"binding": binding}
+        manifest["previews"] = previews
+    if project in previews:
+        previews[project].update(path=path, written=time.monotonic_ns())
+
+
+def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegistry,
+                     *, expected: int | None = None, after: str | None = None) -> dict:
+    """Read the private JPEG pair, optionally completing it for exactly the edit observed.
+
+    A later edit invalidates the previous after image, never the original before.
+    Missing/pruned turns are never recreated by a late browser response.
+    """
+    with _LOCK:
+        directory = _directory(*key, registry)
+        manifest = _read(directory)
+        edit = manifest.get("previews", {}).get(project)
+        if not edit or key in _MEMORY or any(
+            e.get("reason") or e.get("undone") for e in manifest["files"].values() if e["project"] == project
+        ):
+            raise FileNotFoundError("No eligible Preview edit")
+        path = _preview_path(directory, project)
+        with open_regular(path) as stream:
+            if os.fstat(stream.fileno()).st_size > 2 * _MAX_PREVIEW_CHARS + 1024:
+                raise ValueError("Invalid Preview pair")
+            pair = json.load(stream)
+        if after is not None:
+            if not 0 < len(after) <= _MAX_PREVIEW_CHARS:
+                raise ValueError("Invalid Preview capture")
+            if edit["written"] != expected:
+                raise ValueError("Preview edit changed during capture")
+            pair.update(after=after, written=edit["written"])
+            atomic_write(path, json.dumps(pair), mode=0o600)
+            _prune(directory.parent.parent)
+            if not path.is_file():
+                raise FileNotFoundError("Preview pruned")
+        return {**edit, "before": pair["before"],
+                "after": pair.get("after") if pair.get("written") == edit["written"] else None}
+
+
 @contextmanager
 def record_write(
     state: Any, registry: ProjectRegistry, project: str, path: str, target: Path, content: str | None,
@@ -267,7 +335,7 @@ def record_write(
     Any journaling failure makes the turn incomplete and the path not_undoable for
     the rest of the turn, so a later write can't record the agent's own edit as prior.
     """
-    key = token = None
+    key = token = before = None
     rel = path
     failed = False
     try:
@@ -282,11 +350,14 @@ def record_write(
             directory = _directory(session, turn, registry)
             with _LOCK:
                 files = _current(directory, turn, project)["files"]
+                first = not any(e["project"] == project for e in files.values())
                 entry = files.get(token, {"project": project, "path": rel})
                 blocked = _MEMORY.get(key, {}).get("files", {}).get(token)
             if blocked:
                 entry["reason"] = blocked["reason"]
             prior = _capture(entry, path, target, content)
+            if first and not entry.get("reason"):
+                before = _preview_before(project, registry.get(project).root)
     except Exception:
         log.warning("Could not prepare undo journal", exc_info=True)
         failed = True
@@ -311,7 +382,15 @@ def record_write(
                 snapshot.unlink(missing_ok=True)
             elif prior is not None:
                 atomic_write(snapshot, prior, mode=0o600)
+            # Parallel first writes may both have captured a baseline. Only the
+            # first committed write can supply it, even if its capture failed.
+            if before and any(e["project"] == project for e in manifest["files"].values()):
+                before = None
             manifest["files"][token] = entry
+            try:
+                _record_preview(directory, manifest, project, rel, before)
+            except Exception:
+                log.warning("Could not record Preview baseline", exc_info=True)
             _save(directory, manifest)
     except Exception:
         log.warning("Could not record file edit for undo", exc_info=True)
