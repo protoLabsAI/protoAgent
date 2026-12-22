@@ -7,7 +7,8 @@ A variation is a saved copy of that last state for every undoable file of the tu
 
 * ``save_variant`` stores the files the turn changed, exactly as they are on disk now, as one
   variation (at most :data:`MAX_VARIANTS`) and makes it the active one.
-* ``switch_variant`` writes another variation into the working tree. A file the variation
+* ``switch_variant`` writes another variation into the working tree. Original is a built-in
+  choice backed by the journal's prior snapshots while a set exists. A file the variation
   doesn't name (the turn first touched it after the variation was saved) goes back to its
   pre-turn bytes, which is what it held when that variation was saved.
 * ``keep_variant`` makes one variation the turn's result and discards the stored others.
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_VARIANTS = 4
+_ORIGINAL = "original"
 _ABSENT = turn_undo._ABSENT
 _MAX_LABEL = 200
 SECRET = "secret-like path or Git metadata"
@@ -64,9 +66,10 @@ class UnknownVariant(LookupError):
 class VariantConflict(Exception):
     """Files changed after the journal's last expected state; nothing was stored or written."""
 
-    def __init__(self, conflicts: list[dict]):
+    def __init__(self, conflicts: list[dict], *, during_turn: bool = False):
         super().__init__("; ".join(row["reason"] for row in conflicts))
         self.conflicts = conflicts
+        self.during_turn = during_turn
 
 
 @dataclass
@@ -131,6 +134,17 @@ def _load(session: str, turn: str) -> tuple[Path, dict]:
     return directory, manifest
 
 
+def _save_manifest(directory: Path, manifest: dict) -> None:
+    try:
+        turn_undo._save(directory, manifest)
+    except OSError:
+        # _save prunes AFTER atomic replacement. A pruning failure must not
+        # roll files back (or discard new copies) under an already committed manifest.
+        if turn_undo._read(directory) != manifest:
+            raise
+        log.warning("Journal saved but cleanup failed", exc_info=True)
+
+
 def _entries(manifest: dict) -> tuple[dict[str, dict], list[dict]]:
     """(token → undoable entry, [{path, reason}] for files a variation never covers)."""
     project, names = turn_undo._paths(manifest)
@@ -152,7 +166,10 @@ def _state(manifest: dict) -> dict:
     return manifest.get("variants") or {"items": [], "active": None}
 
 
-def _find(state: dict, variant: str) -> dict:
+def _find(state: dict, variant: str | None) -> dict:
+    if variant == _ORIGINAL and state["items"]:
+        # Missing files already fall back to their pre-turn snapshots.
+        return {"id": _ORIGINAL, "files": {}}
     for item in state["items"]:
         if item["id"] == variant:
             return item
@@ -162,6 +179,14 @@ def _find(state: dict, variant: str) -> dict:
 def _refuse_undone(entries: dict[str, dict]) -> None:
     if any(entry.get("undone") for entry in entries.values()):
         raise VariantError("This turn is undone; redo it before using its variations.")
+
+
+def _changed_during(entries: dict[str, dict]) -> list[dict]:
+    """Undo can't separate an intervening edit from the agent's next write."""
+    return [
+        {"path": entry["display"], "reason": f"{entry['display']} changed during the turn."}
+        for entry in entries.values() if entry.get("changed")
+    ]
 
 
 def _public(item: dict, active: str | None) -> dict:
@@ -176,10 +201,16 @@ def list_variants(session: str, turn: str) -> dict:
     with turn_undo._LOCK:
         _, manifest = _load(session, turn)
         state = _state(manifest)
-        _, excluded = _entries(manifest)
+        entries, excluded = _entries(manifest)
+        active = state.get("active")
+        rows = [_public(item, active) for item in state["items"]]
+        if rows:
+            rows.insert(0, {
+                "id": _ORIGINAL, "label": "Original", "at": manifest["at"], "active": active == _ORIGINAL,
+                "paths": sorted(entry["display"] for entry in entries.values()),
+            })
         return {
-            "turn": turn, "active": state.get("active"), "max": MAX_VARIANTS,
-            "variants": [_public(item, state.get("active")) for item in state["items"]],
+            "turn": turn, "active": active, "max": MAX_VARIANTS, "variants": rows,
             "not_included": excluded,
         }
 
@@ -202,7 +233,9 @@ def _resolve(registry: ProjectRegistry, project: str, rel: str, display: str) ->
     return target, None
 
 
-def save_variant(session: str, turn: str, *, label: str = "", registry: ProjectRegistry | None = None) -> dict:
+def save_variant(
+    session: str, turn: str, *, label: str = "", registry: ProjectRegistry | None = None, agent: bool = False,
+) -> dict:
     """Store the turn's files as they are on disk now as a new, active variation.
 
     Every undoable file must still hold the journal's last recorded revision and mode;
@@ -224,6 +257,8 @@ def save_variant(session: str, turn: str, *, label: str = "", registry: ProjectR
         path, conflict = _resolve(registry, entry["project"], entry["path"], entry["display"])
         if conflict:
             conflicts.append(conflict)
+        elif agent and not registry.get(entry["project"]).write:
+            raise VariantError(f"{entry['display']} cannot be saved: project is read-only.")
         else:
             targets[token] = path
     if conflicts:
@@ -236,6 +271,8 @@ def save_variant(session: str, turn: str, *, label: str = "", registry: ProjectR
             directory, manifest = _load(session, turn)
             entries, _ = _entries(manifest)
             _refuse_undone(entries)
+            if conflicts := _changed_during(entries):
+                raise VariantConflict(conflicts, during_turn=True)
             state = _state(manifest)
             if len(state["items"]) >= MAX_VARIANTS:
                 raise VariantError(f"A turn holds at most {MAX_VARIANTS} variations.")
@@ -274,7 +311,7 @@ def save_variant(session: str, turn: str, *, label: str = "", registry: ProjectR
                 state["items"].append(item)
                 state["active"] = variant
                 manifest["variants"] = state
-                turn_undo._save(directory, manifest)
+                _save_manifest(directory, manifest)
                 if not directory.exists():
                     raise OSError("Undo journal size limit reached.")
             except Exception:
@@ -323,6 +360,26 @@ def switch_variant(session: str, turn: str, variant: str, *, registry: ProjectRe
     changed since the journal's last expected state — an operator save, another writer, or
     an agent edit not saved as a variation — is a conflict and nothing is written.
     """
+    return _apply(session, turn, variant, registry=registry, keep=False)
+
+
+def keep_variant(
+    session: str, turn: str, variant: str, *, registry: ProjectRegistry | None = None, agent: bool = False,
+) -> VariantResult:
+    """Make ``variant`` the turn's result: switch to it if needed, then drop every stored copy.
+
+    Undo of the turn still restores the pre-turn state (the journal's prior bytes are
+    untouched). A conflicting switch keeps every variation and writes nothing.
+    """
+    if variant == _ORIGINAL:
+        raise VariantError("Original is the pre-turn state and cannot be kept.")
+    return _apply(session, turn, variant, registry=registry, keep=True, agent=agent)
+
+
+def _apply(
+    session: str, turn: str, variant: str, *, registry: ProjectRegistry | None, keep: bool, agent: bool = False,
+) -> VariantResult:
+    """Validate, write and commit under the same locks, even when keeping the active variation."""
     registry = _registry(registry)
     result = VariantResult(variant=variant)
     with turn_undo._LOCK:
@@ -352,19 +409,22 @@ def switch_variant(session: str, turn: str, variant: str, *, registry: ProjectRe
             directory, manifest = _load(session, turn)
             entries, result.not_included = _entries(manifest)
             _refuse_undone(entries)
+            result.conflicts = _changed_during(entries)
+            if result.conflicts:
+                result.message = "Nothing was changed. Files changed during the turn."
+                return result
             state = _state(manifest)
             item = _find(state, variant)
-            active = next((row for row in state["items"] if row["id"] == state.get("active")), None)
+            active = _find(state, state.get("active"))
             if set(entries) - set(paths):
                 raise VariantError("The turn changed while switching; try again.")
             steps: list[_Step] = []
             for token, entry in sorted(entries.items(), key=lambda pair: pair[1]["display"]):
                 shown, at = entry["display"], paths[token]
-                if active is not None:
-                    held = _wanted(state, active, token, entry)
-                    if (held[0] != entry["last_revision"] or modes_differ(held[1], entry.get("last_mode"))):
-                        result.conflicts.append({"path": shown, "reason": f"{shown} changed since the variation was saved."})
-                        continue
+                held = _wanted(state, active, token, entry)
+                if held[0] != entry["last_revision"] or modes_differ(held[1], entry.get("last_mode")):
+                    result.conflicts.append({"path": shown, "reason": f"{shown} changed since the variation was saved."})
+                    continue
                 try:
                     current, text, mode = _read(at)
                 except OSError:
@@ -374,6 +434,9 @@ def switch_variant(session: str, turn: str, variant: str, *, registry: ProjectRe
                     result.conflicts.append({"path": shown, "reason": f"{shown} changed after the turn."})
                     continue
                 target, target_mode = _wanted(state, item, token, entry)
+                if agent and current != _ABSENT and target == _ABSENT and registry.get(entry["project"]).no_delete:
+                    result.conflicts.append({"path": shown, "reason": f"{shown}: project forbids deletes."})
+                    continue
                 try:
                     if token in item["files"]:
                         wanted = _variant_text(directory, variant, token, item["files"][token], at)
@@ -403,19 +466,30 @@ def switch_variant(session: str, turn: str, variant: str, *, registry: ProjectRe
                     log.warning("Variation write failed for %s", step.display, exc_info=True)
                     result.error = f"Could not write {step.display}: {exc}"
                     break
+            if result.error is None:
+                for step in steps:
+                    entry = manifest["files"][step.token]
+                    entry["last_revision"] = step.target
+                    entry["last_mode"] = None if step.target == _ABSENT else _mode_after(step)
+                if keep:
+                    manifest.pop("variants")
+                else:
+                    state["active"] = variant
+                try:
+                    _save_manifest(directory, manifest)
+                except Exception as exc:
+                    log.warning("Variation journal save failed", exc_info=True)
+                    result.error = f"Could not save the undo journal: {exc}"
+
             if result.error is not None:
                 _rollback(touched, result)
                 result.message = "Switching failed part way; see rolled_back and unknown."
             else:
                 result.written = [step.display for step in touched]
-                for step in steps:
-                    entry = manifest["files"][step.token]
-                    entry["last_revision"] = step.target
-                    entry["last_mode"] = None if step.target == _ABSENT else _mode_after(step)
-                state["active"] = variant
-                manifest["variants"] = state
-                turn_undo._save(directory, manifest)
                 result.message = f"Switched to the variation ({len(result.written)} file(s) changed)."
+                if keep:
+                    _discard(directory, state)
+                    result.message = (f"{result.message} " if result.written else "") + "Kept the variation; the others were discarded."
     _publish(touched)
     return result
 
@@ -471,41 +545,11 @@ def _publish(steps: list[_Step]) -> None:
         log.debug("Variation change announce failed", exc_info=True)
 
 
-def keep_variant(session: str, turn: str, variant: str, *, registry: ProjectRegistry | None = None) -> VariantResult:
-    """Make ``variant`` the turn's result: switch to it if needed, then drop every stored copy.
-
-    Undo of the turn still restores the pre-turn state (the journal's prior bytes are
-    untouched). A conflicting switch keeps every variation and writes nothing.
-    """
-    with turn_undo._LOCK:
-        _, manifest = _load(session, turn)
-        state = _state(manifest)
-        _find(state, variant)
-        active = state.get("active")
-    result = VariantResult(variant=variant)
-    if active != variant:
-        result = switch_variant(session, turn, variant, registry=registry)
-        if not result.ok:
-            return result
-    with turn_undo._LOCK:
-        directory, manifest = _load(session, turn)
-        state = _state(manifest)
-        _find(state, variant)
-        if state.get("active") != variant:
-            raise VariantError("The active variation changed while keeping; try again.")
-        _, result.not_included = _entries(manifest)
-        _discard(directory, manifest)
-        turn_undo._save(directory, manifest)
-    result.message = (f"{result.message} " if result.written else "") + "Kept the variation; the others were discarded."
-    return result
-
-
-def _discard(directory: Path, manifest: dict) -> None:
-    """Remove every stored variation copy and the manifest's variation state."""
-    for item in _state(manifest)["items"]:
+def _discard(directory: Path, state: dict) -> None:
+    """Only remove copies once the saved manifest no longer references them."""
+    for item in state["items"]:
         for token in item["files"]:
             try:
                 _blob(directory, item["id"], token).unlink(missing_ok=True)
             except OSError:
                 log.warning("Could not remove a variation copy", exc_info=True)
-    manifest.pop("variants", None)

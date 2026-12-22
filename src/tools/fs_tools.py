@@ -1176,6 +1176,10 @@ def _memoized_read(state, project: str, path: str, offset: int, limit: int, limi
             continue
         for tc in msg.tool_calls or []:
             tc_name = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)
+            if tc_name == "keep_variation":
+                # A keep can replace several files without naming any in its arguments.
+                last_content = None
+                continue
             tc_args = (tc.get("args") if isinstance(tc, dict) else getattr(tc, "args", None)) or {}
             if tc_args.get("project") != project or tc_args.get("path") != path:
                 continue
@@ -1910,6 +1914,54 @@ def build_fs_tools(config) -> list:
     if code_pane_enabled(config):
         tools.append(show_code)
     tools += [write_file, edit_file, delete_file]
+
+    if getattr(config, "filesystem_enabled", True) and any(
+        build_registry.get(name).write for name in build_registry.names()
+    ):
+        from tools import turn_variants
+
+        @tool
+        def save_variation(label: str, state: Annotated[Any, InjectedState] = None) -> str:
+            """Save this turn's file changes as a named variation (up to four).
+
+            Make version one with the file tools, call save_variation with a short label,
+            edit the files to make version two, then call save_variation again. Wait for
+            each save before editing further. Retain the returned turn and variation IDs.
+            """
+            key = turn_undo.turn_key(state)
+            if not key:
+                return "Error: saving a variation requires a session and current turn."
+            try:
+                row = turn_variants.save_variant(*key, label=label, registry=live_project_registry(config), agent=True)
+            except (turn_variants.UnknownVariant, turn_variants.VariantError, turn_variants.VariantConflict, OSError) as exc:
+                return f"Error: {exc}"
+            return f"Saved {row['label']!r} for turn {key[1]} as variation {row['id']}."
+
+        @tool
+        def keep_variation(turn: str, variant: str | None = None, state: Annotated[Any, InjectedState] = None) -> str:
+            """Keep the operator's chosen variation and discard the others on 'Use this'.
+
+            Pass the earlier turn ID returned by save_variation. Omit variant to keep the
+            currently displayed version, or pass the variation ID the operator chose.
+            """
+            key = turn_undo.turn_key(state)
+            if not key:
+                return "Error: keeping a variation requires a session and current turn."
+            try:
+                if variant is None:
+                    variant = turn_variants.list_variants(key[0], turn)["active"]
+                    if not variant:
+                        return "Error: this turn has no active variation."
+                result = turn_variants.keep_variant(key[0], turn, variant, registry=live_project_registry(config), agent=True)
+            except (turn_variants.UnknownVariant, turn_variants.VariantError, OSError) as exc:
+                return f"Error: {exc}"
+            if result.conflicts:
+                return "Error: " + " ".join(row["reason"] for row in result.conflicts)
+            if result.error:
+                return f"Error: {result.error}. Unverified files: {result.unknown}"
+            return result.message
+
+        tools += [save_variation, keep_variation]
 
     # `open_in_editor` — bound only when the operator named their desktop editor. It is a
     # side effect on the operator's screen, not on the project, so it works in read-only

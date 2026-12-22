@@ -651,8 +651,9 @@ def register_browse_routes(app) -> None:
             code = "unknown_variant" if "Variation" in str(exc) else "unknown_turn"
             raise _fs_error(404, code, str(exc)) from exc
         except turn_variants.VariantConflict as exc:
+            when = "during" if exc.during_turn else "after"
             raise HTTPException(status_code=409, detail={
-                "code": "conflict", "reason": "Nothing was saved: files changed after the turn.",
+                "code": "conflict", "reason": f"Nothing was saved: files changed {when} the turn.",
                 "conflicts": exc.conflicts,
             }) from exc
         except turn_variants.VariantError as exc:
@@ -701,7 +702,7 @@ def register_browse_routes(app) -> None:
 
     @app.get("/api/fs/undo/variants")
     async def _api_fs_undo_variants(session: str = "", turn: str = ""):
-        """A turn's stored variations (ids, labels, paths, which is active). Never file content."""
+        """List Original and up to four saved variations while a set exists. Metadata only."""
         import asyncio
 
         from tools import turn_variants
@@ -731,7 +732,7 @@ def register_browse_routes(app) -> None:
 
     @app.post("/api/fs/undo/variants/switch")
     async def _api_fs_undo_variants_switch(request: Request):
-        """Write a stored variation into the working tree: ``{session, turn, variant}``.
+        """Write a saved variation or the pre-turn state (``original``): ``{session, turn, variant}``.
 
         Same rules as undo: all-or-nothing, 409 ``conflict`` when a file no longer holds the
         journal's last expected state (an operator save; nothing written), 403 ``read_only``,
@@ -742,7 +743,7 @@ def register_browse_routes(app) -> None:
     async def _api_fs_undo_variants_keep(request: Request):
         """Make a variation the turn's result and discard the others: ``{session, turn, variant}``.
 
-        Switches first when needed (same errors as switch, nothing discarded on conflict).
+        Original cannot be kept (400 ``bad_variant``). Uses the same checks as switching.
         Undo of the turn still restores the pre-turn files."""
         return await _variant_request(request, "keep")
 
