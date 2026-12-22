@@ -739,7 +739,7 @@ def load_turn(session: str, turn: str) -> dict:
         return result
 
 
-def mark_undone(session: str, turn: str, paths: Iterable[str]) -> None:
+def mark_undone(session: str, turn: str, paths: Iterable[str], *, created_modes: dict[str, int] | None = None) -> None:
     """Persist successful restores only. Repeating a mark is harmless."""
     with _LOCK:
         directory = _directory(session, turn)
@@ -750,6 +750,12 @@ def mark_undone(session: str, turn: str, paths: Iterable[str]) -> None:
         for path in entries.keys() & set(paths):
             if not entries[path].get("reason"):
                 entries[path]["undone"] = True
+        # A recreated file's default permissions weren't known when undo saved
+        # its redo record. Compare against what the open descriptor reported.
+        for token, mode in (created_modes or {}).items():
+            record = manifest.get("redo", {}).get(token)
+            if record is not None:
+                record["wrote_mode"] = mode
         _save(directory, manifest)
 
 

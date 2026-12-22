@@ -17,6 +17,7 @@ posix = pytest.mark.skipif(os.name == "nt", reason="Needs POSIX file modes")
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
+    monkeypatch.setattr("graph.plugins.host.HOST.config", None)
     root = tmp_path.resolve() / "project"
     root.mkdir()
     config = SimpleNamespace(
@@ -181,16 +182,48 @@ async def test_mode_gap_before_a_command_blocks_undo(ws, next_turn):
     assert _mode(path) == 0o700 and path.read_bytes() == b"after"
 
 
-@posix
-def test_older_journal_restores_bytes_but_redo_checks_mode_undo_preserved(ws):
-    path = _agent_edit(ws, "a")
+def _remove_recorded_modes():
     # A pre-upgrade manifest has a valid byte snapshot and no permission metadata.
     manifest = turn_undo._directory("s", "t") / "manifest.json"
     data = json.loads(manifest.read_text())
     entry, = data["files"].values()
     del entry["prior_mode"], entry["last_mode"]
     manifest.write_text(json.dumps(data))
+
+
+@posix
+def test_older_journal_restores_bytes_but_redo_checks_mode_undo_preserved(ws):
+    path = _agent_edit(ws, "a")
+    _remove_recorded_modes()
     result = ws.undo()
     assert result.incomplete and path.read_bytes() == b"before\r\n" and _mode(path) == 0o755
     path.chmod(0o600)
     assert ws.redo().conflicts and _mode(path) == 0o600
+
+
+@posix
+@pytest.mark.parametrize("windows", [False, True])
+def test_redo_checks_the_actual_mode_of_a_recreated_file(ws, monkeypatch, windows):
+    path = ws.root / "deleted"
+    path.write_bytes(b"original")
+    path.chmod(0o755)
+    with turn_undo.record_write(ws.state, ws.registry, "p", path.name, path, None):
+        path.unlink()
+    if windows:
+        monkeypatch.setattr(turn_restore, "_WINDOWS", True)
+    else:
+        _remove_recorded_modes()
+
+    # Only the older turn touched this path. The newer turn holds the redo record.
+    ws.state["messages"].append(HumanMessage("again", id="next"))
+    other = ws.root / "other"
+    with turn_undo.record_write(ws.state, ws.registry, "p", other.name, other, "new"):
+        other.write_bytes(b"new")
+    turns = ["next", "t"]
+    result = turn_restore.undo("s", turns, [path.name], registry=ws.registry)
+    assert result.incomplete and path.read_bytes() == b"original"
+    created_mode = _mode(path)
+    path.chmod(0o755)
+    assert turn_restore.redo("s", turns, registry=ws.registry).conflicts and path.exists()
+    path.chmod(created_mode)
+    assert turn_restore.redo("s", turns, registry=ws.registry).ok and not path.exists()

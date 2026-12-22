@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -91,6 +92,7 @@ class _Plan:
     captured: bool
     path: Path | None = None
     saved_mode: int | None = None
+    created_mode: int | None = None  # actual bits when the filesystem chose the mode
     saved: str | None = None  # text on disk before writing (None = absent)
     #: Redo only: the (record turn, token) pairs this redo consumes.
     records: list[tuple[str, str]] = field(default_factory=list)
@@ -242,8 +244,8 @@ def _disk(target: Path) -> tuple[str | None, str | None, int | None]:
     return turn_undo._before(target)
 
 
-def _put(target: Path, text: str | None, mode: int | None, *, exclusive: bool = False, mode_only: bool = False) -> None:
-    """Write ``text`` verbatim (or remove for None) under a pinned parent directory."""
+def _put(target: Path, text: str | None, mode: int | None, *, exclusive: bool = False, mode_only: bool = False) -> int | None:
+    """Write or remove under a pinned parent. Return any filesystem-assigned creation mode."""
     if _WINDOWS:
         if mode_only:
             raise _ModeError("File permissions cannot be restored on Windows")
@@ -272,16 +274,21 @@ def _put(target: Path, text: str | None, mode: int | None, *, exclusive: bool = 
                 if mode is not None:
                     _restore_mode(stream.fileno(), mode)
                 os.fsync(stream.fileno())
+                if mode is None:
+                    return stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
         else:
             _write_text_verbatim(leaf, text, dir_fd=parent, restore_mode=mode)
+    return None
 
 
 def _write(plan: _Plan) -> None:
     if plan.prior is None:
         _put(plan.path, None, None)
     else:
-        _put(plan.path, plan.prior.decode("utf-8"), plan.target_mode, exclusive=plan.saved is None,
-             mode_only=plan.expected == plan.target_revision)
+        plan.created_mode = _put(
+            plan.path, plan.prior.decode("utf-8"), plan.target_mode, exclusive=plan.saved is None,
+            mode_only=plan.expected == plan.target_revision,
+        )
 
 
 def _rollback(touched: list[_Plan], result: UndoResult, uncovered: set[str]) -> None:
@@ -321,14 +328,19 @@ def _publish(plans: list[_Plan]) -> None:
         log.debug("Undo change announce failed", exc_info=True)
 
 
-def _mark(session: str, plans: list[_Plan]) -> None:
+def _mark(session: str, plans: list[_Plan], *, newest: str | None = None) -> None:
     by_turn: dict[str, list[str]] = {}
+    created_modes = {}
     for plan in plans:
         for turn, local in plan.marks:
             by_turn.setdefault(turn, []).append(local)
+        # Redo lives on the newest turn even if only an older turn touched this file.
+        if newest is not None and plan.created_mode is not None:
+            created_modes[_record_token(plan)] = plan.created_mode
+            by_turn.setdefault(newest, [])
     for turn, locals_ in by_turn.items():
         try:
-            turn_undo.mark_undone(session, turn, locals_)
+            turn_undo.mark_undone(session, turn, locals_, created_modes=created_modes if turn == newest else None)
         except Exception:
             log.warning("Could not mark undone paths in turn journal", exc_info=True)
 
@@ -364,7 +376,7 @@ def undo(
         result.not_redoable = [{"path": name, "reason": reason} for name, reason in sorted(missed.items())]
 
     def finish(done: list[_Plan], plans: list[_Plan]) -> None:
-        _mark(session, done)
+        _mark(session, done, newest=newest)
         # A file this undo did not restore has nothing to redo.
         left = [_record_token(plan) for plan in plans if plan not in done]
         if left:
