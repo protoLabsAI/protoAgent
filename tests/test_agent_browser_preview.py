@@ -377,7 +377,7 @@ def test_preview_routes_bind_project_set_device_and_stop(tmp_path, monkeypatch):
     assert c.post(base + "/project", json={"project": "b"}).json()["server"] is None
     assert sp.killed == [srv.proc.pid]
     assert c.post(base + "/stop").json()["stopped"] is False
-    assert c.post(base + "/start").status_code in (404, 405)  # no start without the approval card
+    assert c.post(base + "/start", json={}).status_code == 403  # no verified console credential
 
 
 async def test_an_approval_covers_only_the_command_the_card_showed(tmp_path, monkeypatch):

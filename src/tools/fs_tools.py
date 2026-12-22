@@ -838,7 +838,7 @@ def _registry_from_config(config, *, create: bool = True, quiet: bool = False) -
             (log.debug if quiet else log.warning)("[fs] skipping project missing name/path: %r", entry)
             continue
         root = Path(raw_path).expanduser().resolve()
-        recreate_root = bool(implicit_default and name == "workspace")
+        recreate_root = bool(create and implicit_default and name == "workspace")
         if not _is_dir(root):
             # Skipped from the fence, NOT forgotten (#3643): the other projects keep
             # working, a call into this one says its folder is missing, and
@@ -999,11 +999,12 @@ class _RegistryRef:
     degrade to the snapshot behavior — a broken seam never breaks a tool call.
     """
 
-    def __init__(self, build_config):
+    def __init__(self, build_config, *, create: bool = True):
         self._build_config = build_config
+        self._create = create
         # The build-time snapshot: the bind/no-bind gate in ``build_fs_tools``
         # is a build-time question, and it doubles as the fallback registry.
-        self.build_registry = _registry_from_config(build_config)
+        self.build_registry = _registry_from_config(build_config, create=create)
         # Identity cache — the server swaps in a whole NEW config object on
         # reload, so ``is`` distinguishes generations without re-statting every
         # project dir (and re-logging skip warnings) on each tool call. Holding
@@ -1030,7 +1031,7 @@ class _RegistryRef:
         # the config object didn't change, so the identity check alone would never see
         # it (#3643). One stat per missing root per call; nothing when none are missing.
         if cfg is not self._cached_config or self._cached_registry.any_missing_returned():
-            self._cached_registry = _registry_from_config(cfg)
+            self._cached_registry = _registry_from_config(cfg, create=self._create)
             self._cached_config = cfg
         return self._cached_registry
 
@@ -1062,7 +1063,7 @@ def code_pane_enabled(config) -> bool:
     )
 
 
-def live_project_registry(fallback_config=None) -> ProjectRegistry:
+def live_project_registry(fallback_config=None, *, create: bool = True) -> ProjectRegistry:
     """The fenced project registry exactly as the fs tools see it RIGHT NOW.
 
     For callers outside ``build_fs_tools`` that must honour the same fence — e.g.
@@ -1070,8 +1071,9 @@ def live_project_registry(fallback_config=None) -> ProjectRegistry:
     Resolves through ``_RegistryRef`` (live ``HOST.config``, else ``fallback_config``),
     so a project registered mid-turn is visible here too. When the live config has
     ``filesystem.enabled: false`` the fs tools are not bound at all, so this returns an
-    EMPTY registry rather than a fence nobody else is enforcing."""
-    ref = _RegistryRef(fallback_config)
+    EMPTY registry rather than a fence nobody else is enforcing. Pass ``create=False`` for
+    read-only lookups that must not create an implicit workspace."""
+    ref = _RegistryRef(fallback_config, create=create)
     if not bool(getattr(ref._live_config(), "filesystem_enabled", False)):
         return ProjectRegistry([])
     return ref.get()
