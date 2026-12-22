@@ -1915,7 +1915,7 @@ def build_fs_tools(config) -> list:
         tools.append(show_code)
     tools += [write_file, edit_file, delete_file]
 
-    if getattr(config, "filesystem_enabled", True) and any(
+    if code_pane_enabled(config) and any(
         build_registry.get(name).write for name in build_registry.names()
     ):
         from tools import turn_variants
