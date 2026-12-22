@@ -621,6 +621,131 @@ def register_browse_routes(app) -> None:
         malformed body or turns undone together with others, 500 ``partial_failure``."""
         return await _restore_request(request, redo=True)
 
+    # ── variations of one turn (tools.turn_variants) — alternate file sets in the journal ──
+    async def _variant_body(request: Request, *, variant: bool) -> dict:
+        """``{session, turn, variant?|label?}`` (400 when malformed)."""
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise _fs_error(400, "bad_request", "Invalid JSON.") from exc
+        if not isinstance(body, dict):
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        for name in ("session", "turn", *(("variant",) if variant else ())):
+            if not isinstance(body.get(name), str) or not body[name].strip():
+                raise _fs_error(400, "bad_request", f"{name} is required.")
+        if not isinstance(body.get("label", ""), str):
+            raise _fs_error(400, "bad_request", "label must be a string.")
+        return body
+
+    def _variant_call(fn, *args, **kwargs):
+        from runtime.state import STATE
+        from tools import turn_variants
+        from tools.fs_tools import live_project_registry
+
+        registry = live_project_registry(getattr(STATE, "graph_config", None))
+        try:
+            return fn(*args, registry=registry, **kwargs)
+        except turn_variants.UnknownVariant as exc:
+            code = "unknown_variant" if "Variation" in str(exc) else "unknown_turn"
+            raise _fs_error(404, code, str(exc)) from exc
+        except turn_variants.VariantConflict as exc:
+            raise HTTPException(status_code=409, detail={
+                "code": "conflict", "reason": "Nothing was saved: files changed after the turn.",
+                "conflicts": exc.conflicts,
+            }) from exc
+        except turn_variants.VariantError as exc:
+            raise _fs_error(400, "bad_variant", str(exc)) from exc
+
+    def _variant_result(result) -> dict:
+        if any("read-only" in row["reason"] for row in result.conflicts):
+            raise _fs_error(403, "read_only", result.conflicts[0]["reason"])
+        if result.conflicts:
+            raise HTTPException(status_code=409, detail={
+                "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
+            })
+        body = {"variant": result.variant, "written": result.written, "not_included": result.not_included,
+                "message": result.message}
+        if result.error is not None:
+            raise HTTPException(status_code=500, detail={
+                "code": "partial_failure", "reason": result.error, **body,
+                "rolled_back": result.rolled_back, "unknown": result.unknown,
+            })
+        return body
+
+    async def _variant_request(request: Request, action: str) -> dict:
+        import asyncio
+
+        from tools import turn_variants
+
+        _require_code_pane()
+        body = await _variant_body(request, variant=action != "save")
+        session, turn = body["session"], body["turn"]
+        _refuse_if_turn_running(session)
+
+        def run() -> dict:
+            if action == "save":
+                return _variant_call(turn_variants.save_variant, session, turn, label=body.get("label", ""))
+            fn = turn_variants.switch_variant if action == "switch" else turn_variants.keep_variant
+            # A turn may have started while we read the request.
+            _refuse_if_turn_running(session)
+            return _variant_result(_variant_call(fn, session, turn, body["variant"]))
+
+        try:
+            return await asyncio.to_thread(run)
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise _fs_error(500, "io_error", exc.strerror or "Could not read the undo journal.") from exc
+
+    @app.get("/api/fs/undo/variants")
+    async def _api_fs_undo_variants(session: str = "", turn: str = ""):
+        """A turn's stored variations (ids, labels, paths, which is active). Never file content."""
+        import asyncio
+
+        from tools import turn_variants
+
+        _require_code_pane()
+        if not session.strip() or not turn.strip():
+            raise _fs_error(400, "bad_request", "session and turn are required.")
+
+        def run() -> dict:
+            try:
+                return turn_variants.list_variants(session, turn)
+            except turn_variants.UnknownVariant as exc:
+                raise _fs_error(404, "unknown_turn", str(exc)) from exc
+            except turn_variants.VariantError as exc:
+                raise _fs_error(400, "bad_variant", str(exc)) from exc
+
+        return await asyncio.to_thread(run)
+
+    @app.post("/api/fs/undo/variants")
+    async def _api_fs_undo_variants_save(request: Request):
+        """Save the turn's files as they are now as a variation: ``{session, turn, label?}``.
+
+        At most four per turn (400 ``bad_variant``). 409 ``conflict`` when a file changed after
+        the turn (nothing saved), 409 ``turn_running``, 404 ``unknown_turn``. Secret-like paths
+        and Git metadata are never stored (``not_included`` in the GET)."""
+        return await _variant_request(request, "save")
+
+    @app.post("/api/fs/undo/variants/switch")
+    async def _api_fs_undo_variants_switch(request: Request):
+        """Write a stored variation into the working tree: ``{session, turn, variant}``.
+
+        Same rules as undo: all-or-nothing, 409 ``conflict`` when a file no longer holds the
+        journal's last expected state (an operator save; nothing written), 403 ``read_only``,
+        404 ``unknown_turn``/``unknown_variant``, 500 ``partial_failure`` after a failed write."""
+        return await _variant_request(request, "switch")
+
+    @app.post("/api/fs/undo/variants/keep")
+    async def _api_fs_undo_variants_keep(request: Request):
+        """Make a variation the turn's result and discard the others: ``{session, turn, variant}``.
+
+        Switches first when needed (same errors as switch, nothing discarded on conflict).
+        Undo of the turn still restores the pre-turn files."""
+        return await _variant_request(request, "keep")
+
     # ── open in the host editor ──────────────────────────────────────────────────
     # EditorOpenError code → HTTP status. Codes are the console's contract ({code, reason}).
     _EDITOR_STATUS = {
