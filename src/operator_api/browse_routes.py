@@ -495,97 +495,55 @@ def register_browse_routes(app) -> None:
             "turns": [{name: row.get(name) for name in _TURN_FIELDS} for row in list_turns(session)],
         }
 
-    def _undo_apply(session: str, turns: list[str], paths: list[str] | None) -> dict:
+    def _restore_apply(session: str, turns: list[str], paths: list[str] | None, *, redo: bool) -> dict:
         from runtime.state import STATE
+        from tools import turn_restore
         from tools.fs_tools import live_project_registry
-        from tools.turn_restore import read_only_projects, undo
         from tools.turn_undo import list_turns
 
-        def bad_range(exc: ValueError) -> HTTPException:
-            # A turn that can't be loaded (missing, pruned, corrupt snapshot) is 404;
-            # a range that isn't "undo to here" is 400.
-            if exc.__cause__ is not None or "not in the undo journal" in str(exc):
-                return _fs_error(404, "unknown_turn", str(exc))
-            return _fs_error(400, "bad_range", str(exc))
+        if redo:
+            check_read_only, restore = turn_restore.read_only_redo_projects, turn_restore.redo
+        else:
+            check_read_only, restore = turn_restore.read_only_projects, turn_restore.undo
 
         listed = {row["turn"] for row in list_turns(session)}
-        missing = [turn for turn in turns if turn not in listed]
-        if missing:
-            raise _fs_error(404, "unknown_turn", f"Turn {missing[0]!r} is not in the undo journal (unknown or pruned).")
+        for turn in turns:
+            if turn not in listed:
+                raise _fs_error(404, "unknown_turn", f"Turn {turn!r} is not in the undo journal (unknown or pruned).")
         registry = live_project_registry(getattr(STATE, "graph_config", None))
-        # Read-only is checked before anything is written, after the range is validated and
-        # for exactly the files this request would restore (same selection as undo()).
         try:
-            read_only = read_only_projects(session, turns, paths, registry=registry)
-        except ValueError as exc:
-            raise bad_range(exc) from exc
-        if read_only:
-            raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
-        # Re-checked at the last moment before any write: a turn may have started meanwhile.
-        _refuse_if_turn_running(session)
-        try:
-            result = undo(session, turns, paths, registry=registry)
-        except ValueError as exc:
-            raise bad_range(exc) from exc
-        if result.conflicts:
+            # Validate the range and check write access for exactly the selected files.
+            read_only = check_read_only(session, turns, paths, registry=registry)
+            if read_only:
+                raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
+            # A turn may have started while we checked the journal.
+            _refuse_if_turn_running(session)
+            result = restore(session, turns, paths, registry=registry)
+        except turn_restore.RedoExpired as exc:
             raise HTTPException(status_code=409, detail={
-                "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
-            })
-        body = {
-            "restored": result.restored,
-            "not_restored": result.not_restored,
-            "captured_during_command": result.captured_during_command,
-            "incomplete": result.incomplete,
-            "incomplete_reasons": result.incomplete_reasons,
-            "already_undone": result.already_undone,
-            "not_redoable": result.not_redoable,
-            "message": result.message,
-        }
-        if result.error is not None:
-            # Part-way failure: the exact per-file state, never a success.
-            raise HTTPException(status_code=500, detail={
-                "code": "partial_failure", "reason": result.error, **body,
-                "rolled_back": result.rolled_back, "unknown": result.unknown,
-            })
-        return body
-
-    def _redo_apply(session: str, turns: list[str], paths: list[str] | None) -> dict:
-        from runtime.state import STATE
-        from tools.fs_tools import live_project_registry
-        from tools.turn_restore import RedoExpired, read_only_redo_projects, redo
-        from tools.turn_undo import list_turns
-
-        def refused(exc: Exception) -> HTTPException:
-            if isinstance(exc, RedoExpired):
-                return HTTPException(status_code=409, detail={
-                    "code": "redo_expired", "error": str(exc), "reason": str(exc),
-                })
+                "code": "redo_expired", "error": str(exc), "reason": str(exc),
+            }) from exc
+        except ValueError as exc:
+            # Missing, pruned or corrupt snapshots are 404. Invalid ranges are 400.
             if exc.__cause__ is not None or "not in the undo journal" in str(exc):
-                return _fs_error(404, "unknown_turn", str(exc))
-            return _fs_error(400, "bad_range", str(exc))
+                raise _fs_error(404, "unknown_turn", str(exc)) from exc
+            raise _fs_error(400, "bad_range", str(exc)) from exc
 
-        listed = {row["turn"] for row in list_turns(session)}
-        missing = [turn for turn in turns if turn not in listed]
-        if missing:
-            raise _fs_error(404, "unknown_turn", f"Turn {missing[0]!r} is not in the undo journal (unknown or pruned).")
-        registry = live_project_registry(getattr(STATE, "graph_config", None))
-        try:
-            read_only = read_only_redo_projects(session, turns, paths, registry=registry)
-        except (ValueError, RedoExpired) as exc:
-            raise refused(exc) from exc
-        if read_only:
-            raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
-        _refuse_if_turn_running(session)
-        try:
-            result = redo(session, turns, paths, registry=registry)
-        except (ValueError, RedoExpired) as exc:
-            raise refused(exc) from exc
         if result.conflicts:
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
             })
         body = {"restored": result.restored, "not_restored": result.not_restored, "message": result.message}
+        if not redo:
+            body.update(
+                captured_during_command=result.captured_during_command,
+                incomplete=result.incomplete,
+                incomplete_reasons=result.incomplete_reasons,
+                already_undone=result.already_undone,
+                not_redoable=result.not_redoable,
+            )
         if result.error is not None:
+            # Part-way failure: the exact per-file state, never a success.
             raise HTTPException(status_code=500, detail={
                 "code": "partial_failure", "reason": result.error, **body,
                 "rolled_back": result.rolled_back, "unknown": result.unknown,
@@ -626,6 +584,20 @@ def register_browse_routes(app) -> None:
             raise _fs_error(400, "bad_request", "session is required.")
         return await asyncio.to_thread(_undo_list, session)
 
+    async def _restore_request(request: Request, *, redo: bool) -> dict:
+        import asyncio
+
+        _require_code_pane()
+        session, turns, paths = await _undo_body(request)
+        _refuse_if_turn_running(session)
+        try:
+            return await asyncio.to_thread(_restore_apply, session, turns, paths, redo=redo)
+        except HTTPException:
+            raise
+        except OSError as exc:
+            action = "Redo" if redo else "Undo"
+            raise _fs_error(500, "io_error", exc.strerror or f"{action} could not read the journal.") from exc
+
     @app.post("/api/fs/undo")
     async def _api_fs_undo(request: Request):
         """Undo agent turns: ``{session, turns: [newest first, contiguous], paths?}``.
@@ -635,17 +607,7 @@ def register_browse_routes(app) -> None:
         when a file changed after the turn (nothing written), 403 ``read_only``, 404
         ``unknown_turn``, 400 for a malformed body or a range that isn't "undo to here",
         500 ``partial_failure`` with the per-file state after a failed write."""
-        import asyncio
-
-        _require_code_pane()
-        session, turns, paths = await _undo_body(request)
-        _refuse_if_turn_running(session)
-        try:
-            return await asyncio.to_thread(_undo_apply, session, turns, paths)
-        except HTTPException:
-            raise
-        except OSError as exc:
-            raise _fs_error(500, "io_error", exc.strerror or "Undo could not read the journal.") from exc
+        return await _restore_request(request, redo=False)
 
     @app.post("/api/fs/undo/redo")
     async def _api_fs_undo_redo(request: Request):
@@ -655,17 +617,7 @@ def register_browse_routes(app) -> None:
         guards and shapes as undo: 409 ``turn_running``, 409 ``conflicts`` ("<path> changed
         after the undo", nothing written), 403 ``read_only``, 404 ``unknown_turn``, 400 for a
         malformed body or turns undone together with others, 500 ``partial_failure``."""
-        import asyncio
-
-        _require_code_pane()
-        session, turns, paths = await _undo_body(request)
-        _refuse_if_turn_running(session)
-        try:
-            return await asyncio.to_thread(_redo_apply, session, turns, paths)
-        except HTTPException:
-            raise
-        except OSError as exc:
-            raise _fs_error(500, "io_error", exc.strerror or "Redo could not read the journal.") from exc
+        return await _restore_request(request, redo=True)
 
     # ── open in the host editor ──────────────────────────────────────────────────
     # EditorOpenError code → HTTP status. Codes are the console's contract ({code, reason}).

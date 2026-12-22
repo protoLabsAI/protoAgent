@@ -66,6 +66,49 @@ export type FsStamp = {
   slow?: boolean;
 };
 
+/** The Workspace Preview's dev server (agent_browser `preview.py`, `DevServer.to_dict`).
+ *  `running` is true only once the server printed its own local URL (`url_confirmed`);
+ *  until then `url` is the framework's expected address. `exit_code` set = it stopped. */
+export type PreviewServer = {
+  running: boolean;
+  url_confirmed: boolean;
+  url: string;
+  framework: string;
+  command: string;
+  pid: number | null;
+  exit_code: number | null;
+  /** The server's last few output lines (absent on an older plugin). */
+  log?: string[];
+  /** When this run started (epoch seconds): the run's identity across mounts and reloads. */
+  started_at?: number;
+  /** The package.json revision the operator approved for this run — Retry echoes it, so a
+   *  script edited since is a 409, never a silent re-run. "" = none recorded. */
+  package_json_revision?: string;
+  /** The predev/dev/postdev scripts that approval covered. */
+  scripts?: Record<string, string>;
+};
+
+/** GET /api/plugins/agent_browser/preview — the one Preview session per instance. */
+export type PreviewState = {
+  project: string;
+  device: string;
+  presets: Record<string, { width: number; height: number }>;
+  server: PreviewServer | null;
+};
+
+/** GET …/preview/command (operator only) — what Start will run, and the package.json
+ *  revision the Start request must echo back (a mismatch is a 409). */
+export type PreviewCommand = {
+  command: string;
+  cwd: string;
+  framework: string;
+  port: number | null;
+  package_json_revision: string;
+  scripts?: Record<string, string>;
+};
+
+const PREVIEW = "/api/plugins/agent_browser/preview";
+
 export const workspaceApi = {
   // Server-side directory listing behind the path pickers. Deliberately the SERVER's
   // filesystem: the console may be configuring a different machine, and the browser's
@@ -131,6 +174,36 @@ export const workspaceApi = {
   // for the console). 403 `not_local` unless this console runs on the server's machine.
   fsOpenInEditor(body: { project: string; path: string; line?: number }) {
     return request<{ ok: boolean; editor: string }>("/api/fs/open-in-editor", { method: "POST", body });
+  },
+  // Workspace Preview (the agent_browser plugin's preview session, docs/design/
+  // engineer-workspace.md §4.3/§4.4). The Code pane binds the session to its project — a
+  // different project stops the old dev server — and polls the state.
+  previewState() {
+    return request<PreviewState>(PREVIEW);
+  },
+  previewBindProject(project: string) {
+    return request<PreviewState>(`${PREVIEW}/project`, { method: "POST", body: { project } });
+  },
+  previewDevice(device: string) {
+    return request<PreviewState & { ok: boolean }>(`${PREVIEW}/device`, { method: "POST", body: { device } });
+  },
+  // Operator-only (a human credential): the exact command Start will run.
+  previewCommand() {
+    return request<PreviewCommand>(`${PREVIEW}/command`);
+  },
+  // Operator-only. Pressing Start is the operator's OK: it echoes the command and the
+  // package.json revision the card showed, and the server refuses (409) if either changed.
+  previewStart(body: { command: string; package_json_revision: string }) {
+    return request<PreviewState & { ok: boolean }>(`${PREVIEW}/start`, { method: "POST", body });
+  },
+  // The shared browser session's toolbar route (open / reload / back / forward). A failed
+  // command answers 200 with `{ok: false, error}`. `unlessOnOrigin`: leave a page already on
+  // that origin alone (`skipped: true`).
+  previewNav(action: "open" | "reload", url?: string, opts?: { unlessOnOrigin?: boolean }) {
+    return request<{ ok: boolean; error?: string; skipped?: boolean }>("/api/plugins/agent_browser/nav", {
+      method: "POST",
+      body: url ? { action, url, ...(opts?.unlessOnOrigin ? { unless_on_origin: true } : {}) } : { action },
+    });
   },
   resolveMissingFolder(body: { name: string; path: string; action: "remove" | "relocate"; new_path?: string }) {
     return request<{ ok: boolean; board_projects: string[] }>("/api/settings/missing-folder", { method: "POST", body });

@@ -104,6 +104,7 @@ def test_undo_then_redo_puts_back_the_turns_bytes_and_mode(ws):
 
     done = _redo(ws, turns=["t"])
     assert done.status_code == 200, done.text
+    assert set(done.json()) == {"restored", "not_restored", "message"}
     assert sorted(done.json()["restored"]) == ["a", "b", "c"]
     assert {name: (ws.root / name).read_bytes() for name in "abc"} == after
     if os.name == "posix":
@@ -254,11 +255,13 @@ def test_write_failure_during_redo_rolls_back(ws, monkeypatch):
         real(plan)
 
     monkeypatch.setattr(turn_restore, "_write", flaky)
-    result = ws.redo()
-    assert not result.ok and result.error == "Could not restore b: disk full"
-    assert result.restored == [] and result.unknown == []
-    assert result.rolled_back == ["b", "a"]
-    assert {"path": "c", "reason": "c was left as it was."} in result.not_restored
+    failed = _redo(ws, turns=["t"])
+    assert failed.status_code == 500
+    detail = failed.json()["detail"]
+    assert detail["code"] == "partial_failure" and detail["reason"] == "Could not restore b: disk full"
+    assert detail["restored"] == [] and detail["unknown"] == []
+    assert detail["rolled_back"] == ["b", "a"]
+    assert {"path": "c", "reason": "c was left as it was."} in detail["not_restored"]
     assert {name: (ws.root / name).read_bytes() if (ws.root / name).exists() else None for name in "abc"} == undone
     # Nothing was redone, so the offer stands and a retry succeeds.
     monkeypatch.setattr(turn_restore, "_write", real)

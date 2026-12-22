@@ -18,6 +18,7 @@ import {
   GitBranch,
   History,
   Lock,
+  MonitorPlay,
   Pin,
   PinOff,
   SquareArrowOutUpRight,
@@ -54,6 +55,7 @@ import { useThemeMode } from "./themeMode";
 import { useStampPoll } from "./useStampPoll";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
+const PreviewTab = lazy(() => import("./PreviewTab"));
 const TERMINAL = "plugin:terminal:terminal";
 
 // shiki pinned to the DS's 3.x so @pierre/diffs dedupes — protoContent#519 tracks Shiki 4.
@@ -93,14 +95,17 @@ export default function CodePane() {
             setExplore(tab !== "file" || !explore);
             setCodeTab("file");
           }}><PanelLeft size={15} /></Button>
+        {/* A mode group (aria-pressed), not a tablist — docs/design/engineer-workspace.md §5. */}
         <Tabs
+          variant="segmented"
           active={tab}
           onSelect={(t) => setCodeTab(t as CodeTab)}
           items={[
             { id: "file", label: "File", icon: <FileCode2 size={14} /> },
             { id: "diff", label: "Diff", icon: <FileDiffIcon size={14} /> },
+            { id: "preview", label: "Preview", icon: <MonitorPlay size={14} /> },
           ]}
-          ariaLabel="Code pane view"
+          ariaLabel="Workspace view"
         />
         {terminal && <Button size="sm" icon variant="ghost" aria-label="Open terminal" title="Open terminal"
           onClick={() => {
@@ -150,7 +155,7 @@ export default function CodePane() {
       <div className="ide-layout">
         {explore && tab === "file" && <Explorer />}
         <div className="ide-main">
-          {tab === "file" ? <><FileTabs /><FileTab /></> : <DiffTab />}
+          {tab === "file" ? <><FileTabs /><FileTab /></> : tab === "diff" ? <DiffTab /> : <PreviewHost />}
         </div>
       </div>
     </section>
@@ -586,12 +591,40 @@ function RecentTrail({ recent, current }: { recent: CodeRef[]; current: CodeRef 
 
 // ── Diff tab ─────────────────────────────────────────────────────────────────────────────
 
-function DiffTab() {
+/** The project Diff and Preview show: the Diff picker's choice, else the open file's, else
+ *  the first work folder. */
+function usePaneProject() {
   const current = useCodeViewer((s) => s.current);
   const diffProject = useCodeViewer((s) => s.diffProject);
   const roots = useQuery({ queryKey: FS_ROOTS_QUERY_KEY, queryFn: () => api.fsRoots(), staleTime: 60_000, retry: false });
   const projects = useMemo(() => Object.keys(roots.data?.roots ?? {}).sort(), [roots.data]);
-  const project = diffProject ?? current?.project ?? projects[0] ?? null;
+  return { project: diffProject ?? current?.project ?? projects[0] ?? null, projects, pending: roots.isPending };
+}
+
+// ── Preview tab ──────────────────────────────────────────────────────────────────────────
+
+function PreviewHost() {
+  const { project, pending } = usePaneProject();
+  if (!project) {
+    return (
+      <div className="code-pane__body code-pane__body--empty">
+        <Empty
+          icon={<MonitorPlay size={22} />}
+          title="No project"
+          description={pending ? "Loading work folders…" : "The agent has no work folders to preview."}
+        />
+      </div>
+    );
+  }
+  return (
+    <Suspense fallback={<div className="code-pane__body code-pane__body--empty" />}>
+      <PreviewTab key={project} project={project} />
+    </Suspense>
+  );
+}
+
+function DiffTab() {
+  const { project, projects, pending } = usePaneProject();
 
   if (!project) {
     return (
@@ -599,7 +632,7 @@ function DiffTab() {
         <Empty
           icon={<GitBranch size={22} />}
           title="No project"
-          description={roots.isPending ? "Loading work folders…" : "The agent has no work folders to diff."}
+          description={pending ? "Loading work folders…" : "The agent has no work folders to diff."}
         />
       </div>
     );

@@ -30,7 +30,8 @@ export type CodeRef = {
   sessionId?: string;
 };
 
-export type CodeTab = "file" | "diff";
+/** File · Diff · Preview (docs/design/engineer-workspace.md §2: Preview is the pane's third view). */
+export type CodeTab = "file" | "diff" | "preview";
 
 export const RECENT_CAP = 20;
 
@@ -41,6 +42,8 @@ type CodeViewerState = {
   seq: number;
   recent: CodeRef[];
   tab: CodeTab;
+  /** The single Preview session's failed run that needs fresh approval, even after a tab switch. */
+  refusedRetry: { project: string; runId: string } | null;
   /** Diff tab: which project it shows (defaults to the current file's). */
   diffProject: string | null;
   /** Diff tab: a file follow mode moved to (a delegate edited it). `seq` bumps per move, so
@@ -83,6 +86,7 @@ export const useCodeViewer = create<CodeViewerState>(() => ({
   ...loadSession(),
   seq: 0,
   tab: "file",
+  refusedRetry: null,
   diffProject: null,
   diffFocus: null,
   follow: false,
@@ -156,6 +160,10 @@ export function setCodeTab(tab: CodeTab): void {
   useCodeViewer.setState({ tab });
 }
 
+export function markRetryRefused(project: string, runId: string): void {
+  useCodeViewer.setState({ refusedRetry: { project, runId } });
+}
+
 export function setDiffProject(project: string | null): void {
   useCodeViewer.setState({ diffProject: project });
 }
@@ -188,6 +196,7 @@ export function resetCodeViewer(): void {
     seq: 0,
     recent: [],
     tab: "file",
+    refusedRetry: null,
     diffProject: null,
     diffFocus: null,
     follow: false,
