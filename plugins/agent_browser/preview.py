@@ -230,6 +230,9 @@ class DevServer:
     # since the approval is a 409 (the Start card again), never a silent re-run.
     approved_revision: str = ""
     approved_scripts: dict[str, str] = field(default_factory=dict)
+    # Set when a pre-edit capture timed out (e.g. the display is asleep), so later
+    # agent writes skip the 5 s wait. Per instance: a restarted server starts clean.
+    capture_unavailable: bool = False
 
     def running(self) -> bool:
         return self.proc.poll() is None

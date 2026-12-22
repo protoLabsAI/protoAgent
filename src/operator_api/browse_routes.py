@@ -470,7 +470,8 @@ def register_browse_routes(app) -> None:
     # Journal listing (tools.turn_undo) and restore (tools.turn_restore). Metadata only on
     # the way out — the journal's prior bytes never leave the server.
     _TURN_FIELDS = (
-        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn", "unrecorded", "undone_paths",
+        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
+        "captured_during_command", "unrecorded", "undone_paths",
     )
 
     _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
@@ -533,6 +534,7 @@ def register_browse_routes(app) -> None:
         body = {
             "restored": result.restored,
             "not_restored": result.not_restored,
+            "captured_during_command": result.captured_during_command,
             "incomplete": result.incomplete,
             "incomplete_reasons": result.incomplete_reasons,
             "already_undone": result.already_undone,

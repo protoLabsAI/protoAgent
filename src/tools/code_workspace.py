@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -90,6 +91,24 @@ def pinned_directory(directory: Path, *, listing: bool = False):
         os.close(fd)
 
 
+# Only retain saves for the lifetime of overlapping commands. The target lock
+# orders publication with the command's final read, even across request threads.
+_save_lock = threading.Lock()
+_observers: dict[object, dict[Path, int]] = {}
+
+
+@contextmanager
+def observe_saves():
+    token = object()
+    with _save_lock:
+        saves = _observers[token] = {}
+    try:
+        yield saves
+    finally:
+        with _save_lock:
+            del _observers[token]
+
+
 def save_document(root: Path, target: Path, text: str, base: str | None) -> str:
     """Create an empty file exclusively, or update an unchanged document under the agent lock."""
     rel = target.relative_to(root).as_posix()
@@ -133,6 +152,9 @@ def save_document(root: Path, target: Path, text: str, base: str | None) -> str:
             except (FileNotFoundError, UnicodeDecodeError) as exc:
                 raise conflict from exc
             _write_text_verbatim(leaf, text, dir_fd=parent)
+        with _save_lock:
+            for saves in _observers.values():
+                saves[target] = time.monotonic_ns()
     return new
 
 
