@@ -438,7 +438,7 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   per-file size limit and the 64 MiB cap, pruned with the turn. A file whose bytes can't be
   saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes only
   when each file still holds exactly what undo wrote (or is still absent); otherwise it is a
-  conflict ("<path> changed after the undo", never naming a writer) and nothing changes.
+  conflict (`<path> changed after the undo`, never naming a writer) and nothing changes.
   It shares undo's write path: all-or-nothing by default, a `paths` subset, the same locks,
   pinned writes, rollback, per-file report, `turn_running` refusal and `fs.changed` (source
   `undo`). Turns undone together are redone together, and repeated undos are redone in
