@@ -481,43 +481,36 @@ def register_browse_routes(app) -> None:
             "turns": [{name: row.get(name) for name in _TURN_FIELDS} for row in list_turns(session)],
         }
 
-    def _undo_projects(session: str, turns: list[str]) -> set[str]:
-        """Projects whose files the range would write: every not-yet-undone, undoable entry."""
-        from tools.turn_undo import load_turn
-
-        projects: set[str] = set()
-        for turn in turns:
-            try:
-                row = load_turn(session, turn)
-            except (OSError, ValueError, KeyError) as exc:
-                raise _fs_error(404, "unknown_turn", "A turn in this range is no longer available to undo.") from exc
-            for entry in row["files"].values():
-                if not entry.get("reason") and not entry.get("undone"):
-                    projects.add(entry["project"])
-        return projects
-
     def _undo_apply(session: str, turns: list[str], paths: list[str] | None) -> dict:
         from runtime.state import STATE
         from tools.fs_tools import live_project_registry
-        from tools.turn_restore import undo
+        from tools.turn_restore import read_only_projects, undo
         from tools.turn_undo import list_turns
+
+        def bad_range(exc: ValueError) -> HTTPException:
+            # A turn that can't be loaded (missing, pruned, corrupt snapshot) is 404;
+            # a range that isn't "undo to here" is 400.
+            if exc.__cause__ is not None or "not in the undo journal" in str(exc):
+                return _fs_error(404, "unknown_turn", str(exc))
+            return _fs_error(400, "bad_range", str(exc))
 
         listed = {row["turn"] for row in list_turns(session)}
         missing = [turn for turn in turns if turn not in listed]
         if missing:
             raise _fs_error(404, "unknown_turn", f"Turn {missing[0]!r} is not in the undo journal (unknown or pruned).")
         registry = live_project_registry(getattr(STATE, "graph_config", None))
-        # Read-only is checked for the WHOLE range before anything is written.
-        for name in sorted(_undo_projects(session, turns)):
-            project = registry.get(name)
-            if project is not None and not project.write:
-                raise _fs_error(403, "read_only", f"Project {name!r} is read-only; nothing was restored.")
+        # Read-only is checked before anything is written, after the range is validated and
+        # for exactly the files this request would restore (same selection as undo()).
+        try:
+            read_only = read_only_projects(session, turns, paths, registry=registry)
+        except ValueError as exc:
+            raise bad_range(exc) from exc
+        if read_only:
+            raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
         try:
             result = undo(session, turns, paths, registry=registry)
         except ValueError as exc:
-            if isinstance(exc.__cause__, (OSError, KeyError)):
-                raise _fs_error(404, "unknown_turn", str(exc)) from exc
-            raise _fs_error(400, "bad_range", str(exc)) from exc
+            raise bad_range(exc) from exc
         if result.conflicts:
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "reason": result.message, "conflicts": result.conflicts,

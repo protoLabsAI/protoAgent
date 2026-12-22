@@ -422,9 +422,10 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   - `POST /api/fs/undo` `{session, turns: [newest first, contiguous], paths?}` → 200
     `{restored, not_restored, incomplete, incomplete_reasons, already_undone, message}`;
     409 `conflict` with `conflicts: [{path, reason}]` and nothing changed; 403 `read_only`
-    when any project the range would write is now read-only (checked before any write);
-    404 `unknown_turn` for an unknown or pruned turn; 400 for a malformed body or a range
-    that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
+    when a project holding a file this request would restore (the `paths` selection, or
+    every path) is now read-only, checked after the range is validated and before any write;
+    404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a
+    malformed body or a range that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
     (`restored`, `rolled_back`, `unknown`, `not_restored`).
 - **Scope limits.** Undo covers the agent's own file-tool edits only: operator saves are not
   journaled, and undo performs no Git operations (no checkout, reset or stash).

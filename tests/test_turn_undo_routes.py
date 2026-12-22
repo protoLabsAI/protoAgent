@@ -207,3 +207,79 @@ def test_both_routes_404_when_code_pane_is_off(ws, root, monkeypatch):
     assert got.status_code == posted.status_code == 404
     assert got.json()["detail"]["code"] == posted.json()["detail"]["code"] == "disabled"
     assert (root / "a").read_text() == "agent\n"
+
+
+def _two_projects(monkeypatch, root: Path, other: Path, *, q_write: bool):
+    cfg = LangGraphConfig(
+        filesystem_code_pane=True,
+        filesystem_projects=[
+            {"name": "p", "path": str(root), "write": True},
+            {"name": "q", "path": str(other), "write": True},
+        ],
+    )
+    monkeypatch.setattr(STATE, "graph_config", cfg, raising=False)
+    tools = {tool.name: tool for tool in build_fs_tools(cfg)}
+
+    def call(project, path, turn, content):
+        state = {"session_id": "s", "messages": [HumanMessage("edit", id=turn)]}
+        tools["write_file"].invoke({"project": project, "path": path, "state": state, "content": content})
+
+    def lock_q():
+        frozen = LangGraphConfig(
+            filesystem_code_pane=True,
+            filesystem_projects=[
+                {"name": "p", "path": str(root), "write": True},
+                {"name": "q", "path": str(other), "write": q_write},
+            ],
+        )
+        monkeypatch.setattr(STATE, "graph_config", frozen, raising=False)
+
+    return call, lock_q
+
+
+def test_read_only_check_follows_the_paths_selection(ws, root, tmp_path, monkeypatch):
+    other = tmp_path.resolve() / "other"
+    other.mkdir()
+    (root / "a").write_bytes(b"a before\n")
+    (other / "b").write_bytes(b"b before\n")
+    call, lock_q = _two_projects(monkeypatch, root, other, q_write=False)
+    call("p", "a", "t", "a agent\n")
+    call("q", "b", "t", "b agent\n")
+    lock_q()
+
+    whole = _undo(ws, turns=["t"])
+    assert whole.status_code == 403 and whole.json()["detail"]["code"] == "read_only"
+    assert (root / "a").read_bytes() == b"a agent\n" and (other / "b").read_bytes() == b"b agent\n"
+
+    only_p = _undo(ws, turns=["t"], paths=["p/a"])
+    assert only_p.status_code == 200, only_p.text
+    assert only_p.json()["restored"] == ["p/a"]
+    assert (root / "a").read_bytes() == b"a before\n" and (other / "b").read_bytes() == b"b agent\n"
+
+
+def test_non_contiguous_range_is_400_even_when_read_only(ws, root, tmp_path, monkeypatch):
+    other = tmp_path.resolve() / "other"
+    other.mkdir()
+    call, lock_q = _two_projects(monkeypatch, root, other, q_write=False)
+    call("q", "b", "1", "one\n")
+    call("q", "b", "2", "two\n")
+    call("q", "b", "3", "three\n")
+    lock_q()
+
+    r = _undo(ws, turns=["3", "1"])
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "bad_range"
+    assert (other / "b").read_bytes() == b"three\n"
+
+
+def test_corrupt_snapshot_is_404(ws, root):
+    from tools.fs_view import MAX_RESPONSE_BYTES
+
+    (root / "a").write_bytes(b"before\n")
+    ws.call("write_file", "a", content="agent\n")
+    snapshot = turn_undo._directory("s", "t") / turn_undo._safe("p\0a")
+    assert snapshot.is_file()
+    snapshot.write_bytes(b"x" * (MAX_RESPONSE_BYTES + 1))
+
+    r = _undo(ws, turns=["t"])
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "unknown_turn"
+    assert (root / "a").read_bytes() == b"agent\n"
