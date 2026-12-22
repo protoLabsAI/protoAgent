@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +77,40 @@ class UndoResult:
 
 
 @dataclass
+class _RestoreDirs:
+    """Parents created for a single file, retained until the whole restore commits."""
+
+    root: Path
+    created: list[tuple[Path, os.stat_result]] = field(default_factory=list)
+
+    def mkdir(self, path: Path, parent: int | None) -> None:
+        if self.root not in path.parents or hidden(path.as_posix()):
+            raise OSError("Cannot create an unsafe restore directory")
+        leaf = path if parent is None else path.name
+        try:
+            os.mkdir(leaf, dir_fd=parent)
+        except FileExistsError:
+            return  # Another writer won. The pinned walk still verifies the directory.
+        self.created.append((path, os.stat(leaf, dir_fd=parent, follow_symlinks=False)))
+
+    @staticmethod
+    def rollback(groups: Iterable[_RestoreDirs]) -> None:
+        """After all file rollbacks, remove children before their shared parents."""
+        created = [item for group in groups for item in group.created]
+        for path, original in sorted(created, key=lambda item: len(item[0].parts), reverse=True):
+            try:
+                with pinned_directory(path.parent) as parent:
+                    leaf = path if parent is None else path.name
+                    current = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISDIR(current.st_mode) and os.path.samestat(original, current):
+                        os.rmdir(leaf, dir_fd=parent)  # Only succeeds if still empty.
+            except FileNotFoundError:
+                pass
+            except OSError:
+                log.warning("Could not remove restore directory %s", path, exc_info=True)
+
+
+@dataclass
 class _Plan:
     key: tuple[str, str]
     display: str
@@ -91,6 +126,7 @@ class _Plan:
     done: bool  # every entry already undone
     captured: bool
     path: Path | None = None
+    dirs: _RestoreDirs | None = None
     saved_mode: int | None = None
     created_mode: int | None = None  # actual bits when the filesystem chose the mode
     saved: str | None = None  # text on disk before writing (None = absent)
@@ -114,6 +150,23 @@ REDO_EXPIRED = "Redo is no longer offered: a new message was sent after the undo
 
 def _changed(path: str, when: str = "after", what: str = "the turn") -> dict:
     return {"path": path, "reason": f"{path} changed {when} {what}."}
+
+
+def _read_conflict(root: Path, target: Path, display: str) -> dict:
+    """Diagnose a blocked parent without following links or guessing from errno."""
+    directory = root
+    try:
+        for part in target.relative_to(root).parts[:-1]:
+            with pinned_directory(directory) as parent:
+                directory /= part
+                leaf = directory if parent is None else part
+                info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    name = directory.relative_to(root).as_posix()
+                    return {"path": display, "reason": f"{name} is now a file, so {display} cannot be restored."}
+    except OSError:
+        pass
+    return {"path": display, "reason": f"{display} could not be read safely."}
 
 
 def _range(session: str, turns: list[str]) -> list[dict]:
@@ -217,11 +270,13 @@ def _resolve(plan: _Plan, registry: ProjectRegistry) -> dict | None:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: secret-like path or Git metadata."}
     try:
         target = registry.resolve(plan.project, plan.rel)
-    except ValueError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: {exc}"}
     project = registry.get(plan.project)
     if hidden(target.as_posix()) or hidden(target.relative_to(project.root).as_posix()):
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: secret-like path or Git metadata."}
+    if target != project.root / plan.rel:
+        return {"path": plan.display, "reason": f"{plan.display} cannot be restored through a symlink."}
     if not project.write:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: project is read-only."}
     if plan.target_mode is not None and (type(plan.target_mode) is not int or not 0 <= plan.target_mode <= 0o7777):
@@ -236,6 +291,7 @@ def _resolve(plan: _Plan, registry: ProjectRegistry) -> dict | None:
     elif plan.target_revision != _ABSENT:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: its saved copy is missing."}
     plan.path = target
+    plan.dirs = _RestoreDirs(project.root)
     return None
 
 
@@ -244,13 +300,17 @@ def _disk(target: Path) -> tuple[str | None, str | None, int | None]:
     return turn_undo._before(target)
 
 
-def _put(target: Path, text: str | None, mode: int | None, *, exclusive: bool = False, mode_only: bool = False) -> int | None:
+def _put(
+    target: Path, text: str | None, mode: int | None, *, exclusive: bool = False,
+    mode_only: bool = False, dirs: _RestoreDirs | None = None,
+) -> int | None:
     """Write or remove under a pinned parent. Return any filesystem-assigned creation mode."""
     if _WINDOWS:
         if mode_only:
             raise _ModeError("File permissions cannot be restored on Windows")
         mode = None
-    with pinned_directory(target.parent) as parent:
+    mkdir = dirs.mkdir if dirs and exclusive and text is not None and not mode_only else None
+    with pinned_directory(target.parent, on_missing=mkdir) as parent:
         leaf = target if parent is None else Path(target.name)
         if target.resolve() != target:
             raise OSError("Path changed during undo")
@@ -287,7 +347,7 @@ def _write(plan: _Plan) -> None:
     else:
         plan.created_mode = _put(
             plan.path, plan.prior.decode("utf-8"), plan.target_mode, exclusive=plan.saved is None,
-            mode_only=plan.expected == plan.target_revision,
+            mode_only=plan.expected == plan.target_revision, dirs=plan.dirs,
         )
 
 
@@ -297,7 +357,7 @@ def _rollback(touched: list[_Plan], result: UndoResult, uncovered: set[str]) -> 
             current, _, mode = _disk(plan.path)
             if (current, mode) != (plan.expected, plan.saved_mode):
                 _put(plan.path, plan.saved, plan.saved_mode, exclusive=plan.saved is not None and current == _ABSENT,
-                     mode_only=current == plan.expected)
+                     mode_only=current == plan.expected, dirs=plan.dirs)
                 current, _, mode = _disk(plan.path)
         except Exception as exc:
             log.warning("Undo rollback failed for %s", plan.display, exc_info=True)
@@ -313,6 +373,7 @@ def _rollback(touched: list[_Plan], result: UndoResult, uncovered: set[str]) -> 
             result.restored.append(plan.display)
         else:
             result.unknown.append(plan.display)
+    _RestoreDirs.rollback(plan.dirs for plan in touched)
 
 
 def _publish(plans: list[_Plan]) -> None:
@@ -429,7 +490,7 @@ def _choose(
                 if not plan.matches(current, mode):
                     conflict = _changed(plan.display, what=since)
             except OSError:
-                conflict = {"path": plan.display, "reason": f"{plan.display} could not be read safely."}
+                conflict = _read_conflict(plan.dirs.root, plan.path, plan.display)
         if conflict:
             conflicts.append(conflict)
     return pending
@@ -523,7 +584,7 @@ def _apply(
             try:
                 current, text, mode = _disk(plan.path)
             except OSError:
-                result.conflicts.append({"path": plan.display, "reason": f"{plan.display} could not be read safely."})
+                result.conflicts.append(_read_conflict(plan.dirs.root, plan.path, plan.display))
                 continue
             if not plan.matches(current, mode):
                 result.conflicts.append(_changed(plan.display, what=since))

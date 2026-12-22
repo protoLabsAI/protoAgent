@@ -7,6 +7,7 @@ import hashlib
 import os
 import threading
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -46,8 +47,14 @@ def revision(target: Path, text: str) -> str | None:
 
 
 @contextmanager
-def pinned_directory(directory: Path, *, listing: bool = False):
-    """Keep a concurrent directory-to-link swap from redirecting a fenced operation."""
+def pinned_directory(
+    directory: Path, *, listing: bool = False, on_missing: Callable[[Path, int | None], None] | None = None,
+):
+    """Keep a concurrent directory-to-link swap from redirecting a fenced operation.
+
+    A restore may supply on_missing(path, parent_fd) to create one missing component
+    under the pinned parent. Always open the result with the same no-follow checks.
+    """
     if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("Expected a resolved directory.")
     if os.name == "nt":
@@ -62,9 +69,14 @@ def pinned_directory(directory: Path, *, listing: bool = False):
                 current /= part
                 # Zero access, share read/write, OPEN_EXISTING. BACKUP_SEMANTICS
                 # opens directories and OPEN_REPARSE_POINT opens a junction itself.
-                handle = _winapi.CreateFile(
-                    str(current), 0, 3, _winapi.NULL, _winapi.OPEN_EXISTING, 0x02200000, _winapi.NULL,
-                )
+                args = (str(current), 0, 3, _winapi.NULL, _winapi.OPEN_EXISTING, 0x02200000, _winapi.NULL)
+                try:
+                    handle = _winapi.CreateFile(*args)
+                except FileNotFoundError:
+                    if on_missing is None:
+                        raise
+                    on_missing(current, None)
+                    handle = _winapi.CreateFile(*args)
                 stack.callback(_winapi.CloseHandle, handle)
                 info = current.lstat()
                 if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -78,8 +90,14 @@ def pinned_directory(directory: Path, *, listing: bool = False):
     flags = traverse | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(directory.anchor, flags)
     try:
-        for part in directory.parts[1:]:
-            child = os.open(part, flags, dir_fd=fd)
+        for index, part in enumerate(directory.parts[1:], start=1):
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if on_missing is None:
+                    raise
+                on_missing(Path(*directory.parts[:index + 1]), fd)
+                child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
         if listing:

@@ -40,7 +40,7 @@ from tools import turn_undo
 from tools.code_workspace import hidden, revision
 from tools.fs_tools import _edit_lock
 from tools.fs_view import MAX_RESPONSE_BYTES, open_regular
-from tools.turn_restore import _put as _restore_put
+from tools.turn_restore import _RestoreDirs, _put as _restore_put, _read_conflict
 from tools.turn_undo import modes_differ
 
 if TYPE_CHECKING:
@@ -109,6 +109,7 @@ class _Step:
     target: str  # revision to write ("absent" = remove)
     target_mode: int | None
     text: str | None  # bytes to write, None = remove
+    dirs: _RestoreDirs
     path: Path | None = None
     saved: str | None = None
     saved_mode: int | None = None
@@ -231,11 +232,13 @@ def _resolve(registry: ProjectRegistry, project: str, rel: str, display: str) ->
         return None, {"path": display, "reason": f"{display} cannot be written: {SECRET}."}
     try:
         target = registry.resolve(project, rel)
-    except ValueError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         return None, {"path": display, "reason": f"{display} cannot be written: {exc}"}
     root = registry.get(project).root
     if hidden(target.as_posix()) or hidden(target.relative_to(root).as_posix()):
         return None, {"path": display, "reason": f"{display} cannot be written: {SECRET}."}
+    if target != root / rel:
+        return None, {"path": display, "reason": f"{display} cannot be restored through a symlink."}
     return target, None
 
 
@@ -290,7 +293,7 @@ def save_variant(
                 try:
                     current, text, mode = _read(targets[token])
                 except OSError:
-                    conflicts.append({"path": entry["display"], "reason": f"{entry['display']} could not be read safely."})
+                    conflicts.append(_read_conflict(registry.get(entry["project"]).root, targets[token], entry["display"]))
                     continue
                 if current != entry["last_revision"] or modes_differ(mode, entry.get("last_mode")):
                     conflicts.append({"path": entry["display"], "reason": f"{entry['display']} changed after the turn."})
@@ -434,7 +437,7 @@ def _apply(
                 try:
                     current, text, mode = _read(at)
                 except OSError:
-                    result.conflicts.append({"path": shown, "reason": f"{shown} could not be read safely."})
+                    result.conflicts.append(_read_conflict(registry.get(entry["project"]).root, at, shown))
                     continue
                 if current != entry["last_revision"] or modes_differ(mode, entry.get("last_mode")):
                     result.conflicts.append({"path": shown, "reason": f"{shown} changed after the turn."})
@@ -454,6 +457,7 @@ def _apply(
                 steps.append(_Step(
                     token=token, display=shown, project=entry["project"], rel=entry["path"], expected=current,
                     target=target, target_mode=target_mode, text=wanted, path=at,
+                    dirs=_RestoreDirs(registry.get(entry["project"]).root),
                     saved=None if current == _ABSENT else text, saved_mode=mode,
                 ))
             if result.conflicts:
@@ -515,7 +519,7 @@ def _put(step: _Step) -> None:
         _restore_put(step.path, None, None)
     else:
         _restore_put(step.path, step.text, step.target_mode, exclusive=step.saved is None,
-            mode_only=step.expected == step.target)
+            mode_only=step.expected == step.target, dirs=step.dirs)
 
 
 def _rollback(touched: list[_Step], result: VariantResult) -> None:
@@ -524,7 +528,8 @@ def _rollback(touched: list[_Step], result: VariantResult) -> None:
             current, _, mode = _read(step.path)
             if (current, mode) != (step.expected, step.saved_mode):
                 _restore_put(step.path, step.saved, step.saved_mode,
-                    exclusive=step.saved is not None and current == _ABSENT, mode_only=current == step.expected)
+                    exclusive=step.saved is not None and current == _ABSENT, mode_only=current == step.expected,
+                    dirs=step.dirs)
                 current, _, mode = _read(step.path)
         except Exception:
             log.warning("Variation rollback failed for %s", step.display, exc_info=True)
@@ -536,6 +541,7 @@ def _rollback(touched: list[_Step], result: VariantResult) -> None:
             result.rolled_back.append(step.display)
         else:
             result.unknown.append(step.display)
+    _RestoreDirs.rollback(step.dirs for step in touched)
 
 
 def _publish(steps: list[_Step]) -> None:

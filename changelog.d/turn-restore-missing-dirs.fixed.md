@@ -1,0 +1,1 @@
+- **Undo, redo, and variations can restore files in deleted or moved folders.** Restores recreate missing folders and report when a file blocks the way. If a restore fails, it removes only the empty folders it created. Agents can save and keep variations only when the Code pane is on.
