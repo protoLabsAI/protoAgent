@@ -22,12 +22,26 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Annotated, Any
+
+from langgraph.prebuilt import InjectedState
 
 from .generate import make_delegate_generator
 from .solve import Budget, solve
 from .verify import run_tests
 
 log = logging.getLogger("protoagent.plugins.coder")
+
+
+def _note_unrecorded_writer(state) -> None:
+    """A coding delegate can change project files outside the per-turn undo journal.
+    Lazy host import; never fails the solve."""
+    try:
+        from tools.turn_undo import note_unrecorded
+
+        note_unrecorded(state, "coder_solve")
+    except Exception:  # noqa: BLE001 — a host without the journal must still solve
+        log.warning("[coder] could not note solve for undo", exc_info=True)
 
 
 def _build_coder_solve_tool(cfg: dict):
@@ -56,7 +70,7 @@ def _build_coder_solve_tool(cfg: dict):
     )
 
     @tool("coder_solve", description=description)
-    async def coder_solve(task: str, tests: str = "") -> str:
+    async def coder_solve(task: str, tests: str = "", state: Annotated[Any, InjectedState] = None) -> str:
         if not delegate_name:
             return (
                 "coder is not configured: set `coder.delegate` to a declared delegate name "
@@ -64,6 +78,7 @@ def _build_coder_solve_tool(cfg: dict):
             )
         if not (task and task.strip()):
             return "coder_solve: `task` is required."
+        _note_unrecorded_writer(state)
         gen = make_delegate_generator(delegate_name, solution_name=solution_name)
         # Rung 4 fires only when a fusion delegate is configured; otherwise the ladder
         # stops at tree-search. The fusion rung is also test-gated AND budget-gated in

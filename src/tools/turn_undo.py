@@ -36,7 +36,16 @@ _ABSENT = "absent"
 _REASONS = {
     "run_command": "Commands run with run_command can change files that undo does not track.",
     "delegate_to": "Delegates can change files that undo does not track.",
+    "execute_code": "Code run with execute_code can change files that undo does not track.",
+    "plugin_write_file": "Files written with plugin_write_file are not tracked by undo.",
+    "develop_plugin": "The coding delegate started by develop_plugin can change files that undo does not track.",
+    "coder_solve": "The coding delegate used by coder_solve can change files that undo does not track.",
+    "run_workflow": "Workflow steps can run code and delegates that change files undo does not track.",
 }
+# Journaling failures whose marker could not reach disk, keyed by (session, turn).
+# Merged into every read so undo never claims more than it recorded.
+_MEMORY: dict[tuple[str, str], dict] = {}
+_MEMORY_LIMIT = 256
 
 
 def turn_key(state: Any) -> tuple[str, str] | None:
@@ -201,29 +210,93 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
     return None
 
 
+def _merge(manifest: dict, marker: dict) -> dict:
+    """Fold a failure marker in. Its paths stay excluded, whatever the disk says."""
+    for warning in marker["unrecorded"]:
+        if warning not in manifest["unrecorded"]:
+            manifest["unrecorded"].append(warning)
+    for token, blocked in marker["files"].items():
+        entry = manifest["files"].setdefault(token, dict(blocked))
+        entry["reason"] = blocked["reason"]
+        entry.pop("undone", None)
+    return manifest
+
+
+def _remember(key: tuple[str, str], marker: dict) -> None:
+    """Caller holds _LOCK. Bounded, oldest first: this only lives for the process."""
+    _merge(_MEMORY.setdefault(key, {**marker, "files": {}, "unrecorded": []}), marker)
+    while len(_MEMORY) > _MEMORY_LIMIT:
+        del _MEMORY[min(_MEMORY, key=lambda k: _MEMORY[k]["at"])]
+
+
+def _mark_incomplete(key: tuple[str, str], project: str, marker: dict) -> None:
+    """Persist a failure marker, else keep it in memory. Never raises."""
+    session, turn = key
+    try:
+        with _LOCK:
+            directory = _directory(session, turn)
+            manifest = _merge(_current(directory, turn, project), marker)
+            _prepare(directory)
+            _save(directory, manifest)
+        return
+    except Exception:
+        log.warning("Could not save undo failure marker; keeping it in memory", exc_info=True)
+    try:
+        with _LOCK:
+            _remember(key, marker)
+    except Exception:
+        log.warning("Could not remember undo failure marker", exc_info=True)
+
+
+def _failed_write(key: tuple[str, str], project: str, token: str | None, rel: str) -> None:
+    reason = f"Undo could not record a change to {rel}."
+    files = {token: {"project": project, "path": rel, "reason": reason}} if token else {}
+    marker = {
+        "turn": key[1], "at": time.time(), "project": project, "files": files,
+        "unrecorded": [{"tool": "undo_journal", "reason": reason}],
+    }
+    _mark_incomplete(key, project, marker)
+
+
 @contextmanager
 def record_write(
     state: Any, registry: ProjectRegistry, project: str, path: str, target: Path, content: str | None,
 ):
-    """Wrap one verbatim replacement (or unlink for None). Never swallow its errors."""
+    """Wrap one verbatim replacement (or unlink for None). Never swallow its errors.
+
+    Any journaling failure makes the turn incomplete and the path not_undoable for
+    the rest of the turn, so a later write can't record the agent's own edit as prior.
+    """
+    key = token = None
+    rel = path
+    failed = False
     try:
         key = turn_key(state)
+    except Exception:
+        log.warning("Could not identify turn for undo journal", exc_info=True)
+    try:
         if key:
             session, turn = key
-            directory = _directory(session, turn, registry)
             rel = target.relative_to(registry.get(project).root).as_posix()
             token = _safe(project + "\0" + rel)
+            directory = _directory(session, turn, registry)
             with _LOCK:
                 files = _current(directory, turn, project)["files"]
                 entry = files.get(token, {"project": project, "path": rel})
+                blocked = _MEMORY.get(key, {}).get("files", {}).get(token)
+            if blocked:
+                entry["reason"] = blocked["reason"]
             prior = _capture(entry, path, target, content)
     except Exception:
         log.warning("Could not prepare undo journal", exc_info=True)
-        key = None
+        failed = True
 
     yield
 
     if not key:
+        return
+    if failed:
+        _failed_write(key, project, token, rel)
         return
     try:
         with _LOCK:
@@ -242,14 +315,23 @@ def record_write(
             _save(directory, manifest)
     except Exception:
         log.warning("Could not record file edit for undo", exc_info=True)
+        _failed_write(key, project, token, rel)
 
 
 def note_unrecorded(state: Any, tool: str, project: str = "", registry: ProjectRegistry | None = None) -> None:
-    """One warning per writer kind, even when it was the only tool in the turn."""
+    """One warning per writer kind, even when it was the only tool in the turn.
+
+    A note that can't reach disk is kept in memory, so the turn still reads incomplete.
+    """
     try:
         key = turn_key(state)
         if not key:
             return
+        warning = {"tool": tool, "reason": _REASONS.get(tool) or f"{tool} can change files that undo does not track."}
+    except Exception:
+        log.warning("Could not note unrecorded writer for undo", exc_info=True)
+        return
+    try:
         if registry is None:
             from tools.fs_tools import live_project_registry
 
@@ -258,13 +340,18 @@ def note_unrecorded(state: Any, tool: str, project: str = "", registry: ProjectR
         with _LOCK:
             directory = _directory(session, turn, registry)
             manifest = _current(directory, turn, project)
-            warning = {"tool": tool, "reason": _REASONS[tool]}
             if warning not in manifest["unrecorded"]:
                 manifest["unrecorded"].append(warning)
                 _prepare(directory)
                 _save(directory, manifest)
     except Exception:
         log.warning("Could not note unrecorded writer for undo", exc_info=True)
+        marker = {"turn": key[1], "at": time.time(), "project": project, "files": {}, "unrecorded": [warning]}
+        try:
+            with _LOCK:
+                _remember(key, marker)
+        except Exception:
+            log.warning("Could not remember unrecorded writer for undo", exc_info=True)
 
 
 def _paths(manifest: dict) -> tuple[str, dict]:
@@ -298,13 +385,40 @@ def _summary(manifest: dict) -> dict:
 def list_turns(session: str) -> list[dict]:
     """Newest first. Read only the manifests, never file content."""
     with _LOCK:
-        turns = []
-        for directory in _children(_root() / _safe(session)):
-            try:
-                turns.append(_summary(_read(directory)))
-            except (OSError, ValueError, KeyError, TypeError):
-                log.warning("Skipping incomplete undo manifest", exc_info=True)
+        manifests = {}
+        try:
+            for directory in _children(_root() / _safe(session)):
+                try:
+                    manifest = _read(directory)
+                    manifests[manifest["turn"]] = manifest
+                except (OSError, ValueError, KeyError, TypeError):
+                    log.warning("Skipping incomplete undo manifest", exc_info=True)
+        except OSError:
+            log.warning("Could not list undo journal", exc_info=True)
+        for (owner, turn), marker in _MEMORY.items():
+            if owner == session:
+                manifests[turn] = _merge(manifests.get(turn) or _blank(marker), marker)
+        turns = [_summary(manifest) for manifest in manifests.values()]
         return sorted(turns, key=lambda row: row["at"], reverse=True)
+
+
+def _blank(marker: dict) -> dict:
+    return {**marker, "files": {}, "unrecorded": []}
+
+
+def _load(session: str, turn: str) -> tuple[Path | None, dict]:
+    """Caller holds _LOCK. Disk manifest merged with any in-memory failure marker."""
+    marker = _MEMORY.get((session, turn))
+    try:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+    except OSError:
+        if marker is None:
+            raise
+        return None, _merge(_blank(marker), marker)
+    if marker is not None:
+        _merge(manifest, marker)
+    return directory, manifest
 
 
 def load_turn(session: str, turn: str) -> dict:
@@ -316,8 +430,7 @@ def load_turn(session: str, turn: str) -> dict:
     or pruned turns (and incomplete snapshots) raise FileNotFoundError.
     """
     with _LOCK:
-        directory = _directory(session, turn)
-        manifest = _read(directory)
+        directory, manifest = _load(session, turn)
         result = _summary(manifest)
         files = result["files"] = {}
         _, entries = _paths(manifest)
@@ -339,6 +452,8 @@ def mark_undone(session: str, turn: str, paths: Iterable[str]) -> None:
     with _LOCK:
         directory = _directory(session, turn)
         manifest = _read(directory)
+        if (session, turn) in _MEMORY:
+            _merge(manifest, _MEMORY[(session, turn)])
         _, entries = _paths(manifest)
         for path in entries.keys() & set(paths):
             if not entries[path].get("reason"):

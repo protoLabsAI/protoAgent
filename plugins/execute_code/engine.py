@@ -1010,6 +1010,18 @@ def _bridge_tool_map(all_tools: list, tools=None) -> dict:
     return {t.name: t for t in all_tools if t.name in allow}
 
 
+def _note_unrecorded_writer(state) -> None:
+    """The child can write project files directly, outside the per-turn undo journal.
+
+    Lazy import (plugins never pin host internals at import time); never fails the run."""
+    try:
+        from tools.turn_undo import note_unrecorded
+
+        note_unrecorded(state, "execute_code")
+    except Exception:  # noqa: BLE001 — a host without the journal must still run code
+        log.warning("[execute_code] could not note run for undo", exc_info=True)
+
+
 def build_execute_code_tool(
     all_tools: list,
     *,
@@ -1114,6 +1126,7 @@ def build_execute_code_tool(
         # under THIS run. The run config must be captured here, in the tool body —
         # the bridge serves calls on tasks that hold no LangChain run.
         ptc_sink = _ptc_event_sink()
+        _note_unrecorded_writer(state)
         try:
             # ADR 0134 D1: with session_state on and a real session, run in the
             # session's long-lived kernel so state carries across calls. An empty

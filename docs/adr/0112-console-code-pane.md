@@ -364,6 +364,81 @@ granted. Terminal opens the installed plugin through its own surface.
   race the final comparison and replacement. Live changes never replace dirty
   buffers. The operator can compare against disk and explicitly discard the draft.
 
+## Amendment — Workspace Preview, pick and variations (2026-12-22) {#workspace-preview}
+
+The Engineer workspace gains a live **Preview** of the project being edited, a way to
+**pick** an element on it and send it to chat, and **variations** of a change. This
+amendment records the agreed design and the proof behind it, so coders and reviewers
+build the same thing without re-deriving it.
+
+**Preview.**
+
+- Preview uses the existing `agent_browser` CDP stream
+  (`plugins/agent_browser/browser_stream.py`) without a second browser or a native view.
+- Placing Preview in a **Code-pane tab** is a proposal pending Josh's approval of the
+  workspace design.
+- It follows the current project: switching project switches what Preview shows.
+- The project's dev server starts **only with operator approval**; Preview never starts
+  one on its own.
+
+**Step-1 proof (Claude Code, 2026-12-22, corrected).** Real `CDPStream`, headless Chrome on
+macOS, against Vite 8 + React 19 and Next.js 16.5 (Turbopack). Latency is measured at the
+stream, so the console's own drawing is extra.
+
+| Measure | Result |
+|---|---|
+| Click to new frame | median 18 ms at 1x; median 33 ms at 2x (p95 36 ms) |
+| Animation | 60 fps at 2x |
+| Save to updated picture (Vite) | about 106 ms at 1x |
+| Pick, including source line (Vite) | under 11 ms |
+
+Decision: **keep the streamed Preview.**
+
+**Sharpness.** `Emulation.setDeviceMetricsOverride`'s `deviceScaleFactor` does **not** raise
+screencast resolution in headless Chrome. Launch the browser with
+`--force-device-scale-factor=2` through `runtime.launch_flags`; an already-running browser
+needs a relaunch to pick it up. Never use CSS zoom to fake sharpness.
+
+**Pick and source mapping.**
+
+- `DOM.getNodeForLocation` takes **page** coordinates: add `scrollX`/`scrollY` to the
+  viewport point.
+- Vite / React 19: the fiber's `_debugStack`, first frame outside `node_modules`, resolved
+  through the inline source map.
+- Next.js client components: the chunk's source map.
+- Next.js server components: `POST /__nextjs_original-stack-frames`.
+- All three are exact on a fresh load. After a **line-shifting hot reload**, both Vite and
+  Next.js server components return **stale** lines (old stack positions against the new
+  file).
+- Rule: **a stale line is never shown as exact.** The resolved line must contain the
+  picked JSX tag, and the source file must be unchanged since the page loaded that
+  script. If either check fails, treat the line as stale. A changed file can put a
+  different element with the same tag at the old line.
+  The proof proposed remapping the old line through the load-time source map and a
+  diff against the current file. **This remap is untested.** If the line remains
+  stale, reload and retry as a fallback because reloading loses page state. If the
+  retry fails, label the line **approximate**.
+- Library components (for example `next/image`) climb the owner chain to the first
+  project frame.
+
+**Pick into chat.** A pick joins the existing **Ask** chat-draft path
+(`apps/web/src/codeviewer/CodeEditor.tsx`). The draft carries a screenshot, computed
+styles, `file:line` with its line status (exact or approximate), and a design-system
+token/component match. Page content in the draft is marked **untrusted**.
+
+**Variations** are real code versions, built on the per-turn undo journal, not mock-ups.
+
+**Ownership.** The Design System Engineer owns tokens and components; Engineer uses the same
+design tools rather than its own.
+
+**Licensing.** Code ported from `brijr/gui` keeps its Apache-2.0 notice, both as a file
+header and in `NOTICE`.
+
+**Not tested (revisit triggers).** React 18, Next.js with webpack, monorepos, iframes,
+portals, Windows. Supporting any of these reopens the proof for that case.
+
+**Out of scope.** An iPhone simulator, a freeform canvas, voice, and a separate app.
+
 ## Consequences
 
 - **The operator gets evidence, not a feed.** The agent has a cheap, validated way to put a

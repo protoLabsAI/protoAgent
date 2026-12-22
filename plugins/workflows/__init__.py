@@ -30,10 +30,11 @@ import copy
 import json
 import logging
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Annotated, Any, Awaitable, Callable
 
 import yaml
 from langchain_core.tools import tool
+from langgraph.prebuilt import InjectedState
 
 from graph import sdk
 from plugins.workflows.engine import (
@@ -58,6 +59,18 @@ from plugins.workflows.run_state import (
 )
 
 log = logging.getLogger("protoagent.plugins.workflows")
+
+
+def _note_unrecorded_writer(state: Any) -> None:
+    """Code and subagent steps can change project files outside the per-turn undo
+    journal. Lazy host import; never fails the run."""
+    try:
+        from tools.turn_undo import note_unrecorded
+
+        note_unrecorded(state, "run_workflow")
+    except Exception:  # noqa: BLE001 — a host without the journal must still run workflows
+        log.warning("[workflows] could not note run for undo", exc_info=True)
+
 
 _RECIPES = Path(__file__).parent / "recipes"
 
@@ -726,7 +739,9 @@ def register(registry: Any) -> None:
     STATE.workflow_run = _run
 
     @tool
-    async def run_workflow(name: str = "", inputs: dict | None = None) -> str:
+    async def run_workflow(
+        name: str = "", inputs: dict | None = None, state: Annotated[Any, InjectedState] = None,
+    ) -> str:
         """Run a saved multi-step workflow recipe over subagents.
 
         Workflows chain subagent steps (some in parallel), threading each step's output
@@ -746,6 +761,7 @@ def register(registry: Any) -> None:
                 req = [i["name"] for i in s["inputs"] if i["required"]]
                 lines.append(f"- {s['name']}: {s['description']} (inputs: {', '.join(req) or 'none required'})")
             return "\n".join(lines)
+        _note_unrecorded_writer(state)
         try:
             result = await _execute(_reg(), name, inputs or {})
         except ValueError as exc:

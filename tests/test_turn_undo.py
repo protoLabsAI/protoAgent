@@ -21,6 +21,13 @@ from tools.turn_undo import list_turns, load_turn, mark_undone
 pytestmark = pytest.mark.platform_sensitive
 
 
+@pytest.fixture(autouse=True)
+def _fresh_failure_markers():
+    turn_undo._MEMORY.clear()
+    yield
+    turn_undo._MEMORY.clear()
+
+
 def _state(turn="t", session="s"):
     return {"session_id": session, "messages": [HumanMessage("make edits", id=turn)]}
 
@@ -264,3 +271,126 @@ async def test_unavailable_journal_never_blocks_tools(workspace, caplog):
     assert (root / "a").read_bytes() == b"ok"
     assert "ok" in await tools["run_command"].ainvoke({"project": "p", "command": "echo ok", "state": _state()})
     assert "undo" in caplog.text
+
+
+def _snapshots():
+    return [f for f in instance_paths().store("turn-undo").rglob("*") if f.is_file() and f.name != "manifest.json"]
+
+
+def test_failed_journal_write_blocks_the_path_for_the_turn(workspace, monkeypatch):
+    root, call, _ = workspace
+    (root / "a").write_bytes(b"original")
+    capture = turn_undo._capture
+    calls = []
+
+    def flaky(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("journal hiccup")
+        return capture(*args)
+
+    monkeypatch.setattr(turn_undo, "_capture", flaky)
+    assert "Overwrote" in call("write_file", "a", content="agent first")
+    assert "Overwrote" in call("write_file", "a", content="agent second")
+    assert (root / "a").read_bytes() == b"agent second" and len(calls) == 2
+    row, = list_turns("s")
+    assert not row["paths"]
+    blocked, = row["not_undoable"]
+    assert blocked["path"] == "a" and "could not record a change to a" in blocked["reason"]
+    assert any(w["reason"] == blocked["reason"] for w in row["unrecorded"])
+    # The agent's own first edit is never stored as the "prior" of the turn.
+    assert "a" not in load_turn("s", "t")["files"] and not _snapshots()
+    mark_undone("s", "t", ["a"])
+    assert not list_turns("s")[0]["undone_paths"]
+
+
+def test_failure_marker_survives_in_memory_when_disk_fails(workspace, monkeypatch):
+    root, call, _ = workspace
+    (root / "a").write_bytes(b"original")
+    write = turn_undo.atomic_write
+
+    def broken(*args, **kwargs):
+        raise OSError("read-only journal")
+
+    monkeypatch.setattr(turn_undo, "atomic_write", broken)
+    assert "Overwrote" in call("write_file", "a", content="agent first")
+    turn_undo.note_unrecorded(_state(), "run_command", "p")
+    row, = list_turns("s")
+    assert row["turn"] == "t" and not row["paths"]
+    assert [e["path"] for e in row["not_undoable"]] == ["a"]
+    assert {w["tool"] for w in row["unrecorded"]} == {"undo_journal", "run_command"}
+    assert load_turn("s", "t")["not_undoable"] == row["not_undoable"]
+
+    monkeypatch.setattr(turn_undo, "atomic_write", write)
+    call("write_file", "a", content="agent second")
+    call("write_file", "b", content="fine")
+    row, = list_turns("s")
+    assert row["paths"] == ["b"] and [e["path"] for e in row["not_undoable"]] == ["a"]
+    assert "a" not in load_turn("s", "t")["files"]
+    assert {w["tool"] for w in row["unrecorded"]} == {"undo_journal", "run_command"}
+
+
+@pytest.mark.asyncio
+async def test_execute_code_is_an_unrecorded_writer():
+    from plugins.execute_code.engine import build_execute_code_tool
+
+    tool = build_execute_code_tool([])
+    assert "ok" in await tool.ainvoke({"code": "print('ok')", "state": _state()})
+    assert [w["tool"] for w in list_turns("s")[0]["unrecorded"]] == ["execute_code"]
+
+
+@pytest.mark.asyncio
+async def test_coder_solve_is_an_unrecorded_writer(monkeypatch):
+    import plugins.coder as coder
+
+    async def solve(*args, **kwargs):
+        return SimpleNamespace(
+            passed=True, rung="greedy", gens_spent=1, candidates_tried=1, note="", verdict=None, solution="x",
+        )
+
+    monkeypatch.setattr(coder, "solve", solve)
+    tool = coder._build_coder_solve_tool({"delegate": "peer"})
+    assert '"passed": true' in await tool.ainvoke({"task": "add", "state": _state()})
+    assert [w["tool"] for w in list_turns("s")[0]["unrecorded"]] == ["coder_solve"]
+
+
+def _devkit():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "plugins" / "plugin-devkit" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("pdk_undo_test", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.asyncio
+async def test_plugin_devkit_writers_are_unrecorded(tmp_path, monkeypatch):
+    import dataclasses
+
+    from runtime.state import STATE
+
+    devkit = _devkit()
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "protoagent.plugin.yaml").write_text("id: mine\n")
+    config = {"target_dir": str(tmp_path)}
+    write = next(t for t in devkit._build_file_tools(config) if t.name == "plugin_write_file")
+    assert write.invoke({"plugin_id": "mine", "path": "a.md", "content": "x", "state": _state()}).startswith("✓")
+    assert [w["tool"] for w in list_turns("s")[0]["unrecorded"]] == ["plugin_write_file"]
+
+    @dataclasses.dataclass
+    class Coder:
+        name: str = "c"
+        timeout_s: float = 1
+        workdir: str = ""
+
+    async def develop(*args):
+        return "built"
+
+    monkeypatch.setattr(devkit, "_resolve_coder", lambda _: (Coder(), None))
+    monkeypatch.setattr(devkit, "_develop_and_verify", develop)
+    monkeypatch.setattr(STATE, "background_mgr", None, raising=False)
+    tool = devkit._build_develop_tool(config)
+    assert await tool.ainvoke({"plugin_id": "mine", "instructions": "go", "state": _state("dev")}) == "built"
+    assert [w["tool"] for w in list_turns("s")[0]["unrecorded"]] == ["develop_plugin"]

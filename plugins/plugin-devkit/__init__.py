@@ -370,6 +370,17 @@ def _build_scaffold_bundle_tool(config: dict | None):
 # ── the edit half of the loop (ADR 0096 D2) ──────────────────────────────────
 
 
+def _note_unrecorded_writer(state: Any, tool_name: str, plugin_id: str) -> None:
+    """Plugin dirs can be registered projects; these writes bypass the per-turn undo
+    journal. Lazy host import; never fails the tool."""
+    try:
+        from tools.turn_undo import note_unrecorded
+
+        note_unrecorded(state, tool_name)
+    except Exception:  # noqa: BLE001 — a host without the journal must still write
+        log.warning("[plugin_devkit] could not note %s on %r for undo", tool_name, plugin_id, exc_info=True)
+
+
 def _build_file_tools(config: dict | None) -> list:
     target_dir = (config or {}).get("target_dir") or None
 
@@ -455,7 +466,9 @@ def _build_file_tools(config: dict | None) -> list:
         return chunk + note
 
     @tool
-    def plugin_write_file(plugin_id: str, path: str, content: str) -> str:
+    def plugin_write_file(
+        plugin_id: str, path: str, content: str, state: Annotated[Any, InjectedState] = None,
+    ) -> str:
         """Write/overwrite a file inside a plugin's dir (relative path). The edit half
         of the build loop: write, then ``reload_plugins`` to go live, ``test_plugin``
         to verify. Fenced to the plugins dir — this cannot touch anything else."""
@@ -490,6 +503,7 @@ def _build_file_tools(config: dict | None) -> list:
                     " (note: this SKILL.md has frontmatter problems and would be skipped "
                     f"if its root is registered as a skill dir: {'; '.join(problems)})"
                 )
+        _note_unrecorded_writer(state, "plugin_write_file", plugin_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
         return (
@@ -887,6 +901,8 @@ def _build_develop_tool(config: dict | None):
 
         async def _work() -> str:
             return await _develop_and_verify(coder, adapter, scoped, prompt, timeout, plugin_id, pdir)
+
+        _note_unrecorded_writer(state, "develop_plugin", plugin_id)
 
         try:
             from runtime.state import STATE
