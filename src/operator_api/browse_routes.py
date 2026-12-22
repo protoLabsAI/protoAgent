@@ -533,12 +533,14 @@ def register_browse_routes(app) -> None:
             raise HTTPException(status_code=409, detail={
                 "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
             })
-        body = {"restored": result.restored, "not_restored": result.not_restored, "message": result.message}
+        body = {
+            "restored": result.restored, "not_restored": result.not_restored, "message": result.message,
+            # Redo can be incomplete too (file permissions it could not restore).
+            "incomplete": result.incomplete, "incomplete_reasons": result.incomplete_reasons,
+        }
         if not redo:
             body.update(
                 captured_during_command=result.captured_during_command,
-                incomplete=result.incomplete,
-                incomplete_reasons=result.incomplete_reasons,
                 already_undone=result.already_undone,
                 not_redoable=result.not_redoable,
             )

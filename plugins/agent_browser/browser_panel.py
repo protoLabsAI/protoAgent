@@ -615,6 +615,11 @@ cv.addEventListener("contextmenu",(e)=>e.preventDefault());
 cv.addEventListener("wheel",(e)=>{ e.preventDefault(); const p=pos(e);
   send({t:"wheel",x:p.x,y:p.y,dx:e.deltaX,dy:e.deltaY,...mods(e)}); },{passive:false});
 function printable(e){ return e.key && e.key.length===1 && !e.ctrlKey && !e.metaKey; }
+// The focused stream lives in a separate document. Let the Preview host end Pick
+// on Escape while preserving the canvas's normal keyboard forwarding.
+if(EMBED) window.addEventListener("keydown",(e)=>{
+  if(e.key==="Escape") parent.postMessage({type:"protoagent:keydown",combo:"escape"},"*");
+});
 cv.addEventListener("keydown",(e)=>{ e.preventDefault();
   send({t:"key",action:"down",key:e.key,code:e.code,keyCode:e.keyCode,text:printable(e)?e.key:"",...mods(e)}); });
 cv.addEventListener("keyup",(e)=>{ e.preventDefault();

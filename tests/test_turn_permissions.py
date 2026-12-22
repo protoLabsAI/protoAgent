@@ -146,6 +146,9 @@ async def test_unavailable_chmod_never_reports_a_complete_restore(ws, monkeypatc
     assert result.incomplete and not result.restored
     assert any("File permissions" in reason and "bom.txt" in reason for reason in result.incomplete_reasons)
     assert not result.message.startswith("Restored") and _mode(path) == 0o755
+    if failure == "refused":  # a part-way failure stays visible next to the permissions gap
+        assert result.error and result.message.startswith("Undo failed part way")
+        assert result.incomplete_reasons[-1] in result.message
     assert not turn_undo.list_turns("s")[0]["undone_paths"]
 
 

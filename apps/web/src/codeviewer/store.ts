@@ -42,8 +42,8 @@ type CodeViewerState = {
   seq: number;
   recent: CodeRef[];
   tab: CodeTab;
-  /** The single Preview session's failed run that needs fresh approval, even after a tab switch. */
-  refusedRetry: { project: string; runId: string } | null;
+  /** The failed run needing fresh approval per project, even after a tab switch. */
+  refusedRetries: ReadonlyMap<string, string>;
   /** Diff tab: which project it shows (defaults to the current file's). */
   diffProject: string | null;
   /** Diff tab: a file follow mode moved to (a delegate edited it). `seq` bumps per move, so
@@ -86,7 +86,7 @@ export const useCodeViewer = create<CodeViewerState>(() => ({
   ...loadSession(),
   seq: 0,
   tab: "file",
-  refusedRetry: null,
+  refusedRetries: new Map(),
   diffProject: null,
   diffFocus: null,
   follow: false,
@@ -161,7 +161,7 @@ export function setCodeTab(tab: CodeTab): void {
 }
 
 export function markRetryRefused(project: string, runId: string): void {
-  useCodeViewer.setState({ refusedRetry: { project, runId } });
+  useCodeViewer.setState((s) => ({ refusedRetries: new Map(s.refusedRetries).set(project, runId) }));
 }
 
 export function setDiffProject(project: string | null): void {
@@ -196,7 +196,7 @@ export function resetCodeViewer(): void {
     seq: 0,
     recent: [],
     tab: "file",
-    refusedRetry: null,
+    refusedRetries: new Map(),
     diffProject: null,
     diffFocus: null,
     follow: false,

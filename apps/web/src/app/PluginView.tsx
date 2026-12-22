@@ -145,9 +145,12 @@ function PluginViewFrame({
   view,
   embedded = false,
   onRestartPending,
+  onEscape,
 }: {
   view: PluginViewType;
   embedded?: boolean;
+  /** An embedded host can handle the frame's Escape locally before global shortcuts. */
+  onEscape?: () => void;
   // A Configure page (embedded settings tab) can post
   // `protoagent:settings:restart-pending {keys:[labels]}` to fold its restart-only changes
   // into the settings pane's one banner (settings-ux C2, #4489). Validated with the same
@@ -164,6 +167,8 @@ function PluginViewFrame({
   // re-subscribing the window listener each render.
   const onRestartPendingRef = useRef(onRestartPending);
   onRestartPendingRef.current = onRestartPending;
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
   const [activeTab, setActiveTab] = useState(tabs[0]?.id ?? "");
   const src = useMemo(() => {
     const t = tabs.find((x) => x.id === activeTab);
@@ -592,7 +597,8 @@ function PluginViewFrame({
         // while a plugin view had focus — the iframe is a separate document, so its
         // keydowns never reach the host listener at all.
         const key = parseForwardedKey(m);
-        if (key) runForwardedCombo(key.combo, key.editable);
+        if (key?.combo === "escape" && onEscapeRef.current) onEscapeRef.current();
+        else if (key) runForwardedCombo(key.combo, key.editable);
       } else if (m.type === "protoagent:code:open") {
         // "Show this code" (the Artifact panel's code-linked diagrams). Trusted as far as the
         // checks above take it — THIS plugin iframe at its own origin; a nested sandboxed frame

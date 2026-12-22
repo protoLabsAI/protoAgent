@@ -109,7 +109,8 @@ def test_undo_then_redo_puts_back_the_turns_bytes_and_mode(ws):
 
     done = _redo(ws, turns=["t"])
     assert done.status_code == 200, done.text
-    assert set(done.json()) == {"restored", "not_restored", "message"}
+    assert set(done.json()) == {"restored", "not_restored", "incomplete", "incomplete_reasons", "message"}
+    assert done.json()["incomplete"] is False and done.json()["incomplete_reasons"] == []
     assert sorted(done.json()["restored"]) == ["a", "b", "c"]
     assert {name: (ws.root / name).read_bytes() for name in "abc"} == after
     if os.name == "posix":

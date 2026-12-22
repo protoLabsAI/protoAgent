@@ -1,0 +1,1 @@
+- **Preview self-check reload test no longer depends on machine speed.** The missing-latest-event test drives the check's deadline through a fake clock and disables the pre-write capture timeout, so a slow Windows runner can no longer hit the "screenshots are timing out" branch. Test-only; no runtime change.

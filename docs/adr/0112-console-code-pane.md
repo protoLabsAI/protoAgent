@@ -391,8 +391,9 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   the result reports incomplete coverage and names the affected files. Ownership,
   ACLs, extended attributes and timestamps are outside this journal's scope.
 - **`changed_during_turn`.** When a file the agent already wrote this turn holds different
-  bytes or permission bits at its next agent write, the path is marked. Undoing it is then a conflict ("changed
-  during the turn") because the journal can't separate the agent's text from the other change.
+  bytes or permission bits at its next agent write, the path is marked. Undoing it is then a
+  conflict ("changed during the turn") because the journal can't separate the agent's text
+  from the other change.
 - **All-or-nothing by default, explicit subsets.** With no `paths`, every path the range
   changed is restored or none is: any conflict writes nothing. With `paths`, only those files
   are restored, and only when none of them conflict; the others come back in `not_restored`
@@ -444,9 +445,9 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   newest turn of its range.
   The bytes follow the journal's rules: never for secret-like or `.git` paths, within the
   per-file size limit and the 64 MiB cap, pruned with the turn. A file whose bytes can't be
-  saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes and mode only
-  when each file still holds exactly what undo wrote (or is still absent); otherwise it is a
-  conflict (`<path> changed after the undo`, never naming a writer) and nothing changes.
+  saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes and
+  mode only when each file still holds exactly what undo wrote (or is still absent); otherwise
+  it is a conflict (`<path> changed after the undo`, never naming a writer) and nothing changes.
   It shares undo's write path: all-or-nothing by default, a `paths` subset, the same locks,
   pinned writes, rollback, per-file report, `turn_running` refusal and `fs.changed` (source
   `undo`). Turns undone together are redone together, and repeated undos are redone in
@@ -478,7 +479,8 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
     404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a
     malformed body or a range that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
     (`restored`, `rolled_back`, `unknown`, `not_restored`).
-  - `POST /api/fs/undo/redo` `{session, turns, paths?}` → 200 `{restored, not_restored, message}`.
+  - `POST /api/fs/undo/redo` `{session, turns, paths?}` → 200
+    `{restored, not_restored, incomplete, incomplete_reasons, message}`.
     Errors as for undo, plus 409 `redo_expired` after a new message; 400 `bad_range` when
     the turns were undone together with others or a later undo must be redone first.
 - **Scope limits.** Undo covers direct file-tool edits and captured command changes.

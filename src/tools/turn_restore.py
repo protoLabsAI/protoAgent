@@ -554,7 +554,10 @@ def _apply(
         action = "redo" if since == "the undo" else "undo"
         reason = f"File permissions are not covered by {action} on this system: {turn_undo.name_list(sorted(uncovered))}."
         result.incomplete_reasons.append(reason)
-        result.message = f"{action.capitalize()} incomplete. {reason}"
+        if result.error is None:
+            result.message = f"{action.capitalize()} incomplete. {reason}"
+        else:  # keep the part-way failure in front; the permissions gap is secondary
+            result.message = f"{result.message} {reason}"
     if finish is not None:
         finish(done, pending)
     elif done:
