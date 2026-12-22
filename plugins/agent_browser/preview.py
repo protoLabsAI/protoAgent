@@ -224,6 +224,9 @@ class DevServer:
     url_seen: threading.Event = field(default_factory=threading.Event)
     picks: int = 0
     changes: dict[str, int] = field(default_factory=dict)
+    # Set when a pre-edit capture timed out (e.g. the display is asleep), so later
+    # agent writes skip the 5 s wait. Per instance: a restarted server starts clean.
+    capture_unavailable: bool = False
 
     def running(self) -> bool:
         return self.proc.poll() is None
