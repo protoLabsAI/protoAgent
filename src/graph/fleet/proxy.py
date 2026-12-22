@@ -830,6 +830,12 @@ async def _forward_member(slug: str, request, path: str, raw_path: str, target):
         return JSONResponse(refusal_body(message=DEVICE_REMOTE_SETTINGS_MESSAGE), status_code=403)
     drop_params: frozenset[str] = frozenset()
     if is_remote:
+        # Preview approval requires the operator's own console credential. A stored
+        # remote bearer would make even a fleet service caller look like that operator.
+        if httpx.URL(f"{base}/{raw_path}").path.rstrip("/").endswith((
+            "/api/plugins/agent_browser/preview/command", "/api/plugins/agent_browser/preview/start",
+        )):
+            return JSONResponse({"detail": "Preview requires a direct operator credential"}, status_code=403)
         # A REMOTE is off this box and outside the hub's trust boundary: nothing the hub holds
         # or the caller presented rides there except the remote's OWN stored bearer, and that
         # only on behalf of an OPERATOR caller the hub already authenticated.

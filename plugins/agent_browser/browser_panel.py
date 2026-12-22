@@ -42,13 +42,25 @@ import subprocess
 
 # Module-scope fastapi imports (the host always provides fastapi; __init__.py catches
 # ImportError so the tools still serve if the panel can't import).
-from fastapi import APIRouter, Body, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import browser_stream, pick, preflight, preview, runtime
 from .runtime import bad_operand, flag, launch_flags, number
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
+
+
+def _require_preview_operator(request: Request) -> None:
+    """Only the console's own credential can approve a process launch."""
+    from a2a_impl.auth import is_human_operator
+    from graph.fleet.delegation import DELEGATION_HEADER
+    from graph.middleware.request_context import caller_may_approve
+
+    # A verified hub delegation can also stamp a human principal on a fleet request.
+    if (not is_human_operator(getattr(request.state, "principal_kind", None))
+            or DELEGATION_HEADER in request.headers or not caller_may_approve()):
+        raise HTTPException(status_code=403, detail="Preview requires a direct operator credential")
 
 
 def _minting_device(request) -> str | None:
@@ -295,7 +307,6 @@ def build_panel_data_router(cfg: dict | None):
                 send_task.cancel()
 
     # ── Workspace Preview session (preview.py) — gated HTTP like /nav ─────────────
-    # No START route: the dev server starts only from browser_preview_start's approval card.
     @router.get("/preview")
     async def _preview_state():
         return JSONResponse(preview.MANAGER.state())
@@ -314,6 +325,29 @@ def build_panel_data_router(cfg: dict | None):
             return JSONResponse({"ok": False, "error": f"unknown device {body.get('device')!r}"},
                                 status_code=400)
         return JSONResponse({"ok": True, **preview.MANAGER.state()})
+
+    @router.get("/preview/command", dependencies=[Depends(_require_preview_operator)])
+    def _preview_command():
+        try:
+            return JSONResponse(preview.MANAGER.console_command(), headers={"Cache-Control": "no-store"})
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except (LookupError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/preview/start", dependencies=[Depends(_require_preview_operator)])
+    def _preview_start(command: str = Body(...), package_json_revision: str = Body(...)):
+        try:
+            state = preview.MANAGER.start_confirmed(command, package_json_revision)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="Could not launch the dev server") from exc
+        return JSONResponse({"ok": True, **state})
 
     @router.post("/preview/stop")
     async def _preview_stop():

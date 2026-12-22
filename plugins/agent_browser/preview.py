@@ -11,9 +11,9 @@ running dev server in the SAME agent_browser session the Browser panel already s
   script and recognises Vite and Next.js (the two stacks the step-1 proof measured). The
   package manager follows the lockfile; the URL starts as the framework default (or the
   script's ``--port``) and is replaced by the first local URL the server prints.
-* **Approval.** Nothing here starts a process on its own. :meth:`PreviewManager.start`
-  takes the operator's interrupt ANSWER and spawns only when :func:`gate.approved` says
-  yes, so a denial (or no answer) leaves nothing running. The tool raises the card the same
+* **Approval.** :meth:`PreviewManager.start` accepts the operator's interrupt answer or
+  the console's confirmation of the current command and package revision. A denial (or
+  no answer) leaves nothing running. The tool raises the card the same
   way ``delete_file`` does: ``interrupt({"kind": "approval", …, "session_allow": False})``
   and a decline is a returned message, not an error.
 * **Lifetime.** The dev server runs in its own process group and is stopped with the
@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
@@ -118,6 +120,10 @@ def detect_dev_command(root) -> tuple[DevCommand | None, str]:
         return None, "the project has no package.json"
     except (OSError, ValueError) as exc:
         return None, f"package.json is unreadable: {exc}"
+    return _dev_command(root, data)
+
+
+def _dev_command(root, data) -> tuple[DevCommand | None, str]:
     scripts = data.get("scripts") if isinstance(data, dict) else None
     script = scripts.get("dev") if isinstance(scripts, dict) else None
     if not isinstance(script, str) or not script.strip():
@@ -129,6 +135,35 @@ def detect_dev_command(root) -> tuple[DevCommand | None, str]:
     port = int(m.group(1)) if m else _DEFAULT_PORT[fw]
     pm = next((name for lock, name in _LOCKFILES if (Path(root) / lock).exists()), "npm")
     return DevCommand(fw, (pm, "run", "dev"), script.strip(), f"http://localhost:{port}/"), ""
+
+
+def _console_command(project: str) -> tuple[Path, DevCommand, str]:
+    """Read the command and revision from one snapshot of the live writable project."""
+    from tools.code_workspace import pinned_directory
+    from tools.fs_tools import live_project_registry
+    from tools.fs_view import open_regular
+
+    if not project:
+        raise LookupError("no project is open in the Code pane")
+    registry = live_project_registry(create=False)
+    proj = registry.get(project)
+    if proj is None:
+        raise LookupError(f"unknown or missing project {project!r}")
+    if not proj.write:
+        raise PermissionError(f"project {project!r} is read-only")
+    try:
+        target = registry.resolve(project, "package.json")
+        with pinned_directory(target.parent) as parent:
+            with open_regular(target if parent is None else Path(target.name), dir_fd=parent) as fh:
+                raw = fh.read()
+        cmd, note = _dev_command(proj.root, json.loads(raw.decode("utf-8")))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError("cannot read the project's package.json") from exc
+    if cmd is None:
+        raise ValueError(note)
+    # A project switch or a reconfigured root invalidates even a byte-identical package.
+    revision = hashlib.sha256(project.encode() + b"\0" + os.fsencode(proj.root) + b"\0" + raw).hexdigest()
+    return proj.root, cmd, revision
 
 
 def local_url_in(line: str) -> str | None:
@@ -256,8 +291,23 @@ class PreviewManager:
         return name, root, cmd, note
 
     # -- the dev server --------------------------------------------------------
+    def console_command(self) -> dict:
+        root, cmd, revision = _console_command(self.project)
+        return {"command": " ".join(cmd.argv), "cwd": str(root), "framework": cmd.framework,
+                "port": urlsplit(cmd.url).port, "package_json_revision": revision}
+
+    def start_confirmed(self, command: str, package_json_revision: str) -> dict:
+        """Keep the binding stable from the fresh check through the approved spawn."""
+        with self._lock:
+            root, cmd, revision = _console_command(self.project)
+            if command != " ".join(cmd.argv) or package_json_revision != revision:
+                raise ValueError("the dev command or package.json changed; refresh Preview before starting")
+            if self.start(self.project, root, cmd, "approve") is None:
+                raise PermissionError("operator approval required")
+            return self.state()
+
     def start(self, project: str, root, command: DevCommand, decision) -> DevServer | None:
-        """Spawn the dev server ONLY when ``decision`` (the operator's interrupt answer) is an
+        """Spawn the dev server ONLY when ``decision`` (the operator's answer) is an
         approval. A denial, a missing answer or anything unparseable spawns nothing and
         returns None. Starting binds the session to ``project`` (stopping another project's
         server first); an already-running server for the same project is reused."""

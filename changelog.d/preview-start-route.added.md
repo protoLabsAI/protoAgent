@@ -1,0 +1,1 @@
+- **Start a Preview dev server from the console.** Preview now shows the detected command and accepts a direct operator approval only while the project, command and package.json still match.
