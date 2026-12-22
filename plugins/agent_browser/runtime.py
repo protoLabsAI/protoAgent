@@ -55,8 +55,12 @@ def stealth_user_agent() -> str:
 
 
 def launch_flags(cfg: dict | None) -> list[str]:
-    """Curated runtime knobs → `agent-browser` global flags. Blank/0/false → omitted
-    (CLI default). Order is stable so tests can assert argv."""
+    """Curated runtime knobs → `agent-browser` global flags in stable order.
+
+    ``device_scale_factor`` defaults to 2 for sharper Preview frames. Set it to 1
+    to omit the flag. An explicit scale in ``browser_args`` wins. A running browser
+    keeps its launch flags and needs a relaunch for changes to take effect.
+    """
     cfg = cfg or {}
     f: list[str] = []
     headed = bool(cfg.get("headed"))
@@ -74,6 +78,11 @@ def launch_flags(cfg: dict | None) -> list[str]:
               "--disable-background-timer-throttling"):
         if a not in args:
             args.append(a)
+    # CDP emulation alone leaves headless screencasts at 1x. Match the stream's
+    # 2x ceiling at launch without changing the CSS viewport or input coordinates.
+    scale = min(2, number(cfg, "device_scale_factor", 2, positive=True))
+    if scale > 1 and not any(a.partition("=")[0] == "--force-device-scale-factor" for a in args):
+        args.append(f"--force-device-scale-factor={scale:g}")
     if headed:
         f.append("--headed")
     if str(cfg.get("profile") or "").strip():
