@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -276,16 +277,28 @@ async def test_skipped_folders_and_hidden_paths_are_disclosed_without_contents(w
     (ws.root / "node_modules" / "old").mkdir(parents=True)
     (ws.root / ".env").write_bytes(b"A=1")
     (ws.root / "src" / "__pycache__").mkdir(parents=True)
+    # Exercise the same writes under cmd.exe and /bin/sh, including the ignored cache.
+    outputs = ("node_modules/clsx/i.js", "dist/o.js", "src/__pycache__/x")
+    (ws.root / "install.py").write_text(
+        "from pathlib import Path\n"
+        "Path('package.json').write_bytes(b'{\"a\":1}')\n"
+        f"for name in {outputs!r}:\n"
+        "    path = Path(name)\n"
+        "    path.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    path.write_bytes(b'generated')\n"
+    )
     await ws.run("echo ok")
     assert not turn_undo.load_turn("s", "t")["unrecorded"]
-    await ws.run('echo {"a":1}>package.json && mkdir -p node_modules/clsx dist src/__pycache__/x'
-                 " && echo x>node_modules/clsx/i.js && echo o>dist/o.js", turn="deps")
+    output = await ws.run(f'"{sys.executable}" install.py', turn="deps")
+    generated = [ws.root / name for name in outputs]
+    assert all(path.is_file() for path in generated), output
     result = ws.undo("deps")
     assert result.restored == ["package.json"] and (ws.root / "package.json").read_bytes() == b"{}"
     assert result.incomplete
     assert result.incomplete_reasons == ["Changes in dist, node_modules are not covered by undo."]
-    assert (ws.root / "dist" / "o.js").exists() and (ws.root / "node_modules" / "clsx" / "i.js").exists()
-    await ws.run("echo B=hunter2>.env", turn="secret")
+    assert all(path.read_bytes() == b"generated" for path in generated)
+    await ws.run("echo B=hunter2 >.env", turn="secret")
+    assert b"hunter2" in (ws.root / ".env").read_bytes()
     result = ws.undo("secret")
     assert result.incomplete and result.incomplete_reasons == [
         "Changes in hidden or secret-like paths (.env) are not covered by undo."]
