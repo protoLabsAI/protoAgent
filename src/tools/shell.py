@@ -89,6 +89,7 @@ class ShellResult:
     stderr: str
     timed_out: bool = False
     error: str | None = None  # set when the command couldn't run at all
+    still_running: bool = False
 
     @property
     def ok(self) -> bool:
@@ -144,7 +145,7 @@ async def _await_process_exit(proc: asyncio.subprocess.Process) -> None:
         await asyncio.sleep(_EXIT_POLL)
 
 
-async def _communicate_until_exit(proc: asyncio.subprocess.Process, stdin: str | None) -> tuple[bytes, bytes]:
+async def _communicate_until_exit(proc: asyncio.subprocess.Process, stdin: str | None) -> tuple[bytes, bytes, bool]:
     """Like ``proc.communicate`` but returns when the TOP-LEVEL process exits, not when the
     captured pipes reach EOF (#5207, POSIX).
 
@@ -183,7 +184,7 @@ async def _communicate_until_exit(proc: asyncio.subprocess.Process, stdin: str |
             err.stop()
             _spawn_background_drain(proc, readers)
             detached = True
-        return captured
+        return *captured, detached
     finally:
         if not detached:
             for reader in readers:
@@ -218,6 +219,49 @@ def _spawn_background_drain(proc: asyncio.subprocess.Process, readers: list[asyn
         return
     _BACKGROUND_DRAINS.add(task)
     task.add_done_callback(_BACKGROUND_DRAINS.discard)
+
+
+def _tree_running(proc: asyncio.subprocess.Process) -> bool:
+    """Detect surviving children even if they redirected both captured streams."""
+    if proc.returncode is None:
+        return True
+    if not _WINDOWS:
+        try:
+            os.killpg(proc.pid, 0)  # group_kwargs makes the leader PID the group ID
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass  # cannot rule out a surviving process
+        return True
+
+    # Windows preserves the creating PID even when the parent has exited.
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+            ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+            ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+            ("exe", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = wintypes.HANDLE(kernel.CreateToolhelp32Snapshot(2, 0))  # TH32CS_SNAPPROCESS
+    if snapshot.value == wintypes.HANDLE(-1).value:
+        return True
+    try:
+        entry = ProcessEntry()
+        entry.size = ctypes.sizeof(entry)
+        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.parent == proc.pid:
+                return True
+            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        return ctypes.get_last_error() != 18  # ERROR_NO_MORE_FILES
+    finally:
+        kernel.CloseHandle(snapshot)
 
 
 async def run_command(
@@ -283,12 +327,12 @@ async def run_command(
         # POSIX: return when the shell exits, not when its (possibly inherited) pipes hit EOF
         # (#5207). Windows can't orphan the captured pipes to a `&`-backgrounded child the way
         # POSIX does, so it keeps the simple read-to-EOF path untouched.
-        read = (
-            proc.communicate(stdin.encode() if stdin is not None else None)
-            if _WINDOWS
-            else _communicate_until_exit(proc, stdin)
-        )
-        out, err = await asyncio.wait_for(read, timeout=timeout)
+        if _WINDOWS:
+            read = proc.communicate(stdin.encode() if stdin is not None else None)
+            out, err = await asyncio.wait_for(read, timeout=timeout)
+            detached = False
+        else:
+            out, err, detached = await asyncio.wait_for(_communicate_until_exit(proc, stdin), timeout=timeout)
     except asyncio.TimeoutError:
         # Kill the whole process tree, not just the immediate child: a shell command can
         # spawn children (pipes, &, $(…)) that would otherwise be orphaned on timeout.
@@ -297,7 +341,8 @@ async def run_command(
             await proc.communicate()
         except Exception:  # noqa: BLE001 — process already killed; draining is best-effort
             pass
-        return ShellResult(1, "", "", timed_out=True, error=f"timed out after {timeout:g}s")
+        return ShellResult(1, "", "", timed_out=True, error=f"timed out after {timeout:g}s",
+                           still_running=_tree_running(proc))
     finally:
         # Only once it's actually reaped. A cancelled turn leaves the command running:
         # it stays tracked while it runs, so the process's exit still reaches it, and is
@@ -309,6 +354,7 @@ async def run_command(
 
     return ShellResult(
         returncode=proc.returncode or 0,
+        still_running=detached or _tree_running(proc),
         stdout=out.decode(errors="replace").strip(),
         stderr=err.decode(errors="replace").strip(),
     )

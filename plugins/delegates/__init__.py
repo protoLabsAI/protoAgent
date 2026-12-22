@@ -763,13 +763,46 @@ def _is_coordinating(state: Any) -> bool:
     return any((getattr(m, "additional_kwargs", {}) or {}).get("room") for m in messages)
 
 
+def _outside_projects(delegate, project) -> bool:
+    """Only ACP has a known local working directory. A call scope overrides its default."""
+    from pathlib import Path
+
+    from runtime.state import STATE
+    from tools.fs_tools import live_project_registry
+
+    from .projects import current_scope
+
+    if delegate.type != "acp":
+        return False
+    scope = project if project is not None else current_scope()
+    raw = scope.root if scope is not None else getattr(delegate, "workdir", "")
+    if not raw or not Path(raw).expanduser().is_absolute():
+        return False
+    directory = Path(raw).expanduser().resolve(strict=True)
+    fence = live_project_registry(getattr(STATE, "graph_config", None))
+    if not directory.is_dir() or not fence.names() or fence.missing():
+        return False
+    for name in fence.names():
+        root = fence.get(name).root.resolve(strict=True)
+        if directory.is_relative_to(root) or root.is_relative_to(directory):
+            return False
+    return True
+
+
 def _note_delegation(registry, target, state, project) -> None:
     """Flag actual sends and accepted background jobs, including turns with no file tools."""
     try:
         from tools.turn_undo import note_unrecorded
 
-        if registry.get(target) is not None:
-            note_unrecorded(state, "delegate_to", getattr(project, "name", ""))
+        delegate = registry.get(target)
+        if delegate is None:
+            return
+        try:
+            if _outside_projects(delegate, project):
+                return
+        except Exception:
+            log.debug("[delegates] could not verify working directory", exc_info=True)
+        note_unrecorded(state, "delegate_to", getattr(project, "name", ""))
     except Exception:  # A host without the journal must still be able to dispatch.
         log.warning("[delegates] could not note delegation for undo", exc_info=True)
 

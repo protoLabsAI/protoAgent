@@ -1,0 +1,1 @@
+- **Undo includes command edits.** Undo a turn’s formatter and script changes alongside Engineer’s file edits. Code pane saves during a command stay protected, and undo reports files it could not capture and commands that kept running.

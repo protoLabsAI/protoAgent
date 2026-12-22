@@ -15,6 +15,7 @@ import shutil
 import stat
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
@@ -122,32 +123,151 @@ def _children(parent: Path):
             yield child
 
 
-def _prune(root: Path) -> None:
-    """Count snapshots AND metadata. Updating an old turn doesn't make it new."""
+def _prune(root: Path, *, reserve: int = 0) -> int:
+    """Count shared command snapshots once. Evict spare baselines before actual turns."""
     kept = []
+    blobs = {}
+    references = Counter()
     total = 0
     for session in _children(root):
         turns = []
+        cache = session / "baseline"
+        if cache.is_dir() and cache.resolve() == cache:
+            with os.scandir(cache) as entries:
+                for entry in entries:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        blobs[cache / entry.name] = info.st_size
+                        total += info.st_size
         for directory in _children(session):
             try:
-                at = float(_read(directory)["at"])
+                manifest = _read(directory)
+                at = float(manifest["at"])
+                refs = [cache / e["blob"] for e in manifest["files"].values() if "blob" in e]
             except (FileNotFoundError, ValueError, KeyError, TypeError):
                 # Incomplete turns count against the budget but expire first.
-                at = 0
+                at, refs = 0, []
             size = sum(f.lstat().st_size for f in directory.iterdir())
-            turns.append((at, directory, size))
+            turns.append((at, directory, size, refs))
         turns.sort(reverse=True)
-        for _, directory, _ in turns[_MAX_TURNS:]:
+        for _, directory, _, _ in turns[_MAX_TURNS:]:
             shutil.rmtree(directory)
         for item in turns[:_MAX_TURNS]:
             kept.append(item)
             total += item[2]
-    if total > _MAX_BYTES:
-        for _, directory, size in sorted(kept):
-            shutil.rmtree(directory)
-            total -= size
-            if total <= _MAX_BYTES:
-                break
+            references.update(item[3])
+    # A speculative baseline may displace other spare copies, never a real turn.
+    if total + reserve > _MAX_BYTES:
+        for path, size in blobs.items():
+            if not references[path]:
+                path.unlink()
+                total -= size
+                if total + reserve <= _MAX_BYTES:
+                    break
+    for _, directory, size, refs in sorted(kept):
+        if total <= _MAX_BYTES:
+            break
+        shutil.rmtree(directory)
+        total -= size
+        for path in refs:
+            references[path] -= 1
+            if not references[path] and path in blobs:
+                path.unlink()
+                total -= blobs[path]
+    return _MAX_BYTES - total
+
+
+def _blob(directory: Path, digest: str) -> Path:
+    cache = directory.parent / "baseline"
+    if len(digest) != 64 or digest.strip("0123456789abcdef") or cache.resolve() != cache:
+        raise OSError("Invalid undo baseline")
+    path = cache / digest
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise OSError("Unsafe undo baseline")
+    return path
+
+
+def baseline_ids(key: tuple[str, str], registry: ProjectRegistry) -> tuple[Path, set[str]]:
+    """Check for evicted snapshots before trusting the stat index."""
+    with _LOCK:
+        session = _directory(*key, registry).parent
+        cache = session / "baseline"
+        if cache.resolve() != cache:
+            raise OSError("Unexpected link in undo journal")
+        return session, set(os.listdir(cache)) if cache.is_dir() else set()
+
+
+def store_baselines(key: tuple[str, str], registry: ProjectRegistry, copies: dict[str, tuple[str, int]]) -> set[str]:
+    """Populate a private session pool. Only a changed file pins its blob to a turn."""
+    with _LOCK:
+        directory = _directory(*key, registry)
+        cache = directory.parent / "baseline"
+        if cache.resolve() != cache:
+            raise OSError("Unexpected link in undo journal")
+        _prepare(cache)
+        reserve = sum(size for _, size in copies.values() if size <= _MAX_BYTES)
+        remaining = _prune(directory.parent.parent, reserve=reserve)
+        for digest, (text, size) in copies.items():
+            if size <= remaining and not (cache / digest).exists():
+                atomic_write(cache / digest, text, mode=0o600)
+                remaining -= size
+        return set(os.listdir(cache))
+
+
+def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str,
+                   changes: dict[str, dict], warnings: list[str]) -> None:
+    """Merge a scan delta in one manifest write, preserving the first touch and any gaps."""
+    session, turn = key
+    with _LOCK:
+        directory = _directory(session, turn, registry)
+        manifest = _current(directory, turn, project)
+        for rel, delta in changes.items():
+            token = _safe(project + "\0" + rel)
+            entry = manifest["files"].setdefault(token, {"project": project, "path": rel})
+            entry.pop("undone", None)
+            if delta.get("changed") or ("last_revision" in entry and entry["last_revision"] != delta.get("prior_revision")):
+                entry["changed"] = True
+            if "reason" in entry:
+                continue
+            if "reason" in delta:
+                entry["reason"] = delta["reason"]
+                continue
+            if "prior_revision" not in entry:
+                if digest := delta.get("blob"):
+                    try:
+                        _blob(directory, digest)
+                    except OSError:
+                        entry["reason"] = "The prior copy is unavailable in the undo journal."
+                        continue
+                    entry["blob"] = digest
+                entry["prior_revision"] = delta["prior_revision"]
+            entry["last_revision"] = delta["last_revision"]
+            if not delta.get("changed"):
+                entry["captured_during_command"] = True
+        missed = [entry["path"] for entry in manifest["files"].values()
+                  if entry["project"] == project and entry["path"] in changes and entry.get("reason")]
+        if missed:
+            warnings.append("Command changes could not be captured: " + ", ".join(missed))
+        for reason in warnings:
+            warning = {"tool": "run_command", "reason": reason}
+            if warning not in manifest["unrecorded"]:
+                manifest["unrecorded"].append(warning)
+        try:
+            _prepare(directory)
+            _save(directory, manifest)
+            if directory.exists():
+                return
+            reason = "Undo journal size limit reached."
+        except Exception:
+            log.warning("Could not save command undo manifest", exc_info=True)
+            reason = "Could not save command changes to the undo journal."
+        # A later direct edit must not claim a failed command's output as its prior.
+        blocked = {token: {"project": project, "path": entry["path"], "reason": reason}
+                   for token, entry in manifest["files"].items()
+                   if entry["project"] == project and entry["path"] in changes}
+        manifest["unrecorded"].append({"tool": "run_command", "reason": reason})
+        _remember(key, {**manifest, "files": blocked})
 
 
 def _before(target: Path) -> tuple[str | None, str | None]:
@@ -184,6 +304,7 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
     if hidden(entry["path"]) or hidden(path.strip()) or hidden(target.as_posix()):
         # A secret alias can surface after the first write. Revoke that snapshot.
         entry.pop("prior_revision", None)
+        entry.pop("blob", None)
         entry.pop("last_revision", None)
         entry["reason"] = "Secret-like path or Git metadata."
     if "reason" in entry:
@@ -318,7 +439,9 @@ def record_write(
         _failed_write(key, project, token, rel)
 
 
-def note_unrecorded(state: Any, tool: str, project: str = "", registry: ProjectRegistry | None = None) -> None:
+def note_unrecorded(
+    state: Any, tool: str, project: str = "", registry: ProjectRegistry | None = None, *, reason: str = "",
+) -> None:
     """One warning per writer kind, even when it was the only tool in the turn.
 
     A note that can't reach disk is kept in memory, so the turn still reads incomplete.
@@ -327,7 +450,7 @@ def note_unrecorded(state: Any, tool: str, project: str = "", registry: ProjectR
         key = turn_key(state)
         if not key:
             return
-        warning = {"tool": tool, "reason": _REASONS.get(tool) or f"{tool} can change files that undo does not track."}
+        warning = {"tool": tool, "reason": reason or _REASONS.get(tool) or f"{tool} can change files that undo does not track."}
     except Exception:
         log.warning("Could not note unrecorded writer for undo", exc_info=True)
         return
@@ -367,7 +490,7 @@ def _summary(manifest: dict) -> dict:
     project, files = _paths(manifest)
     result = {
         "turn": manifest["turn"], "at": manifest["at"], "project": project,
-        "paths": [], "not_undoable": [], "changed_during_turn": [],
+        "paths": [], "not_undoable": [], "changed_during_turn": [], "captured_during_command": [],
         "unrecorded": manifest["unrecorded"], "undone_paths": [],
     }
     for path, entry in files.items():
@@ -377,6 +500,8 @@ def _summary(manifest: dict) -> dict:
             result["paths"].append(path)
         if entry.get("changed"):
             result["changed_during_turn"].append(path)
+        if entry.get("captured_during_command"):
+            result["captured_during_command"].append(path)
         if entry.get("undone"):
             result["undone_paths"].append(path)
     return result
@@ -439,7 +564,9 @@ def load_turn(session: str, turn: str) -> dict:
                 continue
             prior = None
             if entry["prior_revision"] != _ABSENT:
-                with open_regular(directory / _safe(entry["project"] + "\0" + entry["path"])) as stream:
+                snapshot = (_blob(directory, entry["blob"]) if "blob" in entry
+                            else directory / _safe(entry["project"] + "\0" + entry["path"]))
+                with open_regular(snapshot) as stream:
                     prior = stream.read(MAX_RESPONSE_BYTES + 1)
                 if len(prior) > MAX_RESPONSE_BYTES:
                     raise ValueError("Invalid undo snapshot")

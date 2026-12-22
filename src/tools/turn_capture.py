@@ -1,0 +1,237 @@
+"""Bounded before/after capture for the agent's run_command tool."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+import stat
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import NamedTuple
+
+from tools import turn_undo
+from tools.code_workspace import _valid_utf8, hidden, observe_saves, pinned_directory
+from tools.fs_tools import _SKIP_DIRS, _edit_lock
+from tools.fs_view import MAX_RESPONSE_BYTES
+
+log = logging.getLogger(__name__)
+_MAX_ENTRIES = 25_000
+_SCAN_SECONDS = 1.0
+_COPY_BYTES = 32 * 1024 * 1024
+_RUNNING = "a command was still running after the turn and may change files later"
+
+# Only metadata lives here. A cache miss (including eviction or restart) costs a
+# bounded baseline read. Never reuse an index across sessions or project moves.
+_Stamp = tuple[int, int, int, int]
+
+
+class _Baseline(NamedTuple):
+    stamp: _Stamp
+    revision: str | None
+    digest: str | None
+    over_budget: bool = False
+
+
+_Index = dict[str, _Baseline]
+_indexes: OrderedDict[tuple[Path, Path], _Index] = OrderedDict()
+_index_lock = threading.Lock()
+
+
+@dataclass
+class _Scan:
+    files: dict[str, _Stamp] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+    nonfiles: set[str] = field(default_factory=set)
+
+
+def _stamp(info: os.stat_result) -> _Stamp:
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+
+
+def _scan(root: Path) -> _Scan:
+    scan = _Scan()
+    if hidden(root.as_posix()):
+        raise OSError("Protected project root")
+    pending = [""]
+    deadline = time.monotonic() + _SCAN_SECONDS
+    visited = 0
+    while pending:
+        prefix = pending.pop()
+        directory = root / prefix
+        try:
+            with pinned_directory(directory, listing=True) as parent, os.scandir(
+                directory if parent is None else parent
+            ) as entries:
+                for entry in entries:
+                    visited += 1
+                    rel = prefix + entry.name
+                    # Ancestors were filtered before descent. Do not stat a hidden leaf.
+                    excluded = hidden(entry.name) or not _valid_utf8(entry.name)
+                    if visited > _MAX_ENTRIES or time.monotonic() > deadline:
+                        where = (prefix or ".") if excluded else rel
+                        scan.errors.append(f"Command scan limit reached at {where}.")
+                        return scan
+                    if excluded:
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            scan.nonfiles.add(rel)
+                            continue
+                        # On Windows DirEntry.stat() can report a zero inode.
+                        info = (os.lstat(directory / entry.name) if os.name == "nt"
+                                else entry.stat(follow_symlinks=False))
+                        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                            scan.nonfiles.add(rel)
+                        elif stat.S_ISREG(info.st_mode):
+                            scan.files[rel] = _stamp(info)
+                        else:
+                            scan.nonfiles.add(rel)
+                            if stat.S_ISDIR(info.st_mode) and entry.name not in _SKIP_DIRS:
+                                pending.append(rel + "/")
+                    except OSError:
+                        scan.errors.append(f"Could not inspect {rel}.")
+        except OSError:
+            scan.errors.append(f"Could not scan {prefix or '.'}.")
+    return scan
+
+
+def _baseline(key, registry, root: Path) -> tuple[_Scan, _Index, list[str]]:
+    session, available = turn_undo.baseline_ids(key, registry)
+    with _index_lock:
+        previous = _indexes.get((session, root), {})
+    scan = _scan(root)
+    index: _Index = {}
+    copies = {}
+    skipped = []
+    remaining = _COPY_BYTES
+    for rel, stamp in scan.files.items():
+        cached = previous.get(rel)
+        if cached and cached.stamp == stamp:
+            # Retry a missing blob, but don't rotate a project larger than the
+            # journal through the cache on every command. A new stamp retries it.
+            if cached.digest is None or cached.digest in available or cached.over_budget:
+                index[rel] = cached
+                continue
+        if stamp[0] > MAX_RESPONSE_BYTES:
+            continue
+        if stamp[0] > remaining:
+            skipped.append(rel)
+            continue
+        remaining -= stamp[0]
+        target = root / rel
+        try:
+            rev, text = turn_undo._before(target)
+            if rev == turn_undo._ABSENT or _stamp(target.lstat()) != stamp:
+                continue
+        except OSError:
+            continue
+        digest = None
+        if rev is not None and text is not None:
+            data = text.encode("utf-8")
+            if len(data) != stamp[0]:
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            if digest not in available:
+                copies[digest] = text, len(data)
+        index[rel] = _Baseline(stamp, rev, digest)
+    if copies:
+        available = turn_undo.store_baselines(key, registry, copies)
+    evicted = []
+    for rel, item in index.items():
+        if item.digest and item.digest not in available:
+            evicted.append(rel)
+            index[rel] = item._replace(over_budget=True)
+        elif item.over_budget:
+            index[rel] = item._replace(over_budget=False)
+    with _index_lock:
+        _indexes[session, root] = index
+        _indexes.move_to_end((session, root))
+        while len(_indexes) > 8:
+            _indexes.popitem(last=False)
+    warnings = ["Command copy limit reached: " + ", ".join(skipped)] if skipped else []
+    if evicted:
+        warnings.append("Undo journal size limit reached: " + ", ".join(evicted))
+    return scan, index, warnings
+
+
+def _finish(key, registry, project, root, baseline, saves, running):
+    before, index, warnings = baseline
+    after = _scan(root)
+    warnings.extend(before.errors + after.errors)
+    if running:
+        warnings.append(_RUNNING)
+    changes = {}
+    # Saves can be invisible to a partial scan, or even restore the original stamp.
+    saved_paths = {path.relative_to(root).as_posix() for path in saves.copy() if path.is_relative_to(root)}
+    for rel in sorted(before.files.keys() | after.files.keys() | saved_paths):
+        if before.files.get(rel) == after.files.get(rel) and rel not in saved_paths:
+            continue
+        target = root / rel
+        # A partial walk must never turn an unseen existing file into a creation.
+        prior, digest = None, None
+        if rel in index:
+            prior, digest = index[rel].revision, index[rel].digest
+        elif rel not in before.files and rel not in before.nonfiles and not before.errors:
+            prior = turn_undo._ABSENT
+        # Registry resolution trims whitespace and rejects leading tildes. A
+        # non-round-tripping name must never restore to a different destination.
+        if rel != rel.strip() or rel.startswith("~") or hidden(rel):
+            changes[rel] = {"reason": "This path cannot be restored safely."}
+            continue
+        current = None
+        with _edit_lock(target):
+            if rel in after.files:
+                if after.files[rel][0] <= MAX_RESPONSE_BYTES:
+                    try:
+                        current, _ = turn_undo._before(target)
+                    except OSError:
+                        pass
+            elif rel in before.files and rel not in after.nonfiles and not after.errors:
+                current = turn_undo._ABSENT
+            saved = target in saves
+        delta = changes[rel] = {"changed": saved}
+        if prior is None or current is None:
+            delta["reason"] = "Could not capture the prior or current file safely."
+        else:
+            delta.update(prior_revision=prior, last_revision=current, blob=digest)
+    turn_undo.record_command(key, registry, project, changes, warnings)
+
+
+async def run(state, registry, project, command):
+    """Run the approved shell call exactly once, even when the journal is unavailable."""
+    try:
+        key = turn_undo.turn_key(state)
+        workspace = registry.get(project)
+    except Exception:
+        log.warning("Could not identify command for undo", exc_info=True)
+        key = None
+    if not key:
+        return await command()
+    with observe_saves() as saves:
+        baseline = None
+        try:
+            if workspace.write:
+                baseline = await asyncio.to_thread(_baseline, key, registry, workspace.root)
+        except Exception:
+            log.warning("Could not prepare command undo", exc_info=True)
+        if baseline is None:
+            turn_undo.note_unrecorded(state, "run_command", project, registry)
+        result = None
+        try:
+            result = await command()
+            return result
+        finally:
+            running = result is None or getattr(result, "still_running", False)
+            try:
+                if baseline is not None:
+                    await asyncio.to_thread(_finish, key, registry, project, workspace.root, baseline, saves, running)
+                elif running:
+                    turn_undo.note_unrecorded(state, "run_command", project, registry, reason=_RUNNING)
+            except Exception:
+                log.warning("Could not record command for undo", exc_info=True)
+                turn_undo.note_unrecorded(state, "run_command", project, registry, reason=_RUNNING if running else "")

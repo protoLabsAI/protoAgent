@@ -62,6 +62,7 @@ class UndoResult:
     unknown: list[str] = field(default_factory=list)
     error: str | None = None
     message: str = ""
+    captured_during_command: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -80,6 +81,7 @@ class _Plan:
     target_revision: str  # revision after restore (prior of the oldest turn)
     prior: bytes | None  # bytes to restore, None = remove the file
     done: bool  # every entry already undone
+    captured: bool
     path: Path | None = None
     saved: str | None = None  # text on disk before writing (None = absent)
 
@@ -169,6 +171,7 @@ def _plans(loaded: list[dict]) -> tuple[dict[str, _Plan], dict[str, str], list[d
         oldest = chain[0][2]
         plans[shown] = _Plan(
             key=key, display=shown, project=key[0], rel=key[1],
+            captured=any(entry.get("captured_during_command") for _, _, entry in chain),
             marks=[(turn, name) for turn, name, _ in chain],
             expected=effective, target_revision=oldest["prior_revision"], prior=oldest["prior"], done=done,
         )
@@ -320,6 +323,7 @@ def undo(
         if plan.done:
             result.already_undone.append(plan.display)
     pending = [plan for plan in chosen if not plan.done]
+    result.captured_during_command = [plan.display for plan in pending if plan.captured]
     for plan in pending:
         conflict = _resolve(plan, registry)
         if conflict:
