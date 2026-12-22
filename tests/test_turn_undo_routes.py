@@ -266,3 +266,65 @@ def test_corrupt_snapshot_is_404(ws, root):
     r = _undo(ws, turns=["t"])
     assert r.status_code == 404 and r.json()["detail"]["code"] == "unknown_turn"
     assert (root / "a").read_bytes() == b"agent\n"
+
+
+def test_undo_is_refused_while_a_turn_runs_in_that_session(ws, root):
+    from runtime import turn_activity
+
+    a = root / "a"
+    a.write_bytes(b"before\n")
+    ws.call("write_file", "a", content="agent\n")
+    assert turn_activity.begin("s")
+    try:
+        busy = _undo(ws, turns=["t"])
+        assert busy.status_code == 409
+        assert busy.json()["detail"] == {
+            "code": "turn_running",
+            "error": "Engineer is still working in this session. Undo when the turn ends.",
+            "reason": "Engineer is still working in this session. Undo when the turn ends.",
+        }
+        assert a.read_bytes() == b"agent\n"
+        listed = ws.get("/api/fs/undo", params={"session": "s"})  # GET stays allowed mid-turn
+        assert listed.status_code == 200 and listed.json()["turns"][0]["undone_paths"] == []
+    finally:
+        turn_activity.end("s")
+
+    done = _undo(ws, turns=["t"])
+    assert done.status_code == 200 and done.json()["restored"] == ["a"]
+    assert a.read_bytes() == b"before\n"
+
+
+def test_a_turn_in_another_session_does_not_block_undo(ws, root):
+    from runtime import turn_activity
+
+    a = root / "a"
+    a.write_bytes(b"before\n")
+    ws.call("write_file", "a", content="agent\n")
+    turn_activity.begin("other")
+    try:
+        done = _undo(ws, turns=["t"])
+    finally:
+        turn_activity.end("other")
+    assert done.status_code == 200 and done.json()["restored"] == ["a"]
+    assert a.read_bytes() == b"before\n"
+
+
+def test_a_turn_starting_mid_request_is_refused_before_the_write(ws, root, monkeypatch):
+    from runtime import turn_activity
+
+    a = root / "a"
+    a.write_bytes(b"before\n")
+    ws.call("write_file", "a", content="agent\n")
+    real = turn_restore.read_only_projects
+
+    def start_turn(*args, **kwargs):
+        turn_activity.begin("s")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(turn_restore, "read_only_projects", start_turn)
+    try:
+        r = _undo(ws, turns=["t"])
+    finally:
+        turn_activity.end("s")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "turn_running"
+    assert a.read_bytes() == b"agent\n"

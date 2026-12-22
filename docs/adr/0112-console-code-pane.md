@@ -409,6 +409,13 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   source `undo`; the console's live-change rule already never replaces a dirty buffer, so a
   draft survives and the operator compares or discards it explicitly. There is no force path:
   a stale state is always a conflict.
+- **Refused while a turn is running.** Undo is refused while a turn is running in that
+  session: a running turn may still be writing the same files and the journal. `POST` answers
+  409 `turn_running` ("Engineer is still working in this session. Undo when the turn ends.")
+  and writes nothing. The check reuses the session busy signal the console already shows
+  (`runtime.turn_activity`, no new tracker), runs in the route before any write and again just
+  before the restore, and only looks at the requested session. `GET` stays allowed during a
+  turn. Redo is out of scope (bd-kta.23).
 - **Secrets and `.git`.** Secret-like names and Git metadata are never journaled and never
   written by a restore — checked on the requested name, the resolved target and again just
   before the write.
@@ -421,7 +428,8 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
     Never file content.
   - `POST /api/fs/undo` `{session, turns: [newest first, contiguous], paths?}` → 200
     `{restored, not_restored, incomplete, incomplete_reasons, already_undone, message}`;
-    409 `conflict` with `conflicts: [{path, reason}]` and nothing changed; 403 `read_only`
+    409 `turn_running` (`{code, error}`) while a turn runs in the session; 409 `conflict`
+    with `conflicts: [{path, reason}]` and nothing changed; 403 `read_only`
     when a project holding a file this request would restore (the `paths` selection, or
     every path) is now read-only, checked after the range is validated and before any write;
     404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a

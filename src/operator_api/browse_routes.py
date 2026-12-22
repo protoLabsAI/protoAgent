@@ -473,6 +473,19 @@ def register_browse_routes(app) -> None:
         "turn", "at", "project", "paths", "not_undoable", "changed_during_turn", "unrecorded", "undone_paths",
     )
 
+    _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
+
+    def _refuse_if_turn_running(session: str) -> None:
+        """409 ``turn_running`` while a turn runs on ``session`` — the same per-session busy
+        signal the console's session state reports (``runtime.turn_activity``). A running
+        turn may still be writing the files (and the journal) an undo would restore."""
+        from runtime import turn_activity
+
+        if turn_activity.is_active(session):
+            raise HTTPException(status_code=409, detail={
+                "code": "turn_running", "error": _TURN_RUNNING, "reason": _TURN_RUNNING,
+            })
+
     def _undo_list(session: str) -> dict:
         from tools.turn_undo import list_turns
 
@@ -507,6 +520,8 @@ def register_browse_routes(app) -> None:
             raise bad_range(exc) from exc
         if read_only:
             raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
+        # Re-checked at the last moment before any write: a turn may have started meanwhile.
+        _refuse_if_turn_running(session)
         try:
             result = undo(session, turns, paths, registry=registry)
         except ValueError as exc:
@@ -546,7 +561,8 @@ def register_browse_routes(app) -> None:
     async def _api_fs_undo(request: Request):
         """Undo agent turns: ``{session, turns: [newest first, contiguous], paths?}``.
 
-        All-or-nothing by default; ``paths`` restores only those files. 409 ``conflicts``
+        All-or-nothing by default; ``paths`` restores only those files. 409 ``turn_running``
+        while a turn runs in the session (nothing written; GET stays allowed), 409 ``conflicts``
         when a file changed after the turn (nothing written), 403 ``read_only``, 404
         ``unknown_turn``, 400 for a malformed body or a range that isn't "undo to here",
         500 ``partial_failure`` with the per-file state after a failed write."""
@@ -572,6 +588,7 @@ def register_browse_routes(app) -> None:
             raise _fs_error(400, "bad_request", "paths must be a non-empty list of paths.")
         if len(set(turns)) != len(turns):
             raise _fs_error(400, "bad_range", "Choose distinct turns, newest first.")
+        _refuse_if_turn_running(session)
         try:
             return await asyncio.to_thread(_undo_apply, session, turns, paths)
         except HTTPException:
