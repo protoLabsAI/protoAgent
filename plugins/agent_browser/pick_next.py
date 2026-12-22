@@ -5,9 +5,9 @@ source map (Turbopack writes index maps with ``sections``). The map is fetched o
 when Chrome reports the chunk parsed; a hot update's inline map for the same chunk
 makes the stack ambiguous, exactly as for Vite.
 
-Server components: React replays their frames as ``rsc://React/Server/...``. The dev
-server's ``/__nextjs_original-stack-frames`` maps them through its CURRENT compile, so
-after an edit the answer is stale until the page reloads.
+Server components: React replays their frames as ``rsc://React/Server/...`` or
+``about://React/Prerender/...``. The dev server's original-stack-frames endpoint
+and its fallback source map for hot modules both describe the CURRENT compile.
 
 Either way a line is reported exact only through ``pick.verify_line``: the source file
 must be unchanged since the page loaded that script AND the line must hold the picked
@@ -32,7 +32,7 @@ import base64
 import json
 import re
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from . import pick
 
@@ -66,7 +66,7 @@ def project_path(raw: str, root: Path) -> str | None:
 
 
 def _lookup(sm: dict, line: int, column: int, nested: bool = False):
-    """(source name, sourcesContent or None, 1-based original line) for a 1-based
+    """(source name, sourcesContent or None, 1-based original line and column) for a 1-based
     generated position, through a plain or sectioned (index) map."""
     if "sections" in sm:
         if nested:
@@ -86,19 +86,32 @@ def _lookup(sm: dict, line: int, column: int, nested: bool = False):
     pos = pick._original(sm["mappings"], line, column)
     if not pos or pos[0] < 0 or pos[1] < 1:
         return None
-    index, original = pos
+    index, original, original_column = pos
     name = sm["sources"][index]
     if sm.get("sourceRoot"):
         name = sm["sourceRoot"].rstrip("/") + "/" + name
     content = sm.get("sourcesContent") or []
     loaded = content[index] if index < len(content) else None
-    return name, loaded if isinstance(loaded, str) else None, original
+    return name, loaded if isinstance(loaded, str) else None, original, original_column
 
 
 def _server_file(file: str) -> str:
     """React's replayed server frame names the server chunk behind an rsc:// prefix
     and a ``?N`` instance counter; the dev server maps the chunk itself."""
     return re.sub(r"\?\d+$", "", re.sub(r"^(?:rsc|about)://React/[^/]+/", "", file))
+
+
+def _jsx_tag(loaded: str, line: int, column: int | None) -> str:
+    """Anonymous owners (next/image) need the opening tag at the mapped position."""
+    if type(column) is not int or column < 1 or not 1 <= line <= len(loaded) + 1:
+        return ""
+    rows = loaded.split("\n", line)
+    if line > len(rows):
+        return ""
+    # Source map columns count UTF-16 code units.
+    row = rows[line - 1].encode("utf-16-le")[(column - 1) * 2:].decode("utf-16-le")
+    match = re.match(r"<([\w$.-]+)(?=[\s/>]|$)", row)
+    return match.group(1) if match else ""
 
 
 class NextResolver:
@@ -134,26 +147,30 @@ class NextResolver:
         for tag, kind, url, line, col, _ in frames:
             try:
                 if kind == "server":
-                    found = next(served, None)
-                    if found is None:
+                    try:
+                        found = next(served)
+                    except StopIteration:  # no corresponding response or beyond the batch limit
                         return None
+                    if found is None:
+                        found = await asyncio.to_thread(self._server_map, url, line, col)
+                        if found is None:
+                            return None
                     if found is False:  # ignore-listed library frame
                         continue
-                    path, original = found
-                    if "node_modules" in PurePosixPath(path).parts:
-                        continue
-                    loaded = await self._unchanged(path, loaded_at)
-                    return pick.Source(path, original, tag, loaded)
-                # Once a project chunk frame is found, a missing or ambiguous map must
-                # not silently land the operator on a caller in another file.
-                data = self.maps.get(url)
-                if not data:
-                    self.ambiguous = data == ""
-                    return None
-                mapped = await asyncio.to_thread(self._map, data, line, col)
-                if mapped is None:
-                    return None
-                path, loaded, original, fetched = mapped
+                    fetched = True
+                else:
+                    # A missing or ambiguous project map must not silently land
+                    # the operator on a caller in another file.
+                    data = self.maps.get(url)
+                    if not data:
+                        self.ambiguous = data == ""
+                        return None
+                    found = await asyncio.to_thread(self._map, data, line, col)
+                    if found is None:
+                        return None
+                    fetched = data.startswith(pick.FETCHED_MAP)
+                name, loaded, original, column = found
+                path = project_path(name, self.root)
                 if path is None or "node_modules" in PurePosixPath(path).parts:
                     continue
                 if fetched or loaded is None:
@@ -161,6 +178,8 @@ class NextResolver:
                     # counts while the file is unchanged since the page loaded.
                     current = await self._unchanged(path, loaded_at)
                     loaded = current if loaded is None or loaded == current else None
+                if not tag and loaded is not None:
+                    tag = _jsx_tag(loaded, original, column)
                 return pick.Source(path, original, tag, loaded)
             except _ERRORS:
                 return None
@@ -170,11 +189,17 @@ class NextResolver:
         prefix, _, encoded = data.partition(",")
         if not prefix.endswith(";base64") or line < 1 or column < 1:
             return None
-        found = _lookup(json.loads(base64.b64decode(encoded, validate=True)), line, column)
-        if found is None:
+        return _lookup(json.loads(base64.b64decode(encoded, validate=True)), line, column)
+
+    def _server_map(self, url, line, column):
+        file = _server_file(url)
+        if not file.startswith("file://") or "?id=" not in file or line < 1 or column < 1:
             return None
-        name, loaded, original = found
-        return project_path(name, self.root), loaded, original, data.startswith(pick.FETCHED_MAP)
+        # React escapes the virtual module URL one extra time. Decoding zero
+        # or two times can return HTTP 200 with the enclosing chunk's map.
+        query = urlencode({"filename": unquote(file)})
+        raw = pick._fetch(self.origin + "/__nextjs_source-map?" + query)
+        return _lookup(json.loads(raw), line, column)
 
     async def _time_origin(self, cdp) -> float | None:
         try:
@@ -196,19 +221,20 @@ class NextResolver:
         return read[0]
 
     async def _server_frames(self, frames) -> list:
-        """One POST for every server frame: (path, line), False for a library frame,
+        """One POST for every server frame: same result as _lookup, False for a library frame,
         None where unresolved."""
         if not frames:
             return []
         body = {"frames": [{"file": _server_file(url), "methodName": method or "<unknown>",
-                            "arguments": [], "lineNumber": line, "column": col}
+                            "arguments": [], "line1": line, "column1": col,
+                            "lineNumber": line, "column": col}
                            for _, _, url, line, col, method in frames],
                 "isServer": True, "isEdgeServer": False, "isAppDirectory": True}
         try:
             raw = await asyncio.to_thread(pick._fetch, self.origin + _ENDPOINT, body)
             results = json.loads(raw)
         except (OSError, ValueError):
-            return []
+            return [None] * len(frames)  # virtual modules may still have source maps
         out = []
         for result in results if isinstance(results, list) else ():
             try:
@@ -216,12 +242,13 @@ class NextResolver:
                 if not frame:
                     out.append(None)
                     continue
-                path = project_path(str(frame.get("file") or ""), self.root)
-                line = frame.get("lineNumber")
-                if frame.get("ignored") or path is None:
+                name = frame.get("file")
+                line = frame.get("line1") or frame.get("lineNumber")
+                column = frame.get("column1") or frame.get("column")
+                if frame.get("ignored") or not name:
                     out.append(False)
                 elif isinstance(line, int) and not isinstance(line, bool) and line >= 1:
-                    out.append((path, line))
+                    out.append((name, None, line, column))
                 else:
                     out.append(None)
             except (KeyError, TypeError, AttributeError):

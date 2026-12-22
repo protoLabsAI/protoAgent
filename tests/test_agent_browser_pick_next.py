@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -46,6 +47,21 @@ export default function Page() {
 SECTION = 10  # the card module starts at chunk line 11; generated line = original + 10
 SERVER_BASE = 20  # server chunk line = original + 20
 
+# Chrome + create-next-app 16.5.3 (Turbopack, cacheComponents), before and
+# after adding three comments above Home and editing Counter three times.
+# Only the project frame of each stack is retained. Paths and port normalized.
+FIXTURES = Path(__file__).parent / "fixtures" / "next-16.5.3"
+FRAMES = json.loads((FIXTURES / "frames.json").read_bytes())
+COUNTER = ORIGIN + "/_next/static/chunks/app_cc_tsx_1lonlx5b9590k._.js"
+
+
+def _recording(name):
+    return (FIXTURES / f"{name}.json").read_bytes()
+
+
+def _source(name, section=0):
+    return json.loads(_recording(name))["sections"][section]["map"]["sourcesContent"][0]
+
 
 def _identity(lines=80):
     """VLQ mappings: generated line n -> original line n, column 0."""
@@ -69,6 +85,12 @@ class DevServer:
     def __init__(self, root):
         self.root = root
         self.posts = []
+        self.filenames = []
+        self.client_map = "client"
+
+    def recorded_map(self, name):
+        root = self.root.as_uri() if os.name != "nt" else "turbopack:///[project]"
+        return _recording(name).replace(b"file:///project/", root.encode() + b"/")
 
     def card_map(self):
         text = (self.root / "app" / "card.tsx").read_bytes().decode()
@@ -81,6 +103,14 @@ class DevServer:
 
     def fetch(self, url, body=None):
         if body is None:
+            if url == COUNTER + ".map":
+                return self.recorded_map(self.client_map)
+            if url.startswith(ORIGIN + "/__nextjs_source-map?"):
+                filename, = parse_qs(urlsplit(url).query)["filename"]
+                self.filenames.append(filename)
+                # Both zero and double decoding returned HTTP 200 with this
+                # other, chunk-wide map instead of the virtual module's map.
+                return self.recorded_map("hot-module" if filename == FRAMES["hot-filename"] else "hot-chunk")
             if url == CHUNK + ".map":
                 return json.dumps(self.card_map()).encode()
             if url == LIB + ".map":
@@ -90,6 +120,13 @@ class DevServer:
             raise OSError(url)
         assert url == ORIGIN + "/__nextjs_original-stack-frames" and body["isServer"]
         self.posts.append(body)
+        frame = body["frames"][0]
+        if frame["file"].startswith("file:///project/"):
+            position = frame["line1"], frame["column1"]
+            assert position == (frame["lineNumber"], frame["column"])
+            reply = {(81, 284): "code", (62, 268): "image", (48, 284): "rejected", (29, 268): "rejected"}
+            return json.dumps(FRAMES[reply[position] + "-response"]).encode()
+        # Older Next versions use lineNumber/column.
         out = []
         for frame in body["frames"]:
             assert frame["file"].startswith("file:///proj/.next/")
@@ -106,6 +143,7 @@ class Chrome:
         self.messages = asyncio.Queue()
         self.text = "First" if target == "p" else "Card"
         self.reloads = 0
+        self.unique_id = False
         self.on_reload = lambda: None
         self.load()
 
@@ -124,7 +162,12 @@ class Chrome:
         page = (self.root / "app" / "page.tsx").read_bytes().decode()
         newest = max(os.stat(p).st_mtime_ns for p in (self.root / "app").iterdir())
         self.time_origin = newest / 1e6 + 1000
-        if self.target == "p":
+        if self.target in ("code", "image", "button"):
+            owner = FRAMES[("hot-" if self.reloads else "") + self.target]
+            self.owners = [owner]
+            if self.target == "image":
+                self.owners.insert(0, {"tag": "img", "stack": f"{JSX}\n    at ImageElement ({LIB}:40:3)"})
+        elif self.target == "p":
             line = _line(page, "<p>First") + SERVER_BASE
             self.owners = [{"tag": "p", "stack": f"Error: react-stack-top-frame\n    at Page ({SERVER_CHUNK}:{line}:7)"}]
         elif self.target == "h2":
@@ -137,6 +180,9 @@ class Chrome:
                            {"tag": "Image", "stack": f"{JSX}\n    at Card ({CHUNK}:{line}:5)"}]
 
     def scripts(self):
+        if self.target == "button":
+            self.emit("Debugger.scriptParsed", url=COUNTER, sourceMapURL=COUNTER + ".map")
+            return
         self.emit("Debugger.scriptParsed", url=LIB, sourceMapURL="node_modules_next_dist_client_image-component_js._.js.map")
         self.emit("Debugger.scriptParsed", url=CHUNK, sourceMapURL="app_card_tsx._.js.map")
 
@@ -162,7 +208,8 @@ class Chrome:
         elif cmd == "DOM.resolveNode":
             result = {"object": {"objectId": "1"}}
         elif cmd == "Runtime.callFunctionOn":
-            value = {"identity": [None], "tag": self.owners[0]["tag"], "text": self.text,
+            value = {"identity": ["cc" if self.target == "button" else None], "uniqueId": self.unique_id,
+                     "tag": self.owners[0]["tag"], "text": self.text,
                      "styles": {"color": "red"}, "rect": [10, 10, 50, 30], "owners": self.owners}
             result = {"result": {"value": value}}
         elif cmd == "Page.captureScreenshot":
@@ -189,10 +236,11 @@ def _edit(path: Path, text: str, chrome: Chrome):
 
 
 @pytest.fixture
-def page(tmp_path, monkeypatch):
+def page(tmp_path, monkeypatch, target):
     (tmp_path / "app").mkdir()
     old = 1_700_000_000_000_000_000
-    for name, text in (("card.tsx", CLIENT), ("page.tsx", SERVER)):
+    server_text = _source("server", 3) if target in ("code", "image") else SERVER
+    for name, text in (("card.tsx", CLIENT), ("page.tsx", server_text), ("cc.tsx", _source("client"))):
         (tmp_path / "app" / name).write_bytes(text.encode())
         os.utime(tmp_path / "app" / name, ns=(old, old))
     server = DevServer(tmp_path)
@@ -225,15 +273,70 @@ async def session(page, target):
         await asyncio.gather(cdp.reader_task, return_exceptions=True)
 
 
-@pytest.mark.parametrize(("target", "line"), [("h2", 5), ("p", 5), ("img", 6)])
-async def test_fresh_load_resolves_client_server_and_next_image_lines_exactly(page, session, target, line):
+@pytest.mark.parametrize(("target", "file", "line"), [
+    ("h2", "app/card.tsx", 5), ("p", "app/page.tsx", 5), ("img", "app/card.tsx", 6),
+    ("code", "app/page.tsx", 23), ("image", "app/page.tsx", 12), ("button", "app/cc.tsx", 8),
+])
+async def test_fresh_load_resolves_client_server_and_next_image_lines_exactly(page, session, target, file, line):
     result = await session.pick(20, 15)
     data = _content(result)
-    file = "app/page.tsx" if target == "p" else "app/card.tsx"
     assert (data["file"], result["line"], result["line_status"]) == (file, line, "exact")
     assert not result["reloaded"] and page.chrome.reloads == 0
     # Only server-component frames reach the dev server's original-stack-frames endpoint.
-    assert bool(page.dev.posts) == (target == "p")
+    assert bool(page.dev.posts) == (file == "app/page.tsx")
+
+
+@pytest.mark.parametrize(("target", "line"), [("code", 26), ("image", 15)])
+async def test_prerender_after_edit_uses_only_once_decoded_module_map(page, session, target, line):
+    _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)
+    result = await session.pick(20, 15)
+    assert result["reloaded"]
+    assert (_content(result)["file"], result["line"], result["line_status"]) == ("app/page.tsx", line, "exact")
+    assert page.dev.filenames == [FRAMES["hot-filename"]]
+    # Even matching sourcesContent and JSX cannot authenticate a *current*
+    # compile's map if the source was saved again since this page loaded.
+    _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)
+    page.chrome.on_reload = lambda: setattr(page.chrome, "text", "different")
+    assert (await session.pick(20, 15))["line_status"] == "approximate"
+
+
+@pytest.mark.parametrize("target", ["code"])
+async def test_missing_virtual_map_cannot_reuse_previous_pick(page, session, monkeypatch):
+    _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)
+    assert (await session.pick(20, 15))["line"] == 26
+    fetch = page.dev.fetch
+
+    def unavailable(url, body=None):
+        if body is None:
+            raise OSError("map unavailable")
+        return fetch(url, body)
+
+    monkeypatch.setattr(pick, "_fetch", unavailable)
+    result = await session.pick(20, 15)
+    assert (_content(result)["file"], result["line"], result["line_status"]) == (None, None, "approximate")
+
+
+@pytest.mark.parametrize("target", ["button"])
+@pytest.mark.parametrize("unique_id", [True, False])
+async def test_counter_after_three_edits_reloads_fresh_map_and_checks_identity(page, session, unique_id):
+    chrome = page.chrome
+    chrome.unique_id = unique_id
+    assert (await session.pick(20, 15))["line"] == 8
+    for i in range(3):
+        text = _source("client").replace("Client {n}", f"Clicks{i} {{n}}")
+        text = text.replace("  return (", "  // one\n" * i + "  return (")
+        _edit(page.root / "app/cc.tsx", text, chrome)
+    page.dev.client_map = "edited-client"
+    chrome.text = "Clicks2 1"
+    chrome.on_reload = lambda: setattr(chrome, "text", "Clicks2 0")
+    result = await session.pick(20, 15)
+    assert result["reloaded"] and _content(result)["text"] == "Clicks2 1"
+    if unique_id:
+        assert (_content(result)["file"], result["line"], result["line_status"]) == ("app/cc.tsx", 10, "exact")
+    else:
+        assert result["line_status"] == "approximate"
+    again = await session.pick(20, 15)
+    assert (again["line"], again["line_status"], again["reloaded"]) == (10, "exact", False)
 
 
 @pytest.mark.parametrize("target", ["p"])

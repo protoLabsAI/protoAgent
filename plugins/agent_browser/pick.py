@@ -1,6 +1,6 @@
-"""Workspace Preview element picks (ADR 0112). Never fetch a replacement map
-from the dev server at pick time: only Chrome knows which compilation produced a
-stack. A resolver with ``fetch_maps`` (Next.js) has an external map fetched once,
+"""Workspace Preview element picks (ADR 0112). Never replace a client chunk map
+at pick time: only Chrome knows which compilation produced a stack.
+A resolver with ``fetch_maps`` (Next.js) has an external map fetched once,
 when Chrome reports the script parsed, and must still prove the file unchanged.
 """
 
@@ -44,8 +44,10 @@ _INSPECT = """function(properties) {
   }
   const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
       .map(name => el.getAttribute(name)?.slice(0, 256));
+  const uniqueId = !!el.id && el.id === identity[0] &&
+      el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1;
   return {tag: el.localName, text: (el.textContent || '').slice(0, 512),
-          identity, styles, owners,
+          identity, uniqueId, styles, owners,
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
 }"""
@@ -112,8 +114,8 @@ def _segment(segment: str) -> list[int]:
     return fields
 
 
-def _original(mapping: str, line: int, column: int) -> tuple[int, int] | None:
-    index = original = 0
+def _original(mapping: str, line: int, column: int) -> tuple[int, int, int] | None:
+    index = original = original_column = 0
     for n, row in enumerate(mapping.split(";", line), 1):
         generated = 0
         match = None
@@ -127,7 +129,8 @@ def _original(mapping: str, line: int, column: int) -> tuple[int, int] | None:
             else:
                 index += fields[1]
                 original += fields[2]
-                match = (index, original + 1)
+                original_column += fields[3]
+                match = (index, original + 1, original_column + 1)
         if n == line:
             return match
     return None
@@ -177,7 +180,7 @@ class ViteResolver:
         pos = _original(sm["mappings"], line, column)
         if not pos or pos[0] < 0 or pos[1] < 1:
             return None
-        index, original = pos
+        index, original, _ = pos
         module = Path(unquote(urlsplit(url).path).lstrip("/"))
         path = Path(sm.get("sourceRoot") or "") / unquote(sm["sources"][index])
         if path.is_absolute():
@@ -467,8 +470,14 @@ class Picker:
                     f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
                     "requestAnimationFrame(() => done(true)); }))"))
                 retry, _, _ = await self._inspect(x, y)
+                # Next Fast Refresh preserves state (e.g. a counter) that reload
+                # resets. A unique, untruncated ID on both pages can anchor the
+                # same element even when that state changes its visible text.
+                same_id = (server.command.framework == "next"
+                           and element.get("uniqueId") and retry.get("uniqueId"))
                 if (self._generation == generation + 1
-                        and all(element[k] == retry[k] for k in ("tag", "identity", "text"))):
+                        and all(element[k] == retry[k] for k in ("tag", "identity"))
+                        and (element["text"] == retry["text"] or same_id)):
                     fresh = await self._location(root, await self._resolve(resolver, retry))
                     if (fresh and location[0] in (None, fresh[0]) and fresh[2] != "approximate"
                             and self._generation == generation + 1):
