@@ -33,7 +33,8 @@ def _state(turn="t", session="s"):
 
 
 @pytest.fixture
-def workspace(tmp_path):
+def workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr("graph.plugins.host.HOST.config", None)
     root = tmp_path.resolve() / "project"
     root.mkdir()
     config = SimpleNamespace(

@@ -43,7 +43,8 @@ def published(monkeypatch):
 
 
 @pytest.fixture
-def ws(tmp_path):
+def ws(tmp_path, monkeypatch):
+    monkeypatch.setattr("graph.plugins.host.HOST.config", None)
     root = tmp_path.resolve() / "project"
     root.mkdir()
     config = SimpleNamespace(

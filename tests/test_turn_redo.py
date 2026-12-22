@@ -99,7 +99,9 @@ def _redo(ws, **body):
     return ws.client.post("/api/fs/undo/redo", json={"session": "s", **body})
 
 
-def test_undo_then_redo_puts_back_the_turns_bytes_and_mode(ws):
+@pytest.mark.parametrize("windows", [True] if os.name == "nt" else [False, True])
+def test_undo_then_redo_puts_back_the_turns_bytes_and_mode(ws, monkeypatch, windows):
+    monkeypatch.setattr(turn_restore, "_WINDOWS", windows)
     after = _three_files(ws)
     assert _redoable(ws) is False
     undone = ws.client.post("/api/fs/undo", json={"session": "s", "turns": ["t"]})
@@ -109,7 +111,15 @@ def test_undo_then_redo_puts_back_the_turns_bytes_and_mode(ws):
 
     done = _redo(ws, turns=["t"])
     assert done.status_code == 200, done.text
-    assert set(done.json()) == {"restored", "not_restored", "message"}
+    assert set(done.json()) == {"restored", "not_restored", "incomplete", "incomplete_reasons", "message"}
+    # Redo recreates c. Windows can preserve a and b's existing modes but cannot
+    # apply the recorded permission bits to the new file.
+    assert done.json()["incomplete"] is windows
+    assert done.json()["incomplete_reasons"] == (
+        ["File permissions are not covered by redo on this system: c."] if windows else []
+    )
+    if windows:
+        assert not done.json()["message"].startswith("Restored")
     assert sorted(done.json()["restored"]) == ["a", "b", "c"]
     assert {name: (ws.root / name).read_bytes() for name in "abc"} == after
     if os.name == "posix":

@@ -1,13 +1,13 @@
 """Restore files from the per-turn undo journal (tools.turn_undo, ADR 0112 undo amendment).
 
 ``undo(session, turns, paths=None)`` puts the files the agent's own file tools changed in
-``turns`` back to the bytes they had before the OLDEST of those turns. It follows the same
+``turns`` back to the bytes and modes from before the OLDEST turn. It follows the same
 revision-check model as ``code_workspace.save_document``: it never writes over a state the
 journal did not see.
 
 * ``turns`` is a contiguous newest-first range ("undo to here") whose newest turn is the
   newest one that is not yet fully undone. Every turn newer than the range must be undone.
-* Per path, the file on disk must match the newest recorded revision in the range, and each
+* Per path, the file on disk must match the newest recorded revision and mode, and each
   turn's first prior revision must equal the previous turn's last revision (a gap means some
   other writer edited it in between). A path an earlier undo already restored counts with its
   prior revision as its expected state.
@@ -15,17 +15,18 @@ journal did not see.
   paths are restored, and only when none of them conflict; the rest are ``not_restored``.
 * The writer is unknown, so a conflict says the file "changed after the turn" (or "during the
   turn"); it never says who changed it.
-* A write that fails part way rolls the already-restored files back to the bytes they had a
-  moment before. If a rollback fails too, each file is reported as restored, rolled back or
+* A write that fails part way rolls the already-restored files back to their previous
+  bytes and modes. If a rollback fails too, each file is reported as restored, rolled back or
   unknown by re-reading the disk. A partial restore is never reported as success.
 * ``incomplete`` is true when a turn in the range had writers undo does not track (commands,
-  delegates) or paths it could not record, so no caller can claim the whole turn was undone.
+  delegates), paths it could not record, or permissions it could not restore.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,13 +35,16 @@ from urllib.parse import quote, unquote
 
 from tools import turn_undo
 from tools.code_workspace import hidden, pinned_directory, revision
-from tools.fs_tools import _edit_lock, _write_text_verbatim
+from tools.fs_tools import _ModeError, _edit_lock, _restore_mode, _write_text_verbatim
+from tools.fs_view import open_regular
+from tools.turn_undo import modes_differ
 
 if TYPE_CHECKING:
     from tools.fs_tools import ProjectRegistry
 
 log = logging.getLogger(__name__)
 _ABSENT = turn_undo._ABSENT
+_WINDOWS = os.name == "nt"
 
 
 @dataclass
@@ -80,14 +84,21 @@ class _Plan:
     #: (turn, turn-local manifest key) for mark_undone, oldest first.
     marks: list[tuple[str, str]]
     expected: str  # revision the disk must hold now
+    expected_mode: int | None
+    target_mode: int | None
     target_revision: str  # revision after restore (prior of the oldest turn)
     prior: bytes | None  # bytes to restore, None = remove the file
     done: bool  # every entry already undone
     captured: bool
     path: Path | None = None
+    saved_mode: int | None = None
+    created_mode: int | None = None  # actual bits when the filesystem chose the mode
     saved: str | None = None  # text on disk before writing (None = absent)
     #: Redo only: the (record turn, token) pairs this redo consumes.
     records: list[tuple[str, str]] = field(default_factory=list)
+
+    def matches(self, revision: str | None, mode: int | None) -> bool:
+        return revision == self.expected and not modes_differ(mode, self.expected_mode)
 
 
 class _Failure(Exception):
@@ -169,12 +180,15 @@ def _plans(loaded: list[dict]) -> tuple[dict[str, _Plan], dict[str, str], list[d
             continue  # a later unsupported write in the range: never restore over it
         shown = display(key)
         done = all(entry.get("undone") for _, _, entry in chain)
-        effective = None
+        effective = effective_mode = None
         gap = False
         for _, _, entry in chain:
-            if effective is not None and entry["prior_revision"] != effective:
+            if effective is not None and (entry["prior_revision"] != effective
+                                          or modes_differ(entry.get("prior_mode"), effective_mode)):
                 gap = True
-            effective = entry["prior_revision"] if entry.get("undone") else entry["last_revision"]
+            prefix = "prior" if entry.get("undone") else "last"
+            effective = entry[f"{prefix}_revision"]
+            effective_mode = entry.get(f"{prefix}_mode")
         if not done and key in changed_during:
             conflicts.append(_changed(shown, "during"))
         elif not done and gap:
@@ -184,6 +198,7 @@ def _plans(loaded: list[dict]) -> tuple[dict[str, _Plan], dict[str, str], list[d
             key=key, display=shown, project=key[0], rel=key[1],
             captured=any(entry.get("captured_during_command") for _, _, entry in chain),
             marks=[(turn, name) for turn, name, _ in chain],
+            expected_mode=effective_mode, target_mode=oldest.get("prior_mode"),
             expected=effective, target_revision=oldest["prior_revision"], prior=oldest["prior"], done=done,
         )
     not_undoable = {}
@@ -209,6 +224,8 @@ def _resolve(plan: _Plan, registry: ProjectRegistry) -> dict | None:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: secret-like path or Git metadata."}
     if not project.write:
         return {"path": plan.display, "reason": f"{plan.display} cannot be restored: project is read-only."}
+    if plan.target_mode is not None and (type(plan.target_mode) is not int or not 0 <= plan.target_mode <= 0o7777):
+        return {"path": plan.display, "reason": f"{plan.display} cannot be restored: invalid file mode."}
     if plan.prior is not None:
         try:
             text = plan.prior.decode("utf-8")
@@ -222,13 +239,17 @@ def _resolve(plan: _Plan, registry: ProjectRegistry) -> dict | None:
     return None
 
 
-def _disk(target: Path) -> tuple[str | None, str | None]:
-    """(revision or "absent" or None, text). Raises OSError when it can't be read safely."""
+def _disk(target: Path) -> tuple[str | None, str | None, int | None]:
+    """Read revision, text and permission bits together from the pinned file."""
     return turn_undo._before(target)
 
 
-def _put(target: Path, text: str | None, *, exclusive: bool = False) -> None:
-    """Write ``text`` verbatim (or remove for None) under a pinned parent directory."""
+def _put(target: Path, text: str | None, mode: int | None, *, exclusive: bool = False, mode_only: bool = False) -> int | None:
+    """Write or remove under a pinned parent. Return any filesystem-assigned creation mode."""
+    if _WINDOWS:
+        if mode_only:
+            raise _ModeError("File permissions cannot be restored on Windows")
+        mode = None
     with pinned_directory(target.parent) as parent:
         leaf = target if parent is None else Path(target.name)
         if target.resolve() != target:
@@ -238,42 +259,57 @@ def _put(target: Path, text: str | None, *, exclusive: bool = False) -> None:
                 os.unlink(leaf, dir_fd=parent)
             except FileNotFoundError:
                 pass
+        elif mode_only:
+            with open_regular(leaf, dir_fd=parent) as stream:
+                if os.fstat(stream.fileno()).st_nlink != 1:
+                    raise OSError("Unsafe hard link during undo")
+                _restore_mode(stream.fileno(), mode)
         elif exclusive:
             # A deleted file is recreated only where nothing exists now.
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-            fd = os.open(leaf, flags, 0o666, dir_fd=parent)
+            fd = os.open(leaf, flags, 0o600 if mode is not None else 0o666, dir_fd=parent)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(text.encode("utf-8"))
                 stream.flush()
+                if mode is not None:
+                    _restore_mode(stream.fileno(), mode)
                 os.fsync(stream.fileno())
+                if mode is None:
+                    return stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
         else:
-            _write_text_verbatim(leaf, text, dir_fd=parent)
+            _write_text_verbatim(leaf, text, dir_fd=parent, restore_mode=mode)
+    return None
 
 
 def _write(plan: _Plan) -> None:
     if plan.prior is None:
-        _put(plan.path, None)
+        _put(plan.path, None, None)
     else:
-        _put(plan.path, plan.prior.decode("utf-8"), exclusive=plan.saved is None)
+        plan.created_mode = _put(
+            plan.path, plan.prior.decode("utf-8"), plan.target_mode, exclusive=plan.saved is None,
+            mode_only=plan.expected == plan.target_revision,
+        )
 
 
-def _rollback(touched: list[_Plan], result: UndoResult) -> None:
+def _rollback(touched: list[_Plan], result: UndoResult, uncovered: set[str]) -> None:
     for plan in reversed(touched):
         try:
-            current = _disk(plan.path)[0]
-            if current != (plan.expected):
-                _put(plan.path, plan.saved, exclusive=plan.saved is not None and current == _ABSENT)
-            result.rolled_back.append(plan.display)
-            continue
-        except Exception:
+            current, _, mode = _disk(plan.path)
+            if (current, mode) != (plan.expected, plan.saved_mode):
+                _put(plan.path, plan.saved, plan.saved_mode, exclusive=plan.saved is not None and current == _ABSENT,
+                     mode_only=current == plan.expected)
+                current, _, mode = _disk(plan.path)
+        except Exception as exc:
             log.warning("Undo rollback failed for %s", plan.display, exc_info=True)
-        try:
-            current = _disk(plan.path)[0]
-        except Exception:
-            current = None
-        if current == plan.expected:
+            if isinstance(exc, _ModeError):
+                uncovered.add(plan.display)
+            try:
+                current, _, mode = _disk(plan.path)
+            except Exception:
+                current = mode = None
+        if (current, mode) == (plan.expected, plan.saved_mode):
             result.rolled_back.append(plan.display)
-        elif current == plan.target_revision:
+        elif current == plan.target_revision and not modes_differ(mode, plan.target_mode):
             result.restored.append(plan.display)
         else:
             result.unknown.append(plan.display)
@@ -292,14 +328,19 @@ def _publish(plans: list[_Plan]) -> None:
         log.debug("Undo change announce failed", exc_info=True)
 
 
-def _mark(session: str, plans: list[_Plan]) -> None:
+def _mark(session: str, plans: list[_Plan], *, newest: str | None = None) -> None:
     by_turn: dict[str, list[str]] = {}
+    created_modes = {}
     for plan in plans:
         for turn, local in plan.marks:
             by_turn.setdefault(turn, []).append(local)
+        # Redo lives on the newest turn even if only an older turn touched this file.
+        if newest is not None and plan.created_mode is not None:
+            created_modes[_record_token(plan)] = plan.created_mode
+            by_turn.setdefault(newest, [])
     for turn, locals_ in by_turn.items():
         try:
-            turn_undo.mark_undone(session, turn, locals_)
+            turn_undo.mark_undone(session, turn, locals_, created_modes=created_modes if turn == newest else None)
         except Exception:
             log.warning("Could not mark undone paths in turn journal", exc_info=True)
 
@@ -328,13 +369,14 @@ def undo(
         # Save the bytes this undo replaces as its redo record, before anything is written.
         items = [{
             "name": plan.display, "project": plan.project, "path": plan.rel, "wrote": plan.target_revision,
+            "saved_mode": plan.saved_mode, "wrote_mode": plan.target_mode,
             "saved": plan.expected, "text": plan.saved, "marks": plan.marks,
         } for plan in plans]
         missed = turn_undo.save_redo(session, newest, items, registry)
         result.not_redoable = [{"path": name, "reason": reason} for name, reason in sorted(missed.items())]
 
     def finish(done: list[_Plan], plans: list[_Plan]) -> None:
-        _mark(session, done)
+        _mark(session, done, newest=newest)
         # A file this undo did not restore has nothing to redo.
         left = [_record_token(plan) for plan in plans if plan not in done]
         if left:
@@ -383,7 +425,8 @@ def _choose(
         conflict = _resolve(plan, registry)
         if conflict is None:
             try:
-                if _disk(plan.path)[0] != plan.expected:
+                current, _, mode = _disk(plan.path)
+                if not plan.matches(current, mode):
                     conflict = _changed(plan.display, what=since)
             except OSError:
                 conflict = {"path": plan.display, "reason": f"{plan.display} could not be read safely."}
@@ -431,6 +474,31 @@ def _split(conflicts: list[dict], pending: list[_Plan], result: UndoResult) -> l
     return mine
 
 
+def _prepare_modes(pending: list[_Plan], result: UndoResult) -> tuple[list[_Plan], set[str]]:
+    """Keep byte-only legacy restores available and flag unsupported permission changes."""
+    ready = []
+    uncovered = set()
+    for plan in pending:
+        if plan.expected != _ABSENT and plan.expected_mode is None:
+            uncovered.add(plan.display)
+        if plan.prior is not None and plan.target_mode is None:
+            # Older journals have no target mode. Preserve the existing one and
+            # record it for redo so a subsequent chmod still causes a conflict.
+            uncovered.add(plan.display)
+            plan.target_mode = plan.saved_mode
+        if _WINDOWS and plan.target_mode is not None and plan.target_mode != plan.saved_mode:
+            uncovered.add(plan.display)
+            if plan.saved_mode is not None:
+                if plan.expected == plan.target_revision:
+                    # Only the mode changed, and it cannot be applied here: nothing to restore.
+                    result.not_restored.append({"path": plan.display, "reason": "Cannot restore file permissions on Windows."})
+                    continue
+                # Restore the bytes and keep the current mode; redo then checks that mode.
+                plan.target_mode = plan.saved_mode
+        ready.append(plan)
+    return ready, uncovered
+
+
 def _apply(
     session: str, pending: list[_Plan], conflicts: list[dict], result: UndoResult, *,
     since: str = "the turn", prepare=None, finish=None, nothing: str = "Nothing to undo.",
@@ -453,24 +521,26 @@ def _apply(
         # Re-check under the locks: the disk must still hold the newest recorded revision.
         for plan in pending:
             try:
-                current, text = _disk(plan.path)
+                current, text, mode = _disk(plan.path)
             except OSError:
                 result.conflicts.append({"path": plan.display, "reason": f"{plan.display} could not be read safely."})
                 continue
-            if current != plan.expected:
+            if not plan.matches(current, mode):
                 result.conflicts.append(_changed(plan.display, what=since))
                 continue
+            plan.saved_mode = mode
             plan.saved = None if current == _ABSENT else text
         if result.conflicts:
             result.message = unchanged
             return result
+        pending, uncovered = _prepare_modes(pending, result)
         if prepare is not None:
             prepare(pending)
 
         touched: list[_Plan] = []
         for plan in pending:
-            if plan.expected == plan.target_revision:
-                continue  # already holds the prior bytes
+            if plan.expected == plan.target_revision and not modes_differ(plan.saved_mode, plan.target_mode):
+                continue  # already holds the prior bytes and mode
             touched.append(plan)
             try:
                 if hidden(plan.path.as_posix()):  # last-moment guard; _resolve checked too
@@ -478,6 +548,8 @@ def _apply(
                 _write(plan)
             except Exception as exc:
                 log.warning("Undo write failed for %s", plan.display, exc_info=True)
+                if isinstance(exc, _ModeError):
+                    uncovered.add(plan.display)
                 result.error = f"Could not restore {plan.display}: {exc}"
                 break
         if result.error is None:
@@ -485,12 +557,21 @@ def _apply(
             result.message = f"Restored {len(result.restored)} file(s)."
             done = pending
         else:
-            _rollback(touched, result)
+            _rollback(touched, result, uncovered)
             for plan in pending:
                 if plan not in touched:
                     result.not_restored.append({"path": plan.display, "reason": f"{plan.display} was left as it was."})
             done = [plan for plan in touched if plan.display in result.restored]
             result.message = "Undo failed part way; see rolled_back and unknown."
+    if uncovered:
+        result.incomplete = True
+        action = "redo" if since == "the undo" else "undo"
+        reason = f"File permissions are not covered by {action} on this system: {turn_undo.name_list(sorted(uncovered))}."
+        result.incomplete_reasons.append(reason)
+        if result.error is None:
+            result.message = f"{action.capitalize()} incomplete. {reason}"
+        else:  # keep the part-way failure in front; the permissions gap is secondary
+            result.message = f"{result.message} {reason}"
     if finish is not None:
         finish(done, pending)
     elif done:
@@ -541,7 +622,8 @@ def _redo_plans(session: str, turns: list[str]) -> tuple[dict[str, _Plan], list[
     for key, chain in chains.items():
         chain.sort(key=lambda item: item["seq"], reverse=True)  # latest undo first
         shown = display(key)
-        if any(newer["saved"] != older["wrote"] for newer, older in zip(chain, chain[1:])):
+        if any(newer["saved"] != older["wrote"] or modes_differ(newer.get("saved_mode"), older.get("wrote_mode"))
+               for newer, older in zip(chain, chain[1:])):
             conflicts.append(_changed(shown, what="the undo"))
         oldest = chain[-1]
         marks: list[tuple[str, str]] = []
@@ -550,6 +632,7 @@ def _redo_plans(session: str, turns: list[str]) -> tuple[dict[str, _Plan], list[
         prior = oldest["data"]
         plans[shown] = _Plan(
             key=key, display=shown, project=key[0], rel=key[1], marks=marks, captured=False, done=False,
+            expected_mode=chain[0].get("wrote_mode"), target_mode=oldest.get("saved_mode"),
             expected=chain[0]["wrote"], target_revision=oldest["saved"],
             # A stored copy that can't be read is refused by _resolve as missing.
             prior=prior if oldest["stored"] else None,

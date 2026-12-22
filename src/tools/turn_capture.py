@@ -32,7 +32,12 @@ _COPY_LIMIT = "The command copy limit was reached before this file was copied."
 
 # Only metadata lives here. A cache miss (including eviction or restart) costs a
 # bounded baseline read. Never reuse an index across sessions or project moves.
-_Stamp = tuple[int, int, int, int]
+class _Stamp(NamedTuple):
+    size: int
+    mtime: int
+    ctime: int
+    inode: int
+    mode: int
 
 
 class _Baseline(NamedTuple):
@@ -59,7 +64,7 @@ class _Scan:
 
 
 def _stamp(info: os.stat_result) -> _Stamp:
-    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+    return _Stamp(info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, stat.S_IMODE(info.st_mode))
 
 
 def _peek(scan: _Scan, path: Path, info: os.stat_result) -> dict[str, _Stamp]:
@@ -74,7 +79,7 @@ def _peek(scan: _Scan, path: Path, info: os.stat_result) -> dict[str, _Stamp]:
                     scan.peeked += 1
                     stamps[entry.name] = _stamp(entry.stat(follow_symlinks=False))
         except OSError:
-            stamps["/unreadable"] = (0, 0, 0, 0)
+            stamps["/unreadable"] = _Stamp(0, 0, 0, 0, 0)
     return stamps
 
 
@@ -108,7 +113,7 @@ def _scan(root: Path) -> _Scan:
                                 path = directory / entry.name
                                 scan.hidden[rel] = _peek(scan, path, path.lstat())
                             except OSError:
-                                scan.hidden[rel] = {"": (0, 0, 0, 0)}
+                                scan.hidden[rel] = {"": _Stamp(0, 0, 0, 0, 0)}
                         continue
                     try:
                         if entry.is_symlink():
@@ -223,23 +228,23 @@ def _baseline(key, registry, root: Path):
             if cached.digest is None or cached.digest in available or cached.over_budget:
                 index[rel] = cached
                 continue
-        if stamp[0] > MAX_RESPONSE_BYTES:
+        if stamp.size > MAX_RESPONSE_BYTES:
             continue
-        if stamp[0] > remaining:
+        if stamp.size > remaining:
             skipped.append(rel)
             continue
-        remaining -= stamp[0]
+        remaining -= stamp.size
         target = root / rel
         try:
-            rev, text = turn_undo._before(target)
-            if rev == turn_undo._ABSENT or _stamp(target.lstat()) != stamp:
+            rev, text, mode = turn_undo._before(target)
+            if rev == turn_undo._ABSENT or mode != stamp.mode or _stamp(target.lstat()) != stamp:
                 continue
         except OSError:
             continue
         digest = None
         if rev is not None and text is not None:
             data = text.encode("utf-8")
-            if len(data) != stamp[0]:
+            if len(data) != stamp.size:
                 continue
             digest = hashlib.sha256(data).hexdigest()
             if digest not in available:
@@ -287,9 +292,10 @@ def _finish(key, registry, project, root, baseline, saves, running, pending):
             continue
         target = root / rel
         # A partial walk must never turn an unseen existing file into a creation.
-        prior, digest = None, None
+        prior, digest, prior_mode = None, None, None
         if rel in index:
             prior, digest = index[rel].revision, index[rel].digest
+            prior_mode = index[rel].stamp.mode
         elif rel not in before.files and rel not in before.nonfiles and not before.errors:
             prior = turn_undo._ABSENT
         # Registry resolution trims whitespace and rejects leading tildes. A
@@ -301,12 +307,12 @@ def _finish(key, registry, project, root, baseline, saves, running, pending):
             # Restoring would write the old branch's bytes over the new one as uncommitted edits.
             changes[rel] = {"reason": _GIT_MOVED}
             continue
-        current = None
+        current = current_mode = None
         with _edit_lock(target):
             if rel in after.files:
-                if after.files[rel][0] <= MAX_RESPONSE_BYTES:
+                if after.files[rel].size <= MAX_RESPONSE_BYTES:
                     try:
-                        current, _ = turn_undo._before(target)
+                        current, _, current_mode = turn_undo._before(target)
                     except OSError:
                         pass
             elif rel in before.files and rel not in after.nonfiles and not after.errors:
@@ -318,7 +324,8 @@ def _finish(key, registry, project, root, baseline, saves, running, pending):
         elif prior is None or current is None:
             delta["reason"] = "Could not capture the prior or current file safely."
         else:
-            delta.update(prior_revision=prior, last_revision=current, blob=digest)
+            delta.update(prior_revision=prior, last_revision=current, blob=digest,
+                         prior_mode=prior_mode, last_mode=current_mode)
     if moved:
         # A plain commit moves HEAD on the same branch but leaves the working files alone.
         commit = (git and head and len(git) == len(head) == 3 and git[0] == head[0] and git[2] == head[2])
