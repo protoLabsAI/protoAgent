@@ -51,9 +51,14 @@ def ws(tmp_path, monkeypatch, published):
     monkeypatch.setattr(HOST, "config", None)
     root = tmp_path.resolve() / "project"
     root.mkdir()
+    other = root.parent / "other"
+    other.mkdir()
     cfg = LangGraphConfig(
         filesystem_code_pane=True, filesystem_allow_run=True, filesystem_run_requires_approval=False,
-        filesystem_projects=[{"name": "p", "path": str(root), "write": True}],
+        filesystem_projects=[
+            {"name": "p", "path": str(root), "write": True},
+            {"name": "q", "path": str(other), "write": True},
+        ],
     )
     monkeypatch.setattr(STATE, "graph_config", cfg, raising=False)
     tools = {tool.name: tool for tool in build_fs_tools(cfg)}
@@ -66,7 +71,7 @@ def ws(tmp_path, monkeypatch, published):
     app = FastAPI()
     register_browse_routes(app)
     return SimpleNamespace(
-        root=root, call=call, client=TestClient(app), published=published,
+        root=root, other=other, call=call, client=TestClient(app), published=published,
         undo=lambda turns=("t",), paths=None: turn_restore.undo("s", list(turns), paths, registry=registry),
         redo=lambda turns=("t",), paths=None: turn_restore.redo("s", list(turns), paths, registry=registry),
     )
@@ -266,6 +271,30 @@ def test_write_failure_during_redo_rolls_back(ws, monkeypatch):
     # Nothing was redone, so the offer stands and a retry succeeds.
     monkeypatch.setattr(turn_restore, "_write", real)
     assert ws.redo().ok and (ws.root / "c").read_bytes() == b"created\r\n"
+
+
+@pytest.mark.parametrize("limit", [None, 5])
+def test_redo_reports_same_named_files_once_across_single_project_turns(ws, monkeypatch, limit):
+    ws.call("write_file", "a.txt", "3", content="first")
+    ws.call("write_file", "a.txt", "4", project="q", content="second")
+    turns = ["4", "3"]
+    if limit is not None:
+        monkeypatch.setattr(turn_undo, "_MAX_REDO_FILE_BYTES", limit)
+    assert ws.undo(turns).ok
+
+    done = _redo(ws, turns=turns)
+    assert done.status_code == 200, done.text
+    assert (ws.root / "a.txt").read_bytes() == b"first"
+    if limit is None:
+        assert sorted(done.json()["restored"]) == ["p/a.txt", "q/a.txt"]
+        assert done.json()["not_restored"] == []
+        assert (ws.other / "a.txt").read_bytes() == b"second"
+    else:
+        assert done.json()["restored"] == ["p/a.txt"]
+        assert done.json()["not_restored"] == [
+            {"path": "q/a.txt", "reason": "q/a.txt can't be redone: the undo could not save its bytes."},
+        ]
+        assert not (ws.other / "a.txt").exists()
 
 
 def test_redo_order_follows_the_undos(ws):
