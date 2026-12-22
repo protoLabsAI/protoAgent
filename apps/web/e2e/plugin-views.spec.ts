@@ -16,6 +16,7 @@ test("a plugin view adds a rail icon that opens its page in an iframe", async ({
   await railBtn.click();
   const frame = page.locator(".plugin-view-frame");
   await expect(frame).toBeVisible();
+  await expect(frame).toBeFocused();
   await expect(frame).toHaveAttribute("src", /\/plugins\/boardy\/board/);
   await expect(frame).toHaveAttribute("sandbox", /allow-scripts/);
 
@@ -499,10 +500,13 @@ test("a declared navigate at a view with NO console surface makes no row at all"
   // "went to chat" is distinguishable from "did nothing".
   await page.goto("/app/", { waitUntil: "load" });
   await expect(page.locator(".app-shell-main")).toBeVisible();
-  await page.locator(".pl-rail").getByRole("button", { name: "Stats", exact: true }).click();
+  const stats = page.locator(".pl-rail").getByRole("button", { name: "Stats", exact: true });
+  await stats.click();
   await expect(page.locator(".plugin-view-frame")).toHaveAttribute("src", /\/plugins\/boardy\/stats/);
 
-  await page.keyboard.press("ControlOrMeta+Shift+k");
+  // Wait for the frame to take focus, then send the console shortcut from the rail.
+  await expect(page.locator(".plugin-view-frame")).toBeFocused();
+  await stats.press("ControlOrMeta+Shift+k");
   await expect(page.locator(".pl-cmdk__panel")).toBeVisible();
   await page.locator(".pl-cmdk__panel .pl-cmdk-commands__input").fill("Boardy Snapshot Go");
   await expect(page.getByRole("option")).toHaveCount(0);

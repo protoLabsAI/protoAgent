@@ -2,6 +2,7 @@ import { Spinner } from "@protolabsai/ui/data";
 import { Button } from "@protolabsai/ui/primitives";
 import { AlertTriangle, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { apiUrl, authToken } from "../lib/api";
 import { withViewQuery } from "../lib/viewDeepLink";
@@ -12,6 +13,7 @@ import { useContextMenuStore } from "../contextMenu/store";
 import type { MenuEntry } from "../contextMenu/types";
 import { onTopic, replaySince } from "../lib/events";
 import { registerKeybinding } from "../ext/keybindingRegistry";
+import { isEditableTarget } from "../keybindings/combo";
 import { runForwardedCombo } from "../keybindings/useKeybindings";
 import { createPluginEventRelay, parseSubscribe } from "../lib/pluginEventRelay";
 import { takeNavigateCatchUp, trackPluginViewMount, type PluginViewMountTracker } from "../lib/pluginNavigateCatchUp";
@@ -61,6 +63,11 @@ export function pluginIdFromView(view: Pick<PluginViewType, "key" | "path">): st
 // into `rail-surface` & co. — is what keeps one view's items out of every other menu.
 export function pluginMenuType(pluginId: string): string {
   return `plugin-view:${pluginId}`;
+}
+
+// An agent can open a view while the operator is still typing in the console.
+export function shouldFocusPluginFrame(activeElement: Element | null, embedded: boolean): boolean {
+  return !embedded && !isEditableTarget(activeElement);
 }
 
 // Force a page-published topic into its own plugin's namespace (ADR 0039's
@@ -687,10 +694,10 @@ function PluginViewFrame({
   usePluginFrameThemeSync(frameRef, src, navigatedRef);
 
   function handleLoad(e: React.SyntheticEvent<HTMLIFrameElement>) {
-    // Synchronously, BEFORE postInit: the page can answer with `subscribe` (and its `since`
-    // replay) inside this same tick, well before the setLoaded re-render commits.
+    // Mark navigation before postInit: the page can answer with `subscribe` in this tick.
     navigatedRef.current = true;
-    setLoaded(true);
+    // Commit visibility before focusing: browsers ignore focus on a hidden iframe.
+    flushSync(() => setLoaded(true));
     const win = e.currentTarget.contentWindow;
     if (!win) return;
     // Hand the page the bearer + theme AFTER load — same origin, targeted, not in the URL.
@@ -703,6 +710,9 @@ function PluginViewFrame({
     // makes this exact (handled above); the retry is the fallback for kits that only listen.
     initTimers.current.forEach(clearTimeout);
     initTimers.current = scheduleInitReposts(win, src);
+    if (shouldFocusPluginFrame(document.activeElement, embedded)) {
+      e.currentTarget.focus({ preventScroll: true });
+    }
   }
 
   // ADR 0038 — plugin views are sandboxed iframes (the plugin serves its own page). Module
