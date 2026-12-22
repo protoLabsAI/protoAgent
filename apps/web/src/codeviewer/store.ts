@@ -30,7 +30,8 @@ export type CodeRef = {
   sessionId?: string;
 };
 
-export type CodeTab = "file" | "diff";
+/** File · Diff · Preview (docs/design/engineer-workspace.md §2: Preview is the pane's third view). */
+export type CodeTab = "file" | "diff" | "preview";
 
 export const RECENT_CAP = 20;
 

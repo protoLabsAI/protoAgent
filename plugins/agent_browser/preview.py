@@ -58,6 +58,7 @@ log = logging.getLogger("protoagent.plugins.agent_browser")
 # ``None``/"fit" means "follow the panel" — the stream's normal resize path.
 PRESETS: dict[str, tuple[int, int]] = {
     "desktop": (1280, 800),
+    "laptop": (1440, 900),    # the Code pane's "Laptop 1440" size (docs/design/engineer-workspace.md §4.4)
     "tablet": (820, 1180),
     "phone": (390, 844),
 }
@@ -233,7 +234,9 @@ class DevServer:
         return {"running": exit_code is None and confirmed, "url_confirmed": confirmed,
                 "url": self.url if confirmed else self.command.url, "framework": self.command.framework,
                 "command": " ".join(self.command.argv), "pid": getattr(self.proc, "pid", None),
-                "exit_code": exit_code}
+                "exit_code": exit_code,
+                # The Code pane's loading line and failed card (§4.4): the last few lines only.
+                "log": list(self.log)[-6:]}
 
 
 # ── the preview session ─────────────────────────────────────────────────────────
@@ -577,8 +580,8 @@ def build_preview_tools(cfg: dict | None, *, manager: PreviewManager | None = No
 
     @tool
     async def browser_preview_device(device: str, *, state: Annotated[Any, InjectedState] = None) -> str:
-        """Set the Preview's device size: `desktop` (1280×800), `tablet` (820×1180), `phone`
-        (390×844) in CSS pixels, or `fit` to follow the panel's size."""
+        """Set the Preview's device size: `desktop` (1280×800), `laptop` (1440×900), `tablet`
+        (820×1180), `phone` (390×844) in CSS pixels, or `fit` to follow the panel's size."""
         dev = mgr.set_device(device)
         if dev is None:
             return f"Error: unknown device {device!r}; use one of {', '.join([*PRESETS, FIT])}."

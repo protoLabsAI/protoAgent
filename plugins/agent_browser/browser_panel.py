@@ -397,6 +397,11 @@ _INTERACTIVE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 // EVERY fetch / asset with it (the kit does this for us via apiUrl/apiFetch).
 const BASE=location.pathname.split("/plugins/")[0];
 document.getElementById("dskit").href=BASE+"/_ds/plugin-kit.css";
+// ?embed=preview — the Code pane's Preview tab (docs/design/engineer-workspace.md §4.4) hosts
+// this SAME stream client inside its own bar (address, Reload, size, Pick), so the panel's
+// toolbar steps aside and the homepage is never auto-opened over the dev server.
+const EMBED=new URLSearchParams(location.search).get("embed")==="preview";
+if(EMBED) document.documentElement.classList.add("embed");
 </script>
 <style>
   html,body{margin:0;height:100%;background:var(--pl-color-bg);color:var(--pl-color-fg);
@@ -409,6 +414,8 @@ document.getElementById("dskit").href=BASE+"/_ds/plugin-kit.css";
     background:var(--pl-color-fg-muted,#9aa0aa)}
   .dot.ok{background:#22c55e}.dot.err{background:#ef4444}
   .stage{height:calc(100% - 38px);position:relative;background:var(--pl-color-bg-inset);overflow:hidden}
+  .embed .bar{display:none}
+  .embed .stage{height:100%}
   canvas{width:100%;height:100%;display:block;outline:none;touch-action:none;object-fit:contain}
   #msg{display:none;position:absolute;inset:0;align-items:center;justify-content:center;
     padding:24px;box-sizing:border-box}
@@ -506,7 +513,7 @@ function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,(c)=>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
 // ── the empty state: a Start button (+ a one-shot auto-open of the homepage) ───
-let autoStarted=false;
+let autoStarted=EMBED;   // embedded in Preview: the dev server, not the homepage
 function homeHost(){ try{ return new URL(HOME).host || HOME; }catch(_){ return HOME; } }
 function startBrowser(){ nav("open", HOME || "about:blank"); }
 window.startBrowser=startBrowser;

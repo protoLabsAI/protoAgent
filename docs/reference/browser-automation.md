@@ -391,8 +391,8 @@ project, not a second browser:
   so the panel shows it.
 - **Stops with the session.** `browser_preview_stop`, `POST …/preview/stop`, a project
   switch, or host shutdown stops the dev server and its child processes.
-- **Device sizes.** `desktop` (1280×800), `tablet` (820×1180) and `phone` (390×844) CSS
-  pixels, or `fit` to follow the panel. Set them with `browser_preview_device`, `POST
+- **Device sizes.** `desktop` (1280×800), `laptop` (1440×900), `tablet` (820×1180) and
+  `phone` (390×844) CSS pixels, or `fit` to follow the panel. Set them with `browser_preview_device`, `POST
   …/preview/device`, or a `{t:"device", name}` stream message; every open viewport
   follows. A preset sets the layout viewport without changing the browser's scale
   factor. Sharpness comes from the browser's launch flag, not from emulation or CSS zoom.
