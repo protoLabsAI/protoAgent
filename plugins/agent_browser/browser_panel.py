@@ -45,7 +45,7 @@ import subprocess
 from fastapi import APIRouter, Body, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import browser_stream, preflight, preview, runtime
+from . import browser_stream, pick, preflight, preview, runtime
 from .runtime import bad_operand, flag, launch_flags, number
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
@@ -167,9 +167,9 @@ def build_panel_data_router(cfg: dict | None):
     @router.websocket("/stream")
     async def _stream(ws: WebSocket):
         """Interactive viewport: CDP screencast frames out (binary JPEG), operator
-        input in (JSON → ``Input.dispatch*``). Ticket-gated (the host doesn't gate
-        WS). One sender only — ``on_frame`` — while the loop just receives, so the two
-        directions never race on the socket."""
+        input in (JSON → ``Input.dispatch*``). A Preview client sends {t:"pick",x,y}
+        instead of a click, or {t:"pick-mode",enabled:true} to intercept left clicks.
+        One sender drains frames, navigation state and non-coalesced pick replies."""
         ok, device_id = browser_stream.redeem_ticket(ws.query_params.get("ticket", ""))
         if not ok:
             await ws.close(code=1008)  # policy violation: missing/replayed/expired ticket
@@ -190,6 +190,7 @@ def build_panel_data_router(cfg: dict | None):
         # proxy idle-closes it → the "live" dot flaps offline).
         latest: dict = {"jpeg": None, "wh": None, "nav": None}
         pending = asyncio.Event()
+        picks = asyncio.Queue(maxsize=8)
 
         async def on_frame(jpeg: bytes, md: dict):
             latest["jpeg"] = jpeg
@@ -210,6 +211,8 @@ def build_panel_data_router(cfg: dict | None):
                 while True:
                     await pending.wait()
                     pending.clear()
+                    while not picks.empty():
+                        await ws.send_json(picks.get_nowait())
                     nav = latest["nav"]
                     if nav is not None and nav != sent_nav:
                         sent_nav = nav
@@ -231,6 +234,8 @@ def build_panel_data_router(cfg: dict | None):
             async with browser_stream.CDPStream(page_ws, on_frame, quality=quality, nav_cb=on_nav) as cdp:
                 await cdp.start_screencast()
                 send_task = asyncio.create_task(sender())
+                picker = pick.Picker(cdp, preview.MANAGER)
+                picking = False
                 # Preview device presets (preview.py): the session's preset pins this stream's
                 # viewport now and on every later change, from the panel, a route or a tool.
                 unsubscribe = _follow_device(cdp)
@@ -246,6 +251,29 @@ def build_panel_data_router(cfg: dict | None):
                         recv.cancel()
                         break
                     msg = recv.result()
+                    if isinstance(msg, dict):
+                        kind = msg.get("t")
+                        if kind == "pick-mode":
+                            picking = msg.get("enabled") is True
+                            try:
+                                if picking:
+                                    await picker.prepare()  # Replay loaded maps before the first click.
+                                else:
+                                    await picker.disable()
+                            except (RuntimeError, ValueError):
+                                pass  # A click will retry setup and report any failure.
+                            continue
+                        click = picking and kind == "mouse" and msg.get("button", "left") == "left"
+                        if click and msg.get("action") == "up":
+                            continue
+                        if kind == "pick" or (click and msg.get("action") == "down"):
+                            try:
+                                reply = await picker.pick(float(msg["x"]), float(msg["y"]))
+                            except Exception:  # Bad point, detached node or expired Preview. Keep driving.
+                                reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
+                            await picks.put(reply)
+                            pending.set()
+                            continue
                     if isinstance(msg, dict) and msg.get("t") == "device":
                         # Through the session, so every open viewport follows (and a reconnect
                         # keeps it); the listener above applies it to this stream.
