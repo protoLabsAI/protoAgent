@@ -261,7 +261,7 @@ def _baseline(key, registry, root: Path):
     return scan, index, set(skipped), git
 
 
-def _finish(key, registry, project, root, baseline, saves, running):
+def _finish(key, registry, project, root, baseline, saves, running, pending):
     before, index, skipped, git = baseline
     after = _scan(root)
     head = _git_head(root)
@@ -323,26 +323,29 @@ def _finish(key, registry, project, root, baseline, saves, running):
         # A plain commit moves HEAD on the same branch but leaves the working files alone.
         commit = (git and head and len(git) == len(head) == 3 and git[0] == head[0] and git[2] == head[2])
         warnings.append(_GIT_COMMIT if commit and not changes else _GIT_MOVED)
-    turn_undo.record_command(key, registry, project, changes, warnings)
+    turn_undo.record_command(key, registry, project, changes, warnings, pending=pending)
 
 
 async def run(state, registry, project, command):
     """Run the approved shell call exactly once, even when the journal is unavailable."""
     try:
         key = turn_undo.turn_key(state)
-        workspace = registry.get(project)
     except Exception:
         log.warning("Could not identify command for undo", exc_info=True)
         key = None
     if not key:
         return await command()
     with observe_saves() as saves:
-        baseline = None
+        baseline = pending = None
         try:
+            workspace = registry.get(project)
             if workspace.write:
                 baseline = await asyncio.to_thread(_baseline, key, registry, workspace.root)
+                pending = await asyncio.to_thread(turn_undo.begin_command, key, registry, project)
         except Exception:
             log.warning("Could not prepare command undo", exc_info=True)
+        if pending is None:
+            turn_undo.note_unrecorded(state, "run_command", project, registry)
         result = None
         try:
             result = await command()
@@ -351,10 +354,10 @@ async def run(state, registry, project, command):
             running = result is None or getattr(result, "still_running", False)
             if baseline is not None:
                 try:
-                    await asyncio.to_thread(_finish, key, registry, project, workspace.root, baseline, saves, running)
+                    await asyncio.to_thread(_finish, key, registry, project, workspace.root, baseline, saves, running, pending)
                 except Exception:
                     log.warning("Could not record command for undo", exc_info=True)
-                    baseline = None
-            if baseline is None:
-                reason = turn_undo.COMMAND_RUNNING if running else ""
-                turn_undo.note_unrecorded(state, "run_command", project, registry, reason=reason)
+                    reason = turn_undo.COMMAND_RUNNING if running else ""
+                    turn_undo.note_unrecorded(state, "run_command", project, registry, reason=reason)
+            elif running:
+                turn_undo.note_unrecorded(state, "run_command", project, registry, reason=turn_undo.COMMAND_RUNNING)

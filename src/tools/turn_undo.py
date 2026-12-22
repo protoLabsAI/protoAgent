@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+from uuid import uuid4
 
 from infra.paths import atomic_write, instance_paths
 from tools.fs_view import MAX_RESPONSE_BYTES, open_regular
@@ -239,17 +240,39 @@ def _add_warning(warnings: list[dict], warning: dict) -> bool:
     return True
 
 
+def begin_command(key: tuple[str, str], registry: ProjectRegistry, project: str) -> str:
+    """Leave durable evidence of an unfinished command before the shell can write."""
+    pending = uuid4().hex
+    with _LOCK:
+        directory = _directory(*key, registry)
+        manifest = _current(directory, key[1], project)
+        manifest.setdefault("pending_commands", []).append(pending)
+        _prepare(directory)
+        _save(directory, manifest)
+        if not directory.exists():
+            raise OSError("Undo journal size limit reached.")
+    return pending
+
+
 def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str,
-                   changes: dict[str, dict], warnings: list[str]) -> None:
+                   changes: dict[str, dict], warnings: list[str], *, pending: str | None = None) -> None:
     """Merge a scan delta in one manifest write, preserving the first touch and any gaps."""
     session, turn = key
     with _LOCK:
         directory = _directory(session, turn, registry)
         manifest = _current(directory, turn, project)
+        # Retire only this command, atomically with its delta. Other commands can
+        # finish out of order, and a pruned manifest may have been recreated.
+        if pending in manifest.get("pending_commands", ()):
+            manifest["pending_commands"].remove(pending)
+            if not manifest["pending_commands"]:
+                del manifest["pending_commands"]
         for rel, delta in changes.items():
             token = _safe(project + "\0" + rel)
             entry = manifest["files"].setdefault(token, {"project": project, "path": rel})
             entry.pop("undone", None)
+            # Recompute eligibility from the merged entry, including earlier conflicts.
+            entry.pop("captured_during_command", None)
             # Only a delta that carries revisions can show an outside change between captures;
             # a reason-only delta has nothing to compare and must not invent a conflict.
             if delta.get("changed") or ("last_revision" in entry and "prior_revision" in delta
@@ -259,8 +282,6 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
                 continue
             if "reason" in delta:
                 entry["reason"] = delta["reason"]
-                # Not undoable now, so it will not be written back; don't list it as captured.
-                entry.pop("captured_during_command", None)
                 continue
             if "prior_revision" not in entry:
                 if digest := delta.get("blob"):
@@ -272,7 +293,7 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
                     entry["blob"] = digest
                 entry["prior_revision"] = delta["prior_revision"]
             entry["last_revision"] = delta["last_revision"]
-            if not delta.get("changed"):
+            if not entry.get("changed"):
                 entry["captured_during_command"] = True
         missed = [entry["path"] for entry in manifest["files"].values()
                   if entry["project"] == project and entry["path"] in changes and entry.get("reason")]
@@ -502,6 +523,8 @@ def record_write(
             if blocked:
                 entry["reason"] = blocked["reason"]
             prior = _capture(entry, path, target, content)
+            if entry.get("changed") or entry.get("reason"):
+                entry.pop("captured_during_command", None)
             if first and not entry.get("reason"):
                 before = _preview_before(project, registry.get(project).root)
     except Exception:
@@ -591,10 +614,13 @@ def _paths(manifest: dict) -> tuple[str, dict]:
 
 def _summary(manifest: dict) -> dict:
     project, files = _paths(manifest)
+    warnings = manifest["unrecorded"].copy()
+    if manifest.get("pending_commands"):
+        _add_warning(warnings, {"tool": "run_command", "reason": _REASONS["run_command"]})
     result = {
         "turn": manifest["turn"], "at": manifest["at"], "project": project,
         "paths": [], "not_undoable": [], "changed_during_turn": [], "captured_during_command": [],
-        "unrecorded": manifest["unrecorded"], "undone_paths": [],
+        "unrecorded": warnings, "undone_paths": [],
     }
     for path, entry in files.items():
         if entry.get("reason"):
@@ -603,7 +629,11 @@ def _summary(manifest: dict) -> dict:
             result["paths"].append(path)
         if entry.get("changed"):
             result["changed_during_turn"].append(path)
-        if entry.get("captured_during_command"):
+        # Older manifests and merged failure markers can still carry a stale
+        # capture flag. load_turn also passes these entries directly to restore.
+        if entry.get("changed") or entry.get("reason"):
+            entry.pop("captured_during_command", None)
+        elif entry.get("captured_during_command"):
             result["captured_during_command"].append(path)
         if entry.get("undone"):
             result["undone_paths"].append(path)

@@ -95,9 +95,28 @@ async def test_noop_warms_content_addressed_session_cache_and_only_stale_files_a
     assert ws.undo("third").ok and b.read_bytes() == b"same"
 
 
-async def test_save_during_command_is_a_sticky_conflict(ws, monkeypatch):
+async def test_command_is_incomplete_on_disk_until_its_own_capture_finishes(ws, monkeypatch):
+    async def outer():
+        # A restart here would lose any in-memory markers.
+        with monkeypatch.context() as patch:
+            patch.setattr(turn_undo, "_MEMORY", {})
+            row, = turn_undo.list_turns("s")
+            assert [w["tool"] for w in row["unrecorded"]] == ["run_command"]
+            await ws.run()
+            assert ws.undo().incomplete
+        return ShellResult(0, "", "")
+
+    await turn_capture.run(_state(), ws.registry, "p", outer)
+    assert not turn_undo.load_turn("s", "t")["unrecorded"]
+
+
+@pytest.mark.parametrize("prior_capture", [False, True])
+async def test_save_during_command_is_a_sticky_conflict(ws, monkeypatch, prior_capture):
     a = ws.root / "a"
     a.write_bytes(b"initial")
+    if prior_capture:
+        await ws.run("echo earlier>a")
+    base = revision(a, a.read_bytes().decode())
     started, finish = asyncio.Event(), asyncio.Event()
 
     async def slow(*args, **kwargs):
@@ -109,7 +128,7 @@ async def test_save_during_command_is_a_sticky_conflict(ws, monkeypatch):
     task = asyncio.create_task(ws.run())
     await asyncio.wait_for(started.wait(), 5)
     try:
-        save_document(ws.root, a, "mine", revision(a, "initial"))
+        save_document(ws.root, a, "mine", base)
     finally:
         finish.set()
         await task
@@ -117,6 +136,24 @@ async def test_save_during_command_is_a_sticky_conflict(ws, monkeypatch):
     assert row["changed_during_turn"] == ["a"] and not row["captured_during_command"]
     result = ws.undo()
     assert "during" in result.conflicts[0]["reason"] and a.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("writer", ["command", "direct"])
+async def test_revision_gap_revokes_command_capture_for_the_rest_of_the_turn(ws, writer):
+    a = ws.root / "a"
+    await ws.run("echo first>a")
+    save_document(ws.root, a, "mine", revision(a, a.read_bytes().decode()))
+    if writer == "command":
+        await ws.run("echo second>a")
+    else:
+        ws.tools["write_file"].invoke(dict(project="p", path="a", content="second", state=_state()))
+    row, = turn_undo.list_turns("s")
+    assert row["changed_during_turn"] == ["a"] and not row["captured_during_command"]
+
+    await ws.run("echo third>a")
+    result = ws.undo()
+    assert result.conflicts == [{"path": "a", "reason": "a changed during the turn."}]
+    assert not result.captured_during_command and b"third" in a.read_bytes()
 
 
 async def test_later_reason_only_delta_is_not_a_conflict_and_drops_captured(ws):

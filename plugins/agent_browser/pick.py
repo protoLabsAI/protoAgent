@@ -500,6 +500,9 @@ class Picker:
                   "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
         if screenshot is None:
             result["screenshot_error"] = "Picture missing: the screenshot could not be taken"
+        else:
+            # Chrome can paint again (e.g. the display woke): let pre-edit captures resume.
+            server.capture_unavailable = False
         return result
 
 
