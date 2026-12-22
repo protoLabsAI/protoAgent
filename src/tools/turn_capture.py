@@ -23,7 +23,6 @@ log = logging.getLogger(__name__)
 _MAX_ENTRIES = 25_000
 _SCAN_SECONDS = 1.0
 _COPY_BYTES = 32 * 1024 * 1024
-_RUNNING = "a command was still running after the turn and may change files later"
 
 # Only metadata lives here. A cache miss (including eviction or restart) costs a
 # bounded baseline read. Never reuse an index across sessions or project moves.
@@ -164,7 +163,7 @@ def _finish(key, registry, project, root, baseline, saves, running):
     after = _scan(root)
     warnings.extend(before.errors + after.errors)
     if running:
-        warnings.append(_RUNNING)
+        warnings.append(turn_undo.COMMAND_RUNNING)
     changes = {}
     # Saves can be invisible to a partial scan, or even restore the original stamp.
     saved_paths = {path.relative_to(root).as_posix() for path in saves.copy() if path.is_relative_to(root)}
@@ -219,19 +218,18 @@ async def run(state, registry, project, command):
                 baseline = await asyncio.to_thread(_baseline, key, registry, workspace.root)
         except Exception:
             log.warning("Could not prepare command undo", exc_info=True)
-        if baseline is None:
-            turn_undo.note_unrecorded(state, "run_command", project, registry)
         result = None
         try:
             result = await command()
             return result
         finally:
             running = result is None or getattr(result, "still_running", False)
-            try:
-                if baseline is not None:
+            if baseline is not None:
+                try:
                     await asyncio.to_thread(_finish, key, registry, project, workspace.root, baseline, saves, running)
-                elif running:
-                    turn_undo.note_unrecorded(state, "run_command", project, registry, reason=_RUNNING)
-            except Exception:
-                log.warning("Could not record command for undo", exc_info=True)
-                turn_undo.note_unrecorded(state, "run_command", project, registry, reason=_RUNNING if running else "")
+                except Exception:
+                    log.warning("Could not record command for undo", exc_info=True)
+                    baseline = None
+            if baseline is None:
+                reason = turn_undo.COMMAND_RUNNING if running else ""
+                turn_undo.note_unrecorded(state, "run_command", project, registry, reason=reason)

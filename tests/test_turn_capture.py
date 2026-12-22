@@ -206,6 +206,20 @@ async def test_failed_command_manifest_cannot_be_rebased_by_a_later_write(ws, mo
     assert result.incomplete and not result.restored and (ws.root / "a").read_bytes() == b"later"
 
 
+@pytest.mark.parametrize("outcomes", [(False,), (True,), (False, True), (True, False)])
+async def test_read_only_commands_keep_one_warning_per_turn(ws, outcomes):
+    ws.registry.get("p").write = False
+
+    async def command():
+        return ShellResult(0, "", "", still_running=running)
+
+    for running in outcomes:
+        await turn_capture.run(_state(), ws.registry, "p", command)
+    warning, = turn_undo.load_turn("s", "t")["unrecorded"]
+    assert warning["tool"] == "run_command"
+    assert ("still running" in warning["reason"]) == any(outcomes)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell background syntax")
 async def test_background_child_with_redirected_output_is_incomplete(ws):
     pid = int(await ws.run("sleep 60 >/dev/null 2>&1 & echo $!"))

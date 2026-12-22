@@ -34,6 +34,7 @@ _MAX_TURNS = 20
 _MAX_BYTES = 64 * 1024 * 1024
 _LOCK = threading.Lock()
 _ABSENT = "absent"
+COMMAND_RUNNING = "A command was still running after the turn and may change files later."
 _REASONS = {
     "run_command": "Commands run with run_command can change files that undo does not track.",
     "delegate_to": "Delegates can change files that undo does not track.",
@@ -215,6 +216,21 @@ def store_baselines(key: tuple[str, str], registry: ProjectRegistry, copies: dic
         return set(os.listdir(cache))
 
 
+def _add_warning(warnings: list[dict], warning: dict) -> bool:
+    """Prefer the running warning across commands, keeping all path and limit details."""
+    if warning in warnings:
+        return False
+    if warning["tool"] == "run_command":
+        generic = {"tool": "run_command", "reason": _REASONS["run_command"]}
+        running = {"tool": "run_command", "reason": COMMAND_RUNNING}
+        if warning == generic and running in warnings:
+            return False
+        if warning == running and generic in warnings:
+            warnings.remove(generic)
+    warnings.append(warning)
+    return True
+
+
 def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str,
                    changes: dict[str, dict], warnings: list[str]) -> None:
     """Merge a scan delta in one manifest write, preserving the first touch and any gaps."""
@@ -250,9 +266,7 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
         if missed:
             warnings.append("Command changes could not be captured: " + ", ".join(missed))
         for reason in warnings:
-            warning = {"tool": "run_command", "reason": reason}
-            if warning not in manifest["unrecorded"]:
-                manifest["unrecorded"].append(warning)
+            _add_warning(manifest["unrecorded"], {"tool": "run_command", "reason": reason})
         try:
             _prepare(directory)
             _save(directory, manifest)
@@ -334,8 +348,7 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
 def _merge(manifest: dict, marker: dict) -> dict:
     """Fold a failure marker in. Its paths stay excluded, whatever the disk says."""
     for warning in marker["unrecorded"]:
-        if warning not in manifest["unrecorded"]:
-            manifest["unrecorded"].append(warning)
+        _add_warning(manifest["unrecorded"], warning)
     for token, blocked in marker["files"].items():
         entry = manifest["files"].setdefault(token, dict(blocked))
         entry["reason"] = blocked["reason"]
@@ -463,8 +476,7 @@ def note_unrecorded(
         with _LOCK:
             directory = _directory(session, turn, registry)
             manifest = _current(directory, turn, project)
-            if warning not in manifest["unrecorded"]:
-                manifest["unrecorded"].append(warning)
+            if _add_warning(manifest["unrecorded"], warning):
                 _prepare(directory)
                 _save(directory, manifest)
     except Exception:
