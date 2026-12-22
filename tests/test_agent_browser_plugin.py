@@ -89,7 +89,7 @@ EXPECTED_TOOLS = {
 
 # The Workspace Preview tools (preview.py) register beside the browser toolset, not in it.
 PREVIEW_TOOLS = {"browser_preview_start", "browser_preview_status", "browser_preview_device",
-                 "browser_preview_stop"}
+                 "browser_preview_stop", "browser_preview_check"}
 REGISTERED_TOOLS = EXPECTED_TOOLS | PREVIEW_TOOLS
 # …and its gated session routes.
 PREVIEW_ROUTES = {"/preview", "/preview/project", "/preview/device", "/preview/command",
