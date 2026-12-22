@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage
 from graph.config import LangGraphConfig
 from operator_api.browse_routes import register_browse_routes
 from runtime.state import STATE
-from tools import turn_undo
+from tools import turn_restore, turn_undo
 from tools.code_workspace import revision, save_document
 from tools.fs_tools import build_fs_tools
 
@@ -79,9 +79,8 @@ def test_list_has_no_content_and_post_restores(ws, root):
     listed = ws.get("/api/fs/undo", params={"session": "s"})
     assert listed.status_code == 200
     row, = listed.json()["turns"]
-    assert set(row) == {
-        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn", "unrecorded", "undone_paths",
-    }
+    assert set(row) == {"turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
+                        "unrecorded", "undone_paths"}
     assert (row["turn"], row["project"], row["paths"], row["undone_paths"]) == ("t", "p", ["a.txt"], [])
     assert "secret original body" not in listed.text and "agent text" not in listed.text
 
@@ -119,8 +118,7 @@ def test_later_change_is_409_and_writes_nothing(ws, root):
 
     r = _undo(ws, turns=["t"])
     assert r.status_code == 409
-    detail = r.json()["detail"]
-    assert detail["conflicts"] == [{"path": "a", "reason": "a changed after the turn."}]
+    assert r.json()["detail"]["conflicts"] == [{"path": "a", "reason": "a changed after the turn."}]
     assert "operator" not in r.text.lower()
     assert a.read_bytes() == b"a later\n" and b.read_bytes() == b"b agent\n"
 
@@ -181,8 +179,6 @@ def test_partial_failure_reports_per_file_state(ws, root, monkeypatch):
     b.write_bytes(b"b before\n")
     ws.call("write_file", "a", content="a agent\n")
     ws.call("write_file", "b", content="b agent\n")
-    from tools import turn_restore
-
     real = turn_restore._write
 
     def flaky(plan):
@@ -209,40 +205,31 @@ def test_both_routes_404_when_code_pane_is_off(ws, root, monkeypatch):
     assert (root / "a").read_text() == "agent\n"
 
 
-def _two_projects(monkeypatch, root: Path, other: Path, *, q_write: bool):
-    cfg = LangGraphConfig(
-        filesystem_code_pane=True,
-        filesystem_projects=[
-            {"name": "p", "path": str(root), "write": True},
-            {"name": "q", "path": str(other), "write": True},
-        ],
-    )
-    monkeypatch.setattr(STATE, "graph_config", cfg, raising=False)
-    tools = {tool.name: tool for tool in build_fs_tools(cfg)}
+def _two_projects(monkeypatch, root: Path, tmp_path: Path):
+    """Projects p (root) and q (``other``); returns (other, write_file call, make-q-read-only)."""
+    other = tmp_path.resolve() / "other"
+    other.mkdir()
+
+    def configure(q_write: bool) -> LangGraphConfig:
+        cfg = LangGraphConfig(filesystem_code_pane=True, filesystem_projects=[
+            {"name": "p", "path": str(root), "write": True}, {"name": "q", "path": str(other), "write": q_write},
+        ])
+        monkeypatch.setattr(STATE, "graph_config", cfg, raising=False)
+        return cfg
+
+    write = {tool.name: tool for tool in build_fs_tools(configure(True))}["write_file"]
 
     def call(project, path, turn, content):
         state = {"session_id": "s", "messages": [HumanMessage("edit", id=turn)]}
-        tools["write_file"].invoke({"project": project, "path": path, "state": state, "content": content})
+        write.invoke({"project": project, "path": path, "state": state, "content": content})
 
-    def lock_q():
-        frozen = LangGraphConfig(
-            filesystem_code_pane=True,
-            filesystem_projects=[
-                {"name": "p", "path": str(root), "write": True},
-                {"name": "q", "path": str(other), "write": q_write},
-            ],
-        )
-        monkeypatch.setattr(STATE, "graph_config", frozen, raising=False)
-
-    return call, lock_q
+    return other, call, lambda: configure(False)
 
 
 def test_read_only_check_follows_the_paths_selection(ws, root, tmp_path, monkeypatch):
-    other = tmp_path.resolve() / "other"
-    other.mkdir()
+    other, call, lock_q = _two_projects(monkeypatch, root, tmp_path)
     (root / "a").write_bytes(b"a before\n")
     (other / "b").write_bytes(b"b before\n")
-    call, lock_q = _two_projects(monkeypatch, root, other, q_write=False)
     call("p", "a", "t", "a agent\n")
     call("q", "b", "t", "b agent\n")
     lock_q()
@@ -252,18 +239,14 @@ def test_read_only_check_follows_the_paths_selection(ws, root, tmp_path, monkeyp
     assert (root / "a").read_bytes() == b"a agent\n" and (other / "b").read_bytes() == b"b agent\n"
 
     only_p = _undo(ws, turns=["t"], paths=["p/a"])
-    assert only_p.status_code == 200, only_p.text
-    assert only_p.json()["restored"] == ["p/a"]
+    assert only_p.status_code == 200 and only_p.json()["restored"] == ["p/a"], only_p.text
     assert (root / "a").read_bytes() == b"a before\n" and (other / "b").read_bytes() == b"b agent\n"
 
 
 def test_non_contiguous_range_is_400_even_when_read_only(ws, root, tmp_path, monkeypatch):
-    other = tmp_path.resolve() / "other"
-    other.mkdir()
-    call, lock_q = _two_projects(monkeypatch, root, other, q_write=False)
-    call("q", "b", "1", "one\n")
-    call("q", "b", "2", "two\n")
-    call("q", "b", "3", "three\n")
+    other, call, lock_q = _two_projects(monkeypatch, root, tmp_path)
+    for turn, text in (("1", "one\n"), ("2", "two\n"), ("3", "three\n")):
+        call("q", "b", turn, text)
     lock_q()
 
     r = _undo(ws, turns=["3", "1"])
