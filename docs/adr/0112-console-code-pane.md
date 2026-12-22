@@ -400,8 +400,8 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   are put back to the bytes they held a moment before. When a rollback fails too, each file is
   reported as restored, rolled back or unknown by re-reading the disk. A partial restore is
   never reported as success, and only files really restored are marked undone.
-- **`incomplete: true`.** A turn that ran writers the journal does not track
-  (`run_command`, delegates, `execute_code`, plugin devkit writes, coder solves, workflow runs)
+- **`incomplete: true`.** A turn that ran writers the journal could not track
+  (uncaptured commands, delegates, `execute_code`, plugin devkit writes, coder solves, workflow runs)
   or that failed to record a path is incomplete, with a reason per writer. Undo still restores
   what it recorded but never claims the whole turn was undone.
 - **`run_command` capture (bd-kta.18).** `tools/turn_capture.py` stat-scans the project
@@ -440,10 +440,14 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
 - **Routes** (behind the code pane toolset, 404 `disabled` when it is off; errors are
   `{code, reason}`):
   - `GET /api/fs/undo?session=<id>` → `{session, turns}`, newest first, each
-    `{turn, at, project, paths, not_undoable, changed_during_turn, unrecorded, undone_paths}`.
-    Never file content.
+    `{turn, at, project, paths, not_undoable, changed_during_turn, captured_during_command, unrecorded, undone_paths}`.
+    The console can show `captured_during_command` before undo because an outside editor's
+    changes during a command are indistinguishable from the command's own edits. The
+    listing never includes file content.
   - `POST /api/fs/undo` `{session, turns: [newest first, contiguous], paths?}` → 200
-    `{restored, not_restored, incomplete, incomplete_reasons, already_undone, message}`;
+    `{restored, not_restored, captured_during_command, incomplete, incomplete_reasons, already_undone, message}`.
+    Here `captured_during_command` lists only selected command captures still pending
+    at the start of this restore. Errors include
     409 `turn_running` (`{code, error}`) while a turn runs in the session; 409 `conflict`
     with `conflicts: [{path, reason}]` and nothing changed; 403 `read_only`
     when a project holding a file this request would restore (the `paths` selection, or
@@ -451,10 +455,11 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
     404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a
     malformed body or a range that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
     (`restored`, `rolled_back`, `unknown`, `not_restored`).
-- **Scope limits.** Undo covers the agent's own file-tool edits only: operator saves are not
-  journaled, and undo performs no Git operations (no checkout, reset or stash).
+- **Scope limits.** Undo covers direct file-tool edits and captured command changes.
+  Code pane saves are never restored as agent edits, and undo performs no Git operations
+  (no checkout, reset or stash).
 - **Layering.** `operator_api` may import `tools`; `graph` must not import `operator_api`.
-- **Revisit trigger.** When `run_command` or delegate writes are captured (bd-kta.18),
+- **Revisit trigger.** When delegate writes are captured,
   revisit `incomplete` and the chain rule for those writers.
 
 ## Amendment — Workspace Preview, pick and variations (2026-12-22) {#workspace-preview}
