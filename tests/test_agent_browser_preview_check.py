@@ -1,7 +1,9 @@
 """Preview checks through the registered tool, agent writers, and private undo journal."""
 
+import asyncio
 import base64
 import os
+import time
 import stat
 from io import BytesIO
 from pathlib import Path
@@ -43,6 +45,8 @@ class Page:
         self.loading = False
         self.captures = []
         self.redirect = None
+        self.hang = False
+        self.calls = 0
 
     async def __aenter__(self):
         return self
@@ -51,6 +55,7 @@ class Page:
         pass
 
     async def call(self, method, **params):
+        self.calls += 1
         if method == "Page.getFrameTree":
             frame = {"url": self.url, "loaderId": str(self.loader)}
             if self.loading:
@@ -64,6 +69,8 @@ class Page:
         if method == "Runtime.evaluate":
             return {"result": {"value": True}}
         if method == "Page.captureScreenshot":
+            if self.hang:  # e.g. the Mac's display is asleep: Chrome never answers.
+                await asyncio.Event().wait()
             self.captures.append(self.loader)
             return {"data": _jpeg(self.file.read_text())}
         raise AssertionError(method)
@@ -107,7 +114,8 @@ def app(tmp_path, monkeypatch):
         return await tools["browser_preview_check"].ainvoke({"state": state})
 
     try:
-        yield SimpleNamespace(page=page, state=state, bus=bus, write=write, check=check, tools=tools)
+        yield SimpleNamespace(page=page, state=state, bus=bus, write=write, check=check, tools=tools,
+                              manager=manager, root=root, reg=reg)
     finally:
         manager.bind_project("")
 
@@ -208,3 +216,77 @@ async def test_missing_baseline_never_becomes_an_after_or_breaks_undo(app):
     assert (await app.check()).startswith("Error")
     assert app.page.captures == [0]
     assert turn_undo.load_turn("chat", "one")["files"]["color"]["prior"] == b"red"
+
+
+def _before(app):
+    return app.reg.services["agent_browser.preview_before"]
+
+
+@pytest.fixture
+def asleep(app, monkeypatch):
+    monkeypatch.setattr(pkg.preview_check, "_BEFORE_TIMEOUT", 0.2)
+    app.page.hang = True
+    return app
+
+
+async def test_capture_timeout_marks_server_and_later_edits_skip_the_browser(asleep):
+    app = asleep
+    server = app.manager.server
+    await app.write()
+    assert server.capture_unavailable and app.page.captures == []
+    calls = app.page.calls
+    started = time.monotonic()
+    assert await asyncio.to_thread(_before(app), "app", app.root) is None
+    assert time.monotonic() - started < 0.1
+    assert app.page.calls == calls
+    # No before picture this turn: the check explains why instead of "no eligible pair".
+    assert await app.check() == pkg.preview_check._ASLEEP
+
+
+async def test_check_capture_timeout_says_display_may_be_asleep(app, monkeypatch):
+    await app.write()
+    app.page.hang = True
+    monkeypatch.setattr(pkg.preview_check, "_CHECK_TIMEOUT", 0.3)
+    assert await app.check() == pkg.preview_check._ASLEEP
+    assert not app.manager.server.capture_unavailable
+    # Other failures keep their messages when no capture is involved.
+    app.page.hang = False
+    app.page.url = "https://other.invalid/"
+    assert (await app.check()).startswith("Error: could not verify")
+
+
+async def test_successful_check_capture_clears_the_mark(app):
+    server = app.manager.server
+    await app.write()
+    server.capture_unavailable = True
+    await app.write("green")
+    assert parse_multimodal_result(await app.check())
+    assert not server.capture_unavailable
+    assert await asyncio.to_thread(_before(app), "app", app.root) is not None
+
+
+async def test_cleared_mark_after_pick_resumes_before_capture(asleep):
+    app = asleep
+    await app.write()
+    server = app.manager.server
+    assert server.capture_unavailable
+    app.page.hang = False
+    captures = list(app.page.captures)
+    server.capture_unavailable = False  # what a successful pick screenshot does (test_agent_browser_pick)
+    assert await asyncio.to_thread(_before(app), "app", app.root) is not None
+    assert app.page.captures == [*captures, 0]
+
+
+async def test_new_dev_server_instance_ignores_an_older_servers_mark(asleep):
+    app = asleep
+    await app.write()
+    old = app.manager.server
+    assert old.capture_unavailable
+    app.manager.stop()
+    new = app.manager.start("app", app.root, pkg.preview.DevCommand("vite", ("vite",), "vite", URL), "approve")
+    new.started_at = old.started_at + 1
+    new.url_seen.set()
+    assert new is not old and not new.capture_unavailable
+    app.page.hang = False
+    assert await asyncio.to_thread(_before(app), "app", app.root) is not None
+    assert old.capture_unavailable

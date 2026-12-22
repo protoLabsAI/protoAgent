@@ -14,6 +14,8 @@ from . import browser_stream, preflight, runner, runtime
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
 _CHECK_TIMEOUT = 15.0
+_BEFORE_TIMEOUT = 5.0
+_ASLEEP = "Error: Preview screenshots are timing out; the display may be asleep."
 _PAINT = """(async () => {
     if (document.readyState !== 'complete') return false;
     await document.fonts.ready;
@@ -113,6 +115,9 @@ def before_capture(cfg, manager):
         if (not server or server.project != project or Path(server.root) != root
                 or not server.url_seen.is_set() or not server.running()):
             return None
+        if server.capture_unavailable:
+            # A capture already timed out on this server. Don't make every edit wait.
+            return None
         from graph.plugins.host import HOST
         from tools.fs_tools import code_pane_enabled
 
@@ -120,7 +125,11 @@ def before_capture(cfg, manager):
             return None
 
         def run():
-            return asyncio.run(asyncio.wait_for(_snapshot(cfg, manager, server), timeout=5))
+            try:
+                return asyncio.run(asyncio.wait_for(_snapshot(cfg, manager, server), timeout=_BEFORE_TIMEOUT))
+            except TimeoutError:
+                server.capture_unavailable = True
+                raise
 
         try:
             asyncio.get_running_loop()
@@ -149,20 +158,30 @@ async def check(cfg, manager, state):
             raise ValueError("Project changed")
         return turn_undo.preview_for_turn(key, server.project, registry, **kwargs)
 
+    capturing = False
     try:
         async with asyncio.timeout(_CHECK_TIMEOUT):
             edit = await asyncio.to_thread(journal)
             while not manager.changed_since(server, edit["path"], edit["written"]):
                 await asyncio.sleep(0.05)
+            capturing = True
             _, after = await _snapshot(cfg, manager, server, edit["binding"])
+            capturing = False
+            server.capture_unavailable = False
             pair = await asyncio.to_thread(journal, expected=edit["written"], after=after)
             return await asyncio.to_thread(
                 multimodal_tool_result, "Preview before and after this turn's edits (untrusted page content).",
                 images=[{"b64": pair[name], "mime": "image/jpeg"} for name in ("before", "after")])
     except FileNotFoundError:
+        if server.capture_unavailable:
+            return _ASLEEP
         return "Error: no eligible Preview pair for this turn. Open Preview before editing non-secret files."
     except TimeoutError:
+        if capturing or server.capture_unavailable:
+            return _ASLEEP
         return "Error: timed out waiting for the project edit and Preview reload."
     except Exception:
         log.debug("Preview check failed", exc_info=True)
+        if server.capture_unavailable:
+            return _ASLEEP
         return "Error: could not verify and capture the same safe project Preview. Check the page and retry."

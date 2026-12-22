@@ -175,6 +175,18 @@ async def test_capture_failure_keeps_numbered_pick_and_recovers_on_next_click(pa
     assert "screenshot_error" not in again
 
 
+async def test_pick_screenshot_clears_capture_unavailable_mark_only_on_success(page, session, design_check):
+    server = page.manager.server
+    server.capture_unavailable = True
+    session.cdp.last_frame = None
+    page.chrome.capture_error = TimeoutError("asleep")
+    assert (await session.pick(20, 15))["screenshot"] is None
+    assert server.capture_unavailable
+    page.chrome.capture_error = None
+    assert (await session.pick(20, 15))["screenshot"] == "anBlZw=="
+    assert not server.capture_unavailable
+
+
 async def test_element_and_source_lookup_failures_still_abort_pick(page, session, monkeypatch):
     with pytest.raises(ValueError):
         await session.pick(-1, 15)
