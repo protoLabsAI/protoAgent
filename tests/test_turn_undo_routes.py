@@ -1,8 +1,4 @@
-"""``GET/POST /api/fs/undo`` — per-turn undo of agent edits over the operator API (ADR 0112).
-
-Real agent file tools write real temp files into the real journal; the routes list and
-restore them through a real FastAPI app.
-"""
+"""``GET/POST /api/fs/undo`` (ADR 0112): real file tools journal real files; a real app lists and restores them."""
 
 from __future__ import annotations
 
@@ -84,6 +80,9 @@ def test_list_has_no_content_and_post_restores(ws, root):
     assert (row["turn"], row["project"], row["paths"], row["undone_paths"]) == ("t", "p", ["a.txt"], [])
     assert "secret original body" not in listed.text and "agent text" not in listed.text
 
+    missing = _undo(ws, turns=["nope"])
+    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "unknown_turn"
+    assert a.read_bytes() == b"agent text\n"
     done = _undo(ws, turns=["t"])
     assert done.status_code == 200, done.text
     body = done.json()
@@ -129,13 +128,6 @@ def test_later_change_is_409_and_writes_nothing(ws, root):
     assert b.read_bytes() == b"b before\n" and a.read_bytes() == b"a later\n"
 
 
-def test_unknown_turn_is_404(ws, root):
-    ws.call("write_file", "a", content="x\n")
-    r = _undo(ws, turns=["nope"])
-    assert r.status_code == 404 and r.json()["detail"]["code"] == "unknown_turn"
-    assert (root / "a").read_text() == "x\n"
-
-
 def test_read_only_project_is_403_with_nothing_written(ws, root, monkeypatch):
     a = root / "a"
     a.write_bytes(b"before\n")
@@ -160,13 +152,8 @@ def test_run_command_turn_is_incomplete_with_reason(ws, root):
 
 
 @pytest.mark.parametrize("payload", [
-    {"session": "s"},
-    {"session": "", "turns": ["t"]},
-    {"session": "s", "turns": "t"},
-    {"session": "s", "turns": []},
-    {"session": "s", "turns": ["t"], "paths": "a"},
-    {"session": "s", "turns": ["t", "t"]},
-    ["not", "an", "object"],
+    {"session": "s"}, {"session": "", "turns": ["t"]}, {"session": "s", "turns": "t"}, {"session": "s", "turns": []},
+    {"session": "s", "turns": ["t"], "paths": "a"}, {"session": "s", "turns": ["t", "t"]}, ["not", "an", "object"],
 ])
 def test_malformed_body_is_400(ws, payload):
     r = ws.post("/api/fs/undo", json=payload)
@@ -188,9 +175,8 @@ def test_partial_failure_reports_per_file_state(ws, root, monkeypatch):
 
     monkeypatch.setattr(turn_restore, "_write", flaky)
     r = _undo(ws, turns=["t"])
-    assert r.status_code == 500
     detail = r.json()["detail"]
-    assert detail["code"] == "partial_failure" and detail["restored"] == []
+    assert r.status_code == 500 and detail["code"] == "partial_failure" and detail["restored"] == []
     assert sorted(detail["rolled_back"]) == ["a", "b"] and detail["unknown"] == []
     assert a.read_bytes() == b"a agent\n" and b.read_bytes() == b"b agent\n"
 
@@ -259,9 +245,7 @@ def test_corrupt_snapshot_is_404(ws, root):
 
     (root / "a").write_bytes(b"before\n")
     ws.call("write_file", "a", content="agent\n")
-    snapshot = turn_undo._directory("s", "t") / turn_undo._safe("p\0a")
-    assert snapshot.is_file()
-    snapshot.write_bytes(b"x" * (MAX_RESPONSE_BYTES + 1))
+    (turn_undo._directory("s", "t") / turn_undo._safe("p\0a")).write_bytes(b"x" * (MAX_RESPONSE_BYTES + 1))
 
     r = _undo(ws, turns=["t"])
     assert r.status_code == 404 and r.json()["detail"]["code"] == "unknown_turn"
@@ -277,30 +261,14 @@ def test_undo_is_refused_while_a_turn_runs_in_that_session(ws, root):
     assert turn_activity.begin("s")
     try:
         busy = _undo(ws, turns=["t"])
-        assert busy.status_code == 409
-        assert busy.json()["detail"] == {
-            "code": "turn_running",
-            "error": "Engineer is still working in this session. Undo when the turn ends.",
-            "reason": "Engineer is still working in this session. Undo when the turn ends.",
-        }
+        msg = "Engineer is still working in this session. Undo when the turn ends."
+        assert busy.status_code == 409 and busy.json()["detail"] == {"code": "turn_running", "error": msg, "reason": msg}
         assert a.read_bytes() == b"agent\n"
-        listed = ws.get("/api/fs/undo", params={"session": "s"})  # GET stays allowed mid-turn
-        assert listed.status_code == 200 and listed.json()["turns"][0]["undone_paths"] == []
+        assert ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"][0]["undone_paths"] == []  # GET ok
     finally:
         turn_activity.end("s")
 
-    done = _undo(ws, turns=["t"])
-    assert done.status_code == 200 and done.json()["restored"] == ["a"]
-    assert a.read_bytes() == b"before\n"
-
-
-def test_a_turn_in_another_session_does_not_block_undo(ws, root):
-    from runtime import turn_activity
-
-    a = root / "a"
-    a.write_bytes(b"before\n")
-    ws.call("write_file", "a", content="agent\n")
-    turn_activity.begin("other")
+    turn_activity.begin("other")  # that turn ended; a turn in another session does not block
     try:
         done = _undo(ws, turns=["t"])
     finally:
