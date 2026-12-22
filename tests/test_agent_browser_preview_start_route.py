@@ -106,9 +106,8 @@ def test_command_shows_every_script_the_package_manager_runs(rig):
     client, root, _, calls = rig
     scripts = {"predev": "node gen.js", "dev": "vite --port 5100", "postdev": "echo done", "build": "vite build"}
     (root / "package.json").write_text(json.dumps({"scripts": scripts}))
-    assert client.get(BASE + "/command").json()["scripts"] == {
-        "predev": "node gen.js", "dev": "vite --port 5100", "postdev": "echo done",
-    }
+    scripts.pop("build")
+    assert client.get(BASE + "/command").json()["scripts"] == scripts
     assert calls == []
 
 
@@ -152,9 +151,8 @@ def test_only_verified_operators_may_start(rig, caller, delegation_env, monkeypa
         headers[delegation_env.DELEGATION_HEADER] = _delegation(delegation_env, now=time.time() - 3600)
     elif caller == "replayed":
         token = _delegation(delegation_env)
-        delegation_env.redeem_delegation(
-            token, audience="member", method="POST", context=BASE + "/start", operation="http-request",
-        )
+        delegation_env.redeem_delegation(token, audience="member", method="POST", context=BASE + "/start",
+                                         operation="http-request")
         headers[delegation_env.DELEGATION_HEADER] = token
     elif caller == "other-member":
         headers[delegation_env.DELEGATION_HEADER] = _delegation(delegation_env, audience="someone-else")
@@ -170,15 +168,6 @@ def test_only_verified_operators_may_start(rig, caller, delegation_env, monkeypa
         assert client.get(BASE + "/command", headers=headers).status_code == 403
     assert client.post(BASE + "/start", headers=headers, json=shown).status_code == 403
     assert calls == []
-
-
-def test_a_verified_delegation_starts_on_the_member(rig, delegation_env, monkeypatch):
-    client, root, _, calls = rig
-    monkeypatch.setenv("PROTOAGENT_FLEET_MEMBER_SLUG", "member")
-    shown = _approval(client)
-    headers = {"Authorization": "Bearer fleet", delegation_env.DELEGATION_HEADER: _delegation(delegation_env)}
-    assert client.post(BASE + "/start", headers=headers, json=shown).status_code == 200
-    assert calls == [(("npm", "run", "dev"), root)]
 
 
 def test_operator_starts_a_member_preview_through_the_real_fleet_proxy(rig, delegation_env, monkeypatch):
