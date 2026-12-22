@@ -76,7 +76,7 @@ def test_list_has_no_content_and_post_restores(ws, root):
     assert listed.status_code == 200
     row, = listed.json()["turns"]
     assert set(row) == {"turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-                        "captured_during_command", "unrecorded", "undone_paths"}
+                        "captured_during_command", "unrecorded", "undone_paths", "redoable"}
     assert row["captured_during_command"] == []
     assert (row["turn"], row["project"], row["paths"], row["undone_paths"]) == ("t", "p", ["a.txt"], [])
     assert "secret original body" not in listed.text and "agent text" not in listed.text

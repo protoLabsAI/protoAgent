@@ -63,6 +63,8 @@ class UndoResult:
     error: str | None = None
     message: str = ""
     captured_during_command: list[str] = field(default_factory=list)
+    #: ``[{path, reason}]`` — undone files whose replaced bytes could not be saved for redo.
+    not_redoable: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -84,14 +86,23 @@ class _Plan:
     captured: bool
     path: Path | None = None
     saved: str | None = None  # text on disk before writing (None = absent)
+    #: Redo only: the (record turn, token) pairs this redo consumes.
+    records: list[tuple[str, str]] = field(default_factory=list)
 
 
 class _Failure(Exception):
     pass
 
 
-def _changed(path: str, when: str = "after") -> dict:
-    return {"path": path, "reason": f"{path} changed {when} the turn."}
+class RedoExpired(Exception):
+    """Every redo record of the requested turns expired with a new message (409 redo_expired)."""
+
+
+REDO_EXPIRED = "Redo is no longer offered: a new message was sent after the undo."
+
+
+def _changed(path: str, when: str = "after", what: str = "the turn") -> dict:
+    return {"path": path, "reason": f"{path} changed {when} {what}."}
 
 
 def _range(session: str, turns: list[str]) -> list[dict]:
@@ -309,10 +320,46 @@ def undo(
         registry = live_project_registry()
     candidates, blocked, conflicts, reasons = _plans(loaded)
     result = UndoResult(incomplete=bool(reasons), incomplete_reasons=reasons)
+    pending = _choose(candidates, blocked, paths, registry, result, conflicts,
+                      unknown="was not changed by these turns", since="the turn")
+    newest = loaded[0]["turn"]
 
+    def prepare(plans: list[_Plan]) -> None:
+        # Save the bytes this undo replaces as its redo record, before anything is written.
+        items = [{
+            "name": plan.display, "project": plan.project, "path": plan.rel, "wrote": plan.target_revision,
+            "saved": plan.expected, "text": plan.saved, "marks": plan.marks,
+        } for plan in plans]
+        missed = turn_undo.save_redo(session, newest, items, registry)
+        result.not_redoable = [{"path": name, "reason": reason} for name, reason in sorted(missed.items())]
+
+    def finish(done: list[_Plan], plans: list[_Plan]) -> None:
+        _mark(session, done)
+        # A file this undo did not restore has nothing to redo.
+        left = [_record_token(plan) for plan in plans if plan not in done]
+        if left:
+            try:
+                turn_undo.drop_redo(session, newest, left)
+            except Exception:
+                log.warning("Could not drop redo records", exc_info=True)
+        names = {plan.display for plan in done}
+        result.not_redoable = [row for row in result.not_redoable if row["path"] in names]
+
+    return _apply(session, pending, conflicts, result, prepare=prepare, finish=finish)
+
+
+def _record_token(plan: _Plan) -> str:
+    return turn_undo._safe(plan.project + "\0" + plan.rel)
+
+
+def _choose(
+    candidates: dict[str, _Plan], blocked: dict[str, str], paths: list[str] | None, registry: ProjectRegistry,
+    result: UndoResult, conflicts: list[dict], *, unknown: str, since: str,
+) -> list[_Plan]:
+    """Select ``paths`` (default all), report the rest, and collect every path's conflicts."""
     selected = set(candidates) if paths is None else set(paths)
     for name in sorted(selected - set(candidates) - set(blocked)):
-        result.not_restored.append({"path": name, "reason": f"{name} was not changed by these turns."})
+        result.not_restored.append({"path": name, "reason": f"{name} {unknown}."})
     for name, reason in sorted(blocked.items()):
         result.not_restored.append({"path": name, "reason": f"{name} could not be undone: {reason}"})
     for name in sorted(set(candidates) - selected):
@@ -337,12 +384,12 @@ def undo(
         if conflict is None:
             try:
                 if _disk(plan.path)[0] != plan.expected:
-                    conflict = _changed(plan.display)
+                    conflict = _changed(plan.display, what=since)
             except OSError:
                 conflict = {"path": plan.display, "reason": f"{plan.display} could not be read safely."}
         if conflict:
             conflicts.append(conflict)
-    return _apply(session, pending, conflicts, result)
+    return pending
 
 
 def read_only_projects(
@@ -354,6 +401,10 @@ def read_only_projects(
     caller can refuse the whole request before anything is written. Writes nothing.
     """
     candidates, _, _, _ = _plans(_range(session, list(turns)))
+    return _read_only(candidates, paths, registry)
+
+
+def _read_only(candidates: dict[str, _Plan], paths: list[str] | None, registry: ProjectRegistry) -> list[str]:
     selected = set(candidates) if paths is None else set(paths)
     names: set[str] = set()
     for name in selected & set(candidates):
@@ -380,13 +431,19 @@ def _split(conflicts: list[dict], pending: list[_Plan], result: UndoResult) -> l
     return mine
 
 
-def _apply(session: str, pending: list[_Plan], conflicts: list[dict], result: UndoResult) -> UndoResult:
+def _apply(
+    session: str, pending: list[_Plan], conflicts: list[dict], result: UndoResult, *,
+    since: str = "the turn", prepare=None, finish=None, nothing: str = "Nothing to undo.",
+) -> UndoResult:
+    """The one write path for undo and redo. ``prepare(pending)`` runs under the locks after
+    the re-check, before any write; ``finish(done, pending)`` gets the files really restored."""
     result.conflicts = _split(conflicts, pending, result)
+    unchanged = f"Nothing was restored: files changed {'after' if since == 'the undo' else 'since'} {since}."
     if result.conflicts:
-        result.message = "Nothing was restored: files changed since the turn."
+        result.message = unchanged
         return result
     if not pending:
-        result.message = "Already undone; nothing changed." if result.already_undone else "Nothing to undo."
+        result.message = "Already undone; nothing changed." if result.already_undone else nothing
         return result
 
     pending.sort(key=lambda plan: str(plan.path))
@@ -401,12 +458,14 @@ def _apply(session: str, pending: list[_Plan], conflicts: list[dict], result: Un
                 result.conflicts.append({"path": plan.display, "reason": f"{plan.display} could not be read safely."})
                 continue
             if current != plan.expected:
-                result.conflicts.append(_changed(plan.display))
+                result.conflicts.append(_changed(plan.display, what=since))
                 continue
             plan.saved = None if current == _ABSENT else text
         if result.conflicts:
-            result.message = "Nothing was restored: files changed since the turn."
+            result.message = unchanged
             return result
+        if prepare is not None:
+            prepare(pending)
 
         touched: list[_Plan] = []
         for plan in pending:
@@ -432,7 +491,120 @@ def _apply(session: str, pending: list[_Plan], conflicts: list[dict], result: Un
                     result.not_restored.append({"path": plan.display, "reason": f"{plan.display} was left as it was."})
             done = [plan for plan in touched if plan.display in result.restored]
             result.message = "Undo failed part way; see rolled_back and unknown."
-    if done:
+    if finish is not None:
+        finish(done, pending)
+    elif done:
         _mark(session, done)
     _publish(touched)
     return result
+
+
+# ── redo (the inverse of one or more undos, offered until the next message) ────────────
+
+
+def _redo_plans(session: str, turns: list[str]) -> tuple[dict[str, _Plan], list[dict]]:
+    """Chain each path's redo records, latest undo first: (plans, conflicts).
+
+    Raises ValueError for a range that isn't journaled, records undone together with turns
+    outside ``turns``, or a later undo of the same file that must be redone first; and
+    RedoExpired when the turns' records expired with a new message.
+    """
+    _range(session, turns)  # same journal validation as undo: known, contiguous, newest first
+    records, expired = turn_undo.load_redo(session)
+    requested = set(turns)
+    gathered = [record for record in records if {mark[0] for mark in record["marks"]} & requested]
+    for record in gathered:
+        outside = sorted({mark[0] for mark in record["marks"]} - requested)
+        if outside:
+            raise ValueError(f"Redo turn {outside[0]!r} too: those turns were undone together.")
+    if not gathered:
+        if requested & expired:
+            raise RedoExpired(REDO_EXPIRED)
+        return {}, []
+    chains: dict[tuple[str, str], list[dict]] = {}
+    for record in gathered:
+        chains.setdefault((record["project"], record["path"]), []).append(record)
+    for record in records:
+        chain = chains.get((record["project"], record["path"]))
+        if chain and record not in chain and record["seq"] > min(item["seq"] for item in chain):
+            raise ValueError(f"Redo turn {record['marks'][0][0]!r} first: redo runs in reverse order of the undos.")
+
+    single = len({key[0] for key in chains}) <= 1
+    plans: dict[str, _Plan] = {}
+    conflicts: list[dict] = []
+    for key, chain in chains.items():
+        chain.sort(key=lambda item: item["seq"], reverse=True)  # latest undo first
+        shown = key[1] if single else quote(key[0], safe="") + "/" + key[1]
+        if any(newer["saved"] != older["wrote"] for newer, older in zip(chain, chain[1:])):
+            conflicts.append(_changed(shown, what="the undo"))
+        oldest = chain[-1]
+        marks: list[tuple[str, str]] = []
+        for record in chain:
+            marks.extend((turn, local) for turn, local in record["marks"] if (turn, local) not in marks)
+        prior = oldest["data"]
+        plans[shown] = _Plan(
+            key=key, display=shown, project=key[0], rel=key[1], marks=marks, captured=False, done=False,
+            expected=chain[0]["wrote"], target_revision=oldest["saved"],
+            # A stored copy that can't be read is refused by _resolve as missing.
+            prior=prior if oldest["stored"] else None,
+            records=[(record["turn"], record["token"]) for record in chain],
+        )
+    return plans, conflicts
+
+
+def redo(
+    session: str, turns: list[str], paths: list[str] | None = None, *, registry: ProjectRegistry | None = None,
+) -> UndoResult:
+    """Put back what an undo of ``turns`` replaced, if every file still holds what undo wrote.
+
+    Same selection, locking, pinned writes, rollback and reporting as ``undo``; a file that
+    changed after the undo is a conflict ("<path> changed after the undo") and nothing is
+    written. Redone paths are no longer undone, so the turn can be undone again. Raises
+    ValueError like ``undo`` and RedoExpired after a new message in the session.
+    """
+    turns = list(turns)
+    candidates, conflicts = _redo_plans(session, turns)
+    if registry is None:
+        from tools.fs_tools import live_project_registry
+
+        registry = live_project_registry()
+    result = UndoResult()
+    pending = _choose(candidates, {}, paths, registry, result, conflicts,
+                      unknown="has nothing to redo in these turns", since="the undo")
+    # Undone files whose replaced bytes the undo could not save stay undone; say so.
+    for row in turn_undo.list_turns(session):
+        if row["turn"] not in turns:
+            continue
+        for name in row["undone_paths"]:
+            if name not in candidates and (paths is None or name in paths):
+                result.not_restored = [item for item in result.not_restored if item["path"] != name]
+                result.not_restored.append({"path": name, "reason": f"{name} can't be redone: the undo could not save its bytes."})
+
+    def finish(done: list[_Plan], _plans: list[_Plan]) -> None:
+        by_turn: dict[str, list[str]] = {}
+        consumed: dict[str, list[str]] = {}
+        for plan in done:
+            for turn, local in plan.marks:
+                by_turn.setdefault(turn, []).append(local)
+            for turn, token in plan.records:
+                consumed.setdefault(turn, []).append(token)
+        for turn, locals_ in by_turn.items():
+            try:
+                turn_undo.mark_redone(session, turn, locals_)
+            except Exception:
+                log.warning("Could not clear undone paths in turn journal", exc_info=True)
+        for turn, tokens in consumed.items():
+            try:
+                turn_undo.drop_redo(session, turn, tokens)
+            except Exception:
+                log.warning("Could not drop consumed redo records", exc_info=True)
+
+    return _apply(session, pending, conflicts, result, since="the undo", finish=finish, nothing="Nothing to redo.")
+
+
+def read_only_redo_projects(
+    session: str, turns: list[str], paths: list[str] | None = None, *, registry: ProjectRegistry,
+) -> list[str]:
+    """``read_only_projects`` for ``redo``: same validation and selection; writes nothing."""
+    candidates, _ = _redo_plans(session, list(turns))
+    return _read_only(candidates, paths, registry)

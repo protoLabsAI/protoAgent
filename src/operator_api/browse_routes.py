@@ -471,7 +471,7 @@ def register_browse_routes(app) -> None:
     # the way out — the journal's prior bytes never leave the server.
     _TURN_FIELDS = (
         "turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-        "captured_during_command", "unrecorded", "undone_paths",
+        "captured_during_command", "unrecorded", "undone_paths", "redoable",
     )
 
     _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
@@ -538,6 +538,7 @@ def register_browse_routes(app) -> None:
             "incomplete": result.incomplete,
             "incomplete_reasons": result.incomplete_reasons,
             "already_undone": result.already_undone,
+            "not_redoable": result.not_redoable,
             "message": result.message,
         }
         if result.error is not None:
@@ -547,6 +548,72 @@ def register_browse_routes(app) -> None:
                 "rolled_back": result.rolled_back, "unknown": result.unknown,
             })
         return body
+
+    def _redo_apply(session: str, turns: list[str], paths: list[str] | None) -> dict:
+        from runtime.state import STATE
+        from tools.fs_tools import live_project_registry
+        from tools.turn_restore import RedoExpired, read_only_redo_projects, redo
+        from tools.turn_undo import list_turns
+
+        def refused(exc: Exception) -> HTTPException:
+            if isinstance(exc, RedoExpired):
+                return HTTPException(status_code=409, detail={
+                    "code": "redo_expired", "error": str(exc), "reason": str(exc),
+                })
+            if exc.__cause__ is not None or "not in the undo journal" in str(exc):
+                return _fs_error(404, "unknown_turn", str(exc))
+            return _fs_error(400, "bad_range", str(exc))
+
+        listed = {row["turn"] for row in list_turns(session)}
+        missing = [turn for turn in turns if turn not in listed]
+        if missing:
+            raise _fs_error(404, "unknown_turn", f"Turn {missing[0]!r} is not in the undo journal (unknown or pruned).")
+        registry = live_project_registry(getattr(STATE, "graph_config", None))
+        try:
+            read_only = read_only_redo_projects(session, turns, paths, registry=registry)
+        except (ValueError, RedoExpired) as exc:
+            raise refused(exc) from exc
+        if read_only:
+            raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
+        _refuse_if_turn_running(session)
+        try:
+            result = redo(session, turns, paths, registry=registry)
+        except (ValueError, RedoExpired) as exc:
+            raise refused(exc) from exc
+        if result.conflicts:
+            raise HTTPException(status_code=409, detail={
+                "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
+            })
+        body = {"restored": result.restored, "not_restored": result.not_restored, "message": result.message}
+        if result.error is not None:
+            raise HTTPException(status_code=500, detail={
+                "code": "partial_failure", "reason": result.error, **body,
+                "rolled_back": result.rolled_back, "unknown": result.unknown,
+            })
+        return body
+
+    async def _undo_body(request: Request) -> tuple[str, list[str], list[str] | None]:
+        """The shared ``{session, turns, paths?}`` body of undo and redo (400 when malformed)."""
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise _fs_error(400, "bad_request", "Invalid JSON.") from exc
+        if not isinstance(body, dict):
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        session, turns, paths = body.get("session"), body.get("turns"), body.get("paths")
+        if not isinstance(session, str) or not session.strip():
+            raise _fs_error(400, "bad_request", "session is required.")
+        if not isinstance(turns, list) or not turns or not all(isinstance(t, str) and t for t in turns):
+            raise _fs_error(400, "bad_request", "turns must be a non-empty list of turn ids, newest first.")
+        if paths is not None and (
+            not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
+        ):
+            raise _fs_error(400, "bad_request", "paths must be a non-empty list of paths.")
+        if len(set(turns)) != len(turns):
+            raise _fs_error(400, "bad_range", "Choose distinct turns, newest first.")
+        return session, turns, paths
 
     @app.get("/api/fs/undo")
     async def _api_fs_undo_list(session: str = ""):
@@ -571,25 +638,7 @@ def register_browse_routes(app) -> None:
         import asyncio
 
         _require_code_pane()
-        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            raise _fs_error(400, "bad_request", "Expected a JSON object.")
-        try:
-            body = await request.json()
-        except ValueError as exc:
-            raise _fs_error(400, "bad_request", "Invalid JSON.") from exc
-        if not isinstance(body, dict):
-            raise _fs_error(400, "bad_request", "Expected a JSON object.")
-        session, turns, paths = body.get("session"), body.get("turns"), body.get("paths")
-        if not isinstance(session, str) or not session.strip():
-            raise _fs_error(400, "bad_request", "session is required.")
-        if not isinstance(turns, list) or not turns or not all(isinstance(t, str) and t for t in turns):
-            raise _fs_error(400, "bad_request", "turns must be a non-empty list of turn ids, newest first.")
-        if paths is not None and (
-            not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
-        ):
-            raise _fs_error(400, "bad_request", "paths must be a non-empty list of paths.")
-        if len(set(turns)) != len(turns):
-            raise _fs_error(400, "bad_range", "Choose distinct turns, newest first.")
+        session, turns, paths = await _undo_body(request)
         _refuse_if_turn_running(session)
         try:
             return await asyncio.to_thread(_undo_apply, session, turns, paths)
@@ -597,6 +646,26 @@ def register_browse_routes(app) -> None:
             raise
         except OSError as exc:
             raise _fs_error(500, "io_error", exc.strerror or "Undo could not read the journal.") from exc
+
+    @app.post("/api/fs/undo/redo")
+    async def _api_fs_undo_redo(request: Request):
+        """Redo undone turns: ``{session, turns, paths?}`` puts back the bytes the undo replaced.
+
+        Offered until the next message in the session (409 ``redo_expired`` after it). Same
+        guards and shapes as undo: 409 ``turn_running``, 409 ``conflicts`` ("<path> changed
+        after the undo", nothing written), 403 ``read_only``, 404 ``unknown_turn``, 400 for a
+        malformed body or turns undone together with others, 500 ``partial_failure``."""
+        import asyncio
+
+        _require_code_pane()
+        session, turns, paths = await _undo_body(request)
+        _refuse_if_turn_running(session)
+        try:
+            return await asyncio.to_thread(_redo_apply, session, turns, paths)
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise _fs_error(500, "io_error", exc.strerror or "Redo could not read the journal.") from exc
 
     # ── open in the host editor ──────────────────────────────────────────────────
     # EditorOpenError code → HTTP status. Codes are the console's contract ({code, reason}).

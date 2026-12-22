@@ -60,9 +60,9 @@ async def test_command_and_direct_edits_share_the_first_prior_and_report_before_
     assert not row["unrecorded"] and sorted(row["captured_during_command"]) == ["a", "b", "c"]
     apply = turn_restore._apply
 
-    def inspect(session, pending, conflicts, result):
+    def inspect(session, pending, conflicts, result, **kw):
         assert result.captured_during_command == ["a", "b", "c"] and c.exists()
-        return apply(session, pending, conflicts, result)
+        return apply(session, pending, conflicts, result, **kw)
 
     monkeypatch.setattr(turn_restore, "_apply", inspect)
     result = ws.undo()

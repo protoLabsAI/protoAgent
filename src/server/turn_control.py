@@ -989,6 +989,20 @@ def _turn_started(session_id: str = "") -> None:
             log.exception("[session-state] turn-start publish failed for %s", session_id)
 
 
+def expire_redo_on_message(session_id: str, origin: object, *, resume: bool = False) -> None:
+    """A new operator message ends the redo offer for the session's undone turns (ADR 0112
+    #turn-undo). An unattended turn (scheduler, watch, inbox…) or a HITL resume is not a new
+    message. Never breaks the turn."""
+    if not session_id or resume or is_autonomous_origin(origin):
+        return
+    try:
+        from tools.turn_undo import expire_redo
+
+        expire_redo(session_id)
+    except Exception:  # noqa: BLE001 — a stale redo offer is refused by its own checks anyway
+        log.debug("[turn-undo] redo expiry failed for %s", session_id, exc_info=True)
+
+
 def _turn_ended(session_id: str = "") -> None:
     global _ACTIVE_TURNS, _LAST_TURN_MONOTONIC
     _ACTIVE_TURNS = max(0, _ACTIVE_TURNS - 1)
