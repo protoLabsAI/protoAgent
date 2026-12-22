@@ -2419,6 +2419,7 @@ async def _chat_langgraph_stream(
         # fire refused by the pause records no failure and never backs its job off.
         yield ("refused", refusal)
         return
+    _turn_control.expire_redo_on_message(session_id, (request_metadata or {}).get("origin"), resume=resume)
     _turn_control._turn_started(session_id)
     # ADR 0074 — idle→active lifecycle event (debounced). Emitted inside the triggering
     # turn's fence scope: a configured prompt reaction is a turn the event enqueues, so it
@@ -3390,6 +3391,7 @@ async def _chat_langgraph(
     if refusal := _turn_control.autonomous_admission_error(origin, session_id):
         return [{"role": "assistant", "content": refusal,
                  "error": {"message": refusal, "type": "spend_cap"}}]
+    _turn_control.expire_redo_on_message(session_id, origin, resume=hitl_resume)
     _turn_control._turn_started(session_id)
     with fence_scope(tool_fence):  # the triggering turn's fence — see _chat_langgraph_stream
         _note_agent_active(session_id)  # ADR 0074 — idle→active lifecycle event (debounced)

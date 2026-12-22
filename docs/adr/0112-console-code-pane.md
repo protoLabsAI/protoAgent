@@ -431,7 +431,21 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   and writes nothing. The check reuses the session busy signal the console already shows
   (`runtime.turn_activity`, no new tracker), runs in the route before any write and again just
   before the restore, and only looks at the requested session. `GET` stays allowed during a
-  turn. Redo is out of scope (bd-kta.23).
+  turn.
+- **Redo.** Before undo writes, it saves the bytes it replaces (or "absent" for a file it
+  removes) with the revision it writes, as a redo record on the newest turn of its range.
+  The bytes follow the journal's rules: never for secret-like or `.git` paths, within the
+  per-file size limit and the 64 MiB cap, pruned with the turn. A file whose bytes can't be
+  saved is still undone and is listed in `not_redoable`. Redo restores the saved bytes only
+  when each file still holds exactly what undo wrote (or is still absent); otherwise it is a
+  conflict (`<path> changed after the undo`, never naming a writer) and nothing changes.
+  It shares undo's write path: all-or-nothing by default, a `paths` subset, the same locks,
+  pinned writes, rollback, per-file report, `turn_running` refusal and `fs.changed` (source
+  `undo`). Turns undone together are redone together, and repeated undos are redone in
+  reverse order. A redone file is no longer undone, so the turn can be undone again. Redo
+  is offered until the next operator message in the session: a new message (not an
+  unattended turn or a HITL resume) expires every record, and redo then answers 409
+  `redo_expired`.
 - **Secrets and `.git`.** Secret-like names and Git metadata are never journaled and never
   written by a restore — checked on the requested name, the resolved target and again just
   before the write.
@@ -440,12 +454,13 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
 - **Routes** (behind the code pane toolset, 404 `disabled` when it is off; errors are
   `{code, reason}`):
   - `GET /api/fs/undo?session=<id>` → `{session, turns}`, newest first, each
-    `{turn, at, project, paths, not_undoable, changed_during_turn, captured_during_command, unrecorded, undone_paths}`.
+    `{turn, at, project, paths, not_undoable, changed_during_turn, captured_during_command, unrecorded, undone_paths, redoable}`.
+    `redoable` is true while an unexpired redo record covers the turn.
     The console can show `captured_during_command` before undo because an outside editor's
     changes during a command are indistinguishable from the command's own edits. The
     listing never includes file content.
   - `POST /api/fs/undo` `{session, turns: [newest first, contiguous], paths?}` → 200
-    `{restored, not_restored, captured_during_command, incomplete, incomplete_reasons, already_undone, message}`.
+    `{restored, not_restored, captured_during_command, incomplete, incomplete_reasons, already_undone, not_redoable, message}`.
     Here `captured_during_command` lists only selected command captures still pending
     at the start of this restore. Errors include
     409 `turn_running` (`{code, error}`) while a turn runs in the session; 409 `conflict`
@@ -455,6 +470,9 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
     404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a
     malformed body or a range that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
     (`restored`, `rolled_back`, `unknown`, `not_restored`).
+  - `POST /api/fs/undo/redo` `{session, turns, paths?}` → 200 `{restored, not_restored, message}`.
+    Errors as for undo, plus 409 `redo_expired` after a new message; 400 `bad_range` when
+    the turns were undone together with others or a later undo must be redone first.
 - **Scope limits.** Undo covers direct file-tool edits and captured command changes.
   Code pane saves are never restored as agent edits, and undo performs no Git operations
   (no checkout, reset or stash).

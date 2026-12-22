@@ -21,6 +21,14 @@ _PKG = load_plugin(ROOT, "agent_browser")
 walls = importlib.import_module(f"{_PKG.__name__}.walls")
 boundaries = importlib.import_module(f"{_PKG.__name__}.boundaries")
 tools = importlib.import_module(f"{_PKG.__name__}.tools")
+display = importlib.import_module(f"{_PKG.__name__}.display")
+
+
+@pytest.fixture(autouse=True)
+def _display_awake(monkeypatch):
+    """The scripted Popen records every argv. On a Mac whose display is asleep, browser_open
+    first runs ``caffeinate -u`` (display.py), which would add an argv the tests don't expect."""
+    monkeypatch.setattr(display, "asleep", lambda: False)
 
 
 def probe(**kw) -> dict:

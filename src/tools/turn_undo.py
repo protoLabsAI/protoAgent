@@ -620,7 +620,7 @@ def _summary(manifest: dict) -> dict:
     result = {
         "turn": manifest["turn"], "at": manifest["at"], "project": project,
         "paths": [], "not_undoable": [], "changed_during_turn": [], "captured_during_command": [],
-        "unrecorded": warnings, "undone_paths": [],
+        "unrecorded": warnings, "undone_paths": [], "redoable": False,
     }
     for path, entry in files.items():
         if entry.get("reason"):
@@ -657,6 +657,11 @@ def list_turns(session: str) -> list[dict]:
             if owner == session:
                 manifests[turn] = _merge(manifests.get(turn) or _blank(marker), marker)
         turns = [_summary(manifest) for manifest in manifests.values()]
+        # A redo record lives on the newest turn of its undo but covers every turn it unmarks.
+        covered = {mark[0] for manifest in manifests.values()
+                   for record in (manifest.get("redo") or {}).values() for mark in record.get("marks", ())}
+        for row in turns:
+            row["redoable"] = row["turn"] in covered
         return sorted(turns, key=lambda row: row["at"], reverse=True)
 
 
@@ -719,3 +724,203 @@ def mark_undone(session: str, turn: str, paths: Iterable[str]) -> None:
             if not entries[path].get("reason"):
                 entries[path]["undone"] = True
         _save(directory, manifest)
+
+
+def mark_redone(session: str, turn: str, paths: Iterable[str]) -> None:
+    """Clear ``undone`` after a redo, so the turn can be undone again."""
+    with _LOCK:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        if (session, turn) in _MEMORY:
+            _merge(manifest, _MEMORY[(session, turn)])
+        _, entries = _paths(manifest)
+        for path in entries.keys() & set(paths):
+            entries[path].pop("undone", None)
+        _save(directory, manifest)
+
+
+# ── redo records ─────────────────────────────────────────────────────────────────
+# Before undo writes, it saves the bytes it replaces (or "absent") as a redo record on the
+# newest turn of its range: {project, path, seq, wrote, saved, stored, marks}. ``wrote`` is
+# the revision undo puts on disk, ``saved`` the revision of the saved bytes, ``marks`` the
+# (turn, manifest path) pairs the undo marked. The bytes live beside the manifest as
+# ``redo-<token>`` so the 64 MiB cap and turn retention count and prune them with the turn.
+# A new operator message expires every record in the session (``expire_redo``).
+_MAX_REDO_FILE_BYTES = MAX_RESPONSE_BYTES
+# Room left for the manifest growth the records themselves cause.
+_REDO_MARGIN = 64 * 1024
+REDO_SECRET = "Secret-like path or Git metadata: its bytes are never saved for redo."
+REDO_TOO_LARGE = "Larger than the undo journal's per-file limit, so it can't be redone."
+REDO_JOURNAL_FULL = "Undo journal size limit reached, so it can't be redone."
+REDO_NOT_SAVED = "Could not save a redo copy in the undo journal."
+
+
+def _redo_blob(directory: Path, token: str) -> Path:
+    if len(token) != 64 or token.strip("0123456789abcdef"):
+        raise OSError("Invalid redo record")
+    return directory / f"redo-{token}"
+
+
+def _drop_records(directory: Path, manifest: dict, tokens: Iterable[str] | None = None) -> bool:
+    records = manifest.get("redo") or {}
+    dropped = False
+    for token in list(records if tokens is None else tokens):
+        if records.pop(token, None) is not None:
+            dropped = True
+            _redo_blob(directory, token).unlink(missing_ok=True)
+    return dropped
+
+
+def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegistry | None = None) -> dict[str, str]:
+    """Save redo records for one undo. Returns ``{name: reason}`` for each item NOT saved.
+
+    ``items``: ``[{name, project, path, wrote, saved, text, marks}]``, ``text`` None for a
+    file the undo removes. Never raises: a failure makes the files not redoable, nothing more.
+    """
+    from tools.code_workspace import hidden
+
+    reasons: dict[str, str] = {}
+    keep = []
+    for item in items:
+        data = None if item["text"] is None else item["text"].encode("utf-8")
+        if hidden(item["path"]) or hidden(item["name"]):
+            reasons[item["name"]] = REDO_SECRET
+        elif data is not None and len(data) > _MAX_REDO_FILE_BYTES:
+            reasons[item["name"]] = REDO_TOO_LARGE
+        else:
+            keep.append((item, data))
+    if not keep:
+        return reasons
+    written: list[Path] = []
+    try:
+        with _LOCK:
+            directory = _directory(session, turn, registry)
+            manifest = _read(directory)
+            if (session, turn) in _MEMORY:
+                _merge(manifest, _MEMORY[(session, turn)])
+            reserve = sum(len(data or b"") for _, data in keep)
+            remaining = _prune(directory.parent.parent, reserve=reserve) - _REDO_MARGIN
+            if not directory.exists():
+                raise OSError("Undo journal pruned the turn")
+            records = manifest.setdefault("redo", {})
+            for item, data in keep:
+                size = len(data or b"")
+                if size > remaining:
+                    reasons[item["name"]] = REDO_JOURNAL_FULL
+                    continue
+                token = redo_token(item["project"], item["path"])
+                _drop_records(directory, manifest, [token])
+                if data is not None:
+                    blob = _redo_blob(directory, token)
+                    atomic_write(blob, item["text"], mode=0o600)
+                    written.append(blob)
+                    remaining -= size
+                records[token] = {
+                    "project": item["project"], "path": item["path"], "seq": time.time_ns(),
+                    "wrote": item["wrote"], "saved": item["saved"], "stored": data is not None,
+                    "marks": [list(mark) for mark in item["marks"]],
+                }
+            manifest.pop("redo_expired", None)
+            _save(directory, manifest)
+            if not directory.exists():
+                raise OSError("Undo journal size limit reached.")
+            # A fresh undo renews the offer for every turn it covers, not only the newest.
+            for other in {mark[0] for item, _ in keep for mark in item["marks"]} - {turn}:
+                _clear_expired(session, other)
+    except Exception:
+        log.warning("Could not save redo records", exc_info=True)
+        for blob in written:
+            blob.unlink(missing_ok=True)
+        for item, _ in keep:
+            reasons.setdefault(item["name"], REDO_NOT_SAVED)
+    return reasons
+
+
+def _clear_expired(session: str, turn: str) -> None:
+    try:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        if manifest.pop("redo_expired", None) is not None:
+            _save(directory, manifest)
+    except (OSError, ValueError):
+        log.debug("Could not renew the redo offer of %s", turn, exc_info=True)
+
+
+def load_redo(session: str) -> tuple[list[dict], set[str]]:
+    """(live records with ``turn`` and ``data``, turns whose records expired). Never pruned turns.
+
+    ``data`` is the saved bytes, None for "absent" or for a copy that is no longer readable
+    (the restore then refuses it because the saved copy is missing).
+    """
+    records: list[dict] = []
+    expired: set[str] = set()
+    with _LOCK:
+        for directory in _children(_root() / _safe(session)):
+            try:
+                manifest = _read(directory)
+                turn = manifest["turn"]
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if manifest.get("redo_expired"):
+                expired.add(turn)
+            for token, record in (manifest.get("redo") or {}).items():
+                data = None
+                if record.get("stored"):
+                    try:
+                        with open_regular(_redo_blob(directory, token)) as stream:
+                            data = stream.read(_MAX_REDO_FILE_BYTES + 1)
+                        if len(data) > _MAX_REDO_FILE_BYTES:
+                            data = None
+                    except OSError:
+                        data = None
+                records.append({**record, "turn": turn, "token": token, "data": data})
+    return records, expired
+
+
+def drop_redo(session: str, turn: str, tokens: Iterable[str]) -> None:
+    """Remove redo records (and their bytes) a redo consumed or an undo could not complete."""
+    with _LOCK:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        if (session, turn) in _MEMORY:
+            _merge(manifest, _MEMORY[(session, turn)])
+        if _drop_records(directory, manifest, tokens):
+            _save(directory, manifest)
+
+
+def expire_redo(session: str) -> int:
+    """A new operator message ends every redo offer in ``session``. Returns records expired.
+
+    Records live on the newest turn of the undone range, so every turn a record names is
+    flagged — a later redo of any of them, alone or together, answers ``redo_expired``.
+    """
+    count = 0
+    with _LOCK:
+        manifests: list[tuple[Path, dict]] = []
+        for directory in _children(_root() / _safe(session)):
+            try:
+                manifests.append((directory, _read(directory)))
+            except (OSError, ValueError):
+                continue
+        covered: set[str] = set()
+        for directory, manifest in manifests:
+            records = manifest.get("redo") or {}
+            if not records:
+                continue
+            count += len(records)
+            covered.add(manifest.get("turn"))
+            for record in records.values():
+                covered.update(mark[0] for mark in record.get("marks") or [] if mark)
+            _drop_records(directory, manifest)
+            manifest["redo_expired"] = True
+            _save(directory, manifest)
+        for directory, manifest in manifests:
+            if manifest.get("turn") in covered and not manifest.get("redo_expired"):
+                manifest["redo_expired"] = True
+                _save(directory, manifest)
+    return count
+
+
+def redo_token(project: str, path: str) -> str:
+    """The key of a file's redo record within a turn (shared by save_redo and the restore)."""
+    return _safe(project + "\0" + path)
