@@ -87,6 +87,13 @@ EXPECTED_TOOLS = {
     "browser_close",
 }
 
+# The Workspace Preview tools (preview.py) register beside the browser toolset, not in it.
+PREVIEW_TOOLS = {"browser_preview_start", "browser_preview_status", "browser_preview_device",
+                 "browser_preview_stop"}
+REGISTERED_TOOLS = EXPECTED_TOOLS | PREVIEW_TOOLS
+# …and its gated session routes (no start route: only the approval card starts a dev server).
+PREVIEW_ROUTES = {"/preview", "/preview/project", "/preview/device", "/preview/stop"}
+
 
 # ── loading: the plugin as the host loads it (relative imports resolve) ──────────
 
@@ -4328,11 +4335,12 @@ def test_register_wires_tools_and_panel_routers(monkeypatch):
     _probe_env(monkeypatch, which="/opt/ab")
     reg = _registry()
     _PKG.register(reg)
-    assert {t.name for t in reg.tools} == EXPECTED_TOOLS
+    assert {t.name for t in reg.tools} == REGISTERED_TOOLS
     prefixes = [p for p, _ in reg.routers]
     assert None in prefixes  # the panel PAGE (host default prefix /plugins/agent_browser)
     assert "/api/plugins/agent_browser" in prefixes  # gated data routes
-    assert reg.surfaces == []  # no dashboard lifecycle surface anymore
+    # no dashboard lifecycle surface anymore — only Preview's, whose stop ends the dev server
+    assert reg.surfaces == ["agent_browser_preview"]
     assert reg.skill_dirs == [] and reg.workflow_dirs == []  # auto-discovered (ADR 0027)
 
 
@@ -4341,14 +4349,14 @@ def test_register_preflights_so_a_broken_setup_is_visible_before_the_first_call(
     reg = _registry()
     _PKG.register(reg)
     assert preflight.CLI_GAP in reg.setup_gaps  # the banner is up at load time
-    assert {t.name for t in reg.tools} == EXPECTED_TOOLS  # …and the tools still register
+    assert {t.name for t in reg.tools} == REGISTERED_TOOLS  # …and the tools still register
 
 
 def test_register_survives_a_preflight_that_raises(monkeypatch):
     monkeypatch.setattr(preflight, "report", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("nope")))
     reg = _registry()
     _PKG.register(reg)
-    assert {t.name for t in reg.tools} == EXPECTED_TOOLS
+    assert {t.name for t in reg.tools} == REGISTERED_TOOLS
 
 
 # ── the plugin is discovered, and loads only when enabled ─────────────────────────
@@ -4671,7 +4679,7 @@ def test_the_capability_routes_are_the_ones_under_api():
     ``/api/plugins/agent_browser`` (operator bearer), and only the WS is self-gated."""
     router = bp.build_panel_data_router({})
     paths = {r.path for r in router.routes}
-    assert paths == {"/stream-ticket", "/stream", "/nav"}
+    assert paths == {"/stream-ticket", "/stream", "/nav", *PREVIEW_ROUTES}
     page = bp.build_panel_router({})
     assert {r.path for r in page.routes} == {"/panel"}
 
@@ -5746,7 +5754,7 @@ def test_register_still_contributes_everything_with_garbage_numbers(monkeypatch)
     _probe_env(monkeypatch, which="/opt/ab")
     reg = _registry({"timeout_s": "1m", "max_output": "lots", "stream_quality": "high"})
     _PKG.register(reg)
-    assert {t.name for t in reg.tools} == EXPECTED_TOOLS
+    assert {t.name for t in reg.tools} == REGISTERED_TOOLS
     assert len(reg.routers) == 2
 
 
@@ -5758,7 +5766,7 @@ def test_a_non_numeric_max_output_never_breaks_launch_flags():
 
 def test_the_panel_router_builds_with_garbage_numbers():
     router = bp.build_panel_data_router({"timeout_s": "soon", "stream_quality": "high"})
-    assert {r.path for r in router.routes} == {"/stream-ticket", "/stream", "/nav"}
+    assert {r.path for r in router.routes} == {"/stream-ticket", "/stream", "/nav", *PREVIEW_ROUTES}
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(0, 60.0), (-5, 60.0), ("2.5", 2.5), (None, 60.0)])

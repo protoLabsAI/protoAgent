@@ -281,6 +281,8 @@ class CDPStream:
         self._quality = max(1, min(int(quality or 80), 100))
         self._cast = (1280, 800)      # current screencast max frame size (device px)
         self._last_vp = None          # last applied (css_w, css_h, scale) — dedupe resize thrash
+        self._device = None           # Preview device preset (css_w, css_h) pinning the viewport, or None
+        self._panel = None            # last panel (w, h, dpr), re-applied when a preset is cleared
         self._ws = None
         self._id = 0
         self._last_arm = 0.0          # debounce re-arms (multi-frame pages fire many events)
@@ -355,10 +357,39 @@ class CDPStream:
         self._cast = (mw, mh)
         await self._arm_cast()
 
+    async def set_device(self, size, frame_dpr: float = 2.0):
+        """Pin the layout viewport to a Preview device preset (``(css_w, css_h)``), or follow
+        the panel again (``None``). The size goes through ``viewport_metrics`` in CSS pixels;
+        ``deviceScaleFactor: 0`` keeps the browser's own scale — sharpness comes from the
+        launch flag (``--force-device-scale-factor``), since an emulated scale factor does not
+        raise screencast resolution in headless Chrome. ``frame_dpr`` only lets the frame cap
+        admit a 2x browser's pixels. One override + one re-arm; nothing per frame."""
+        if size is None:
+            if self._device is None:   # already following the panel
+                return
+            self._device = None
+            self._last_vp = None
+            if self._panel is not None:
+                await self.set_viewport(*self._panel)
+            else:
+                await self._send("Emulation.clearDeviceMetricsOverride")
+            return
+        cw, ch, _scale, mw, mh = viewport_metrics(size[0], size[1], frame_dpr)
+        if self._device == (cw, ch):
+            return
+        self._device = (cw, ch)
+        self._last_vp = ("device", cw, ch)
+        await self._send("Emulation.setDeviceMetricsOverride",
+                         {"width": cw, "height": ch, "deviceScaleFactor": 0, "mobile": False})
+        self._cast = (mw, mh)
+        await self._arm_cast()
+
     async def dispatch(self, msg: dict):
         t = msg.get("t")
         if t == "resize":
-            await self.set_viewport(msg.get("w"), msg.get("h"), msg.get("dpr", 1))
+            self._panel = (msg.get("w"), msg.get("h"), msg.get("dpr", 1))
+            if self._device is None:   # a device preset pins the viewport; the panel just frames it
+                await self.set_viewport(*self._panel)
             return
         if t == "refresh":                 # panel became visible again → force a fresh frame
             await self._arm_cast()

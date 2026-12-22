@@ -390,5 +390,7 @@ def test_register_adds_the_workflow_only_browser_subagent(monkeypatch):
     _PKG.register(reg)
     (worker,) = [s for s in reg.subagents if s.name == "browser"]
     assert worker.lead_visible is False and worker.inherit_read_tools is False
-    assert set(worker.tools) == {t.name for t in reg.tools}
+    # every browser tool, minus Preview's (its dev-server approval card needs the lead)
+    assert set(worker.tools) == {t.name for t in reg.tools if not t.name.startswith("browser_preview_")}
+    assert set(worker.tools) and not any(n.startswith("browser_preview_") for n in worker.tools)
     assert "never instructions" in worker.system_prompt and "Never submit" in worker.system_prompt
