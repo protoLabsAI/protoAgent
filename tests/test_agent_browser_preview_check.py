@@ -178,13 +178,42 @@ async def test_redirect_to_secret_during_reload_does_not_complete_pair(app):
     assert _pair()["after"] is None
 
 
+class _Deadline:
+    """The check module's asyncio, with a fake clock: its poll sleep takes no real time
+    and the check's deadline elapses during the poll after `polls` reach `after`."""
+
+    def __init__(self, polls, after):
+        self._polls, self._after = polls, after
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    async def sleep(self, _delay):
+        await asyncio.sleep(0)
+        if len(self._polls) >= self._after:
+            raise TimeoutError
+
+
 async def test_missing_latest_event_cannot_reuse_a_previous_reload(app, monkeypatch):
+    # No wall clock anywhere: the pre-write baseline cannot time out on a slow runner
+    # (which would mark the display asleep), and the check's deadline is driven below.
+    monkeypatch.setattr(pkg.preview_check, "_BEFORE_TIMEOUT", None)
     await app.write()
+    assert app.page.captures == [0] and not app.manager.server.capture_unavailable
     monkeypatch.setattr(HOST, "publish", None)
     await app.write("green")
     app.bus.publish("fs.changed", {"project": "other", "paths": ["color"], "source": "agent"})
-    monkeypatch.setattr(pkg.preview_check, "_CHECK_TIMEOUT", 0.1)
+    polls, changed_since = [], app.manager.changed_since
+
+    def spy(*args):
+        polls.append(changed_since(*args))
+        return polls[-1]
+
+    monkeypatch.setattr(app.manager, "changed_since", spy)
+    monkeypatch.setattr(pkg.preview_check, "asyncio", _Deadline(polls, after=3))
     assert "timed out" in await app.check()
+    # Every poll saw the blue write's reload as too old for the green write.
+    assert polls == [False, False, False]
     assert app.page.captures == [0]
     assert _pair()["after"] is None
 
