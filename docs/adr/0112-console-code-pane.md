@@ -2,6 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-09-24
+- Amended: 2026-12-22 — [per-turn undo of agent edits](#turn-undo) (`GET`/`POST /api/fs/undo`).
 - Amended: 2026-12-20 — [pair programming and project edits](#project-edits) supersedes the read-only parts of D1 and D6.
 - Amended: 2026-09-25 — the code pane is an **opt-in toolset, off by default**
   (`filesystem.code_pane`); see [Amendment](#amendment-an-opt-in-toolset-off-by-default) (#3613)
@@ -363,6 +364,98 @@ granted. Terminal opens the installed plugin through its own surface.
   There is no force save, delete or staging route. An external process can still
   race the final comparison and replacement. Live changes never replace dirty
   buffers. The operator can compare against disk and explicitly discard the draft.
+
+## Amendment — Per-turn undo of agent edits (2026-12-22) {#turn-undo}
+
+The operator can undo what Engineer's own file tools changed in one turn, or in a run of
+turns ("undo to here"), without the server ever claiming more was undone than really was.
+Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
+`operator_api/browse_routes.py`.
+
+- **Stable turn key.** A turn is the latest operator message's id in the session. Messages
+  stamped as steering (`steered`) or room relays (`lc_source: room`, the synthetic messages a
+  foreground `delegate_to` appends) don't start a turn, so steering mid-turn keeps the key. A
+  message with no id journals nothing rather than borrowing an earlier turn.
+- **Journal location, permissions, retention.** `<instance root>/turn-undo/<sha256(session)>/
+  <sha256(turn)>/`: a `manifest.json` (metadata) plus one snapshot per path holding its exact
+  prior UTF-8 bytes. Directories are `0700`, files `0600`. A journal that would sit inside a
+  project (or a project inside it) refuses to record, and links in the journal path are
+  refused. Bounded to the newest 20 turns per session and 64 MB in total; the oldest turns go
+  first. Only the first touch of a path in a turn keeps a snapshot. Binary, mixed-line-ending
+  or over-size files are recorded as **not undoable** with a reason.
+- **`changed_during_turn`.** When a file the agent already wrote this turn holds different
+  bytes at its next agent write, the path is marked. Undoing it is then a conflict ("changed
+  during the turn") because the journal can't separate the agent's text from the other change.
+- **All-or-nothing by default, explicit subsets.** With no `paths`, every path the range
+  changed is restored or none is: any conflict writes nothing. With `paths`, only those files
+  are restored, and only when none of them conflict; the others come back in `not_restored`
+  with a reason.
+- **"Undo to here" chain rule.** `turns` is a contiguous newest-first slice of the journal,
+  and every newer turn must already be fully undone. Per path, the disk must hold the newest
+  recorded revision, and each turn's first prior revision must equal the previous turn's last
+  revision. A gap means something else wrote the file between turns, so it is a conflict;
+  the result is the bytes before the OLDEST turn in the range.
+- **Rollback on partial failure.** Restores re-check every revision under the same per-file
+  locks as agent edits and operator saves. If a write fails part way, files already restored
+  are put back to the bytes they held a moment before. When a rollback fails too, each file is
+  reported as restored, rolled back or unknown by re-reading the disk. A partial restore is
+  never reported as success, and only files really restored are marked undone.
+- **`incomplete: true`.** A turn that ran writers the journal does not track
+  (`run_command`, delegates, `execute_code`, plugin devkit writes, coder solves, workflow runs)
+  or that failed to record a path is incomplete, with a reason per writer. Undo still restores
+  what it recorded but never claims the whole turn was undone.
+- **`run_command` capture (bd-kta.18).** `tools/turn_capture.py` stat-scans the project
+  before and after each command (code-pane walk rules; 25,000 entries, about 1 s), copies
+  prior bytes into a per-session content-addressed pool (32 MiB copy cap per command), and
+  journals each created, changed or deleted file, so a fully captured command leaves the
+  turn complete. A file that was not copied matters only if the command changes it; then it
+  is not undoable with a reason. Code-pane saves during a command are conflicts, and a
+  command still running after the tool returns keeps the turn incomplete. Places the scan
+  skips are disclosed, never read: each skipped folder (`node_modules`, `dist`, `.venv` …;
+  bytecode/tool caches excepted) and each hidden or secret-like entry is compared by the
+  stat of the entry and its direct children, and a difference makes the turn incomplete,
+  naming the path. **Known gap:** a change several levels down that leaves those stats alone
+  (rewriting an existing `node_modules/pkg/lib/x.js` in place) is not detected. Git state
+  (branch, commit, stash) is read straight from `HEAD`, loose refs and `packed-refs`,
+  following a worktree's `.git` file, without running git or writing under `.git`. A
+  command that moves it marks every file it changed not undoable ("This command changed
+  the Git branch or commit"); a plain commit reports "This turn made a Git commit, which
+  undo does not reverse". Reasons name at most three paths plus a count.
+- **Unsaved drafts stay safe.** Undo writes to disk only and publishes `fs.changed` with
+  source `undo`; the console's live-change rule already never replaces a dirty buffer, so a
+  draft survives and the operator compares or discards it explicitly. There is no force path:
+  a stale state is always a conflict.
+- **Refused while a turn is running.** Undo is refused while a turn is running in that
+  session: a running turn may still be writing the same files and the journal. `POST` answers
+  409 `turn_running` ("Engineer is still working in this session. Undo when the turn ends.")
+  and writes nothing. The check reuses the session busy signal the console already shows
+  (`runtime.turn_activity`, no new tracker), runs in the route before any write and again just
+  before the restore, and only looks at the requested session. `GET` stays allowed during a
+  turn. Redo is out of scope (bd-kta.23).
+- **Secrets and `.git`.** Secret-like names and Git metadata are never journaled and never
+  written by a restore — checked on the requested name, the resolved target and again just
+  before the write.
+- **Conflicts never name a writer.** The journal can't know who changed a file, so a reason
+  says it "changed after the turn" (or "during the turn"), never that the operator did it.
+- **Routes** (behind the code pane toolset, 404 `disabled` when it is off; errors are
+  `{code, reason}`):
+  - `GET /api/fs/undo?session=<id>` → `{session, turns}`, newest first, each
+    `{turn, at, project, paths, not_undoable, changed_during_turn, unrecorded, undone_paths}`.
+    Never file content.
+  - `POST /api/fs/undo` `{session, turns: [newest first, contiguous], paths?}` → 200
+    `{restored, not_restored, incomplete, incomplete_reasons, already_undone, message}`;
+    409 `turn_running` (`{code, error}`) while a turn runs in the session; 409 `conflict`
+    with `conflicts: [{path, reason}]` and nothing changed; 403 `read_only`
+    when a project holding a file this request would restore (the `paths` selection, or
+    every path) is now read-only, checked after the range is validated and before any write;
+    404 `unknown_turn` for an unknown or pruned turn or an unreadable snapshot; 400 for a
+    malformed body or a range that isn't "undo to here"; 500 `partial_failure` with the exact per-file state
+    (`restored`, `rolled_back`, `unknown`, `not_restored`).
+- **Scope limits.** Undo covers the agent's own file-tool edits only: operator saves are not
+  journaled, and undo performs no Git operations (no checkout, reset or stash).
+- **Layering.** `operator_api` may import `tools`; `graph` must not import `operator_api`.
+- **Revisit trigger.** When `run_command` or delegate writes are captured (bd-kta.18),
+  revisit `incomplete` and the chain rule for those writers.
 
 ## Amendment — Workspace Preview, pick and variations (2026-12-22) {#workspace-preview}
 

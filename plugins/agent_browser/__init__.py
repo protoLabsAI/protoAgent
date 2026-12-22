@@ -116,6 +116,9 @@ def register(registry) -> None:
         for t in preview.build_preview_tools(cfg):
             registry.register_tool(t)
         registry.register_surface(_noop_start, stop=preview.MANAGER.shutdown, name="agent_browser_preview")
+        if hasattr(registry, "register_late_tool_factory"):
+            from .pick import bind_design_tools
+            registry.register_late_tool_factory(bind_design_tools)
     except Exception:  # noqa: BLE001 — Preview is an add-on; the browser tools still serve
         log.exception("[agent_browser] registering the preview tools failed")
 

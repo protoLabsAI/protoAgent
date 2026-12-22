@@ -173,6 +173,7 @@ class DevServer:
     started_at: float = field(default_factory=time.time)
     log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=60))
     url_seen: threading.Event = field(default_factory=threading.Event)
+    picks: int = 0
 
     def running(self) -> bool:
         return self.proc.poll() is None
@@ -223,6 +224,14 @@ class PreviewManager:
             return {"project": self.project, "device": self.device,
                     "presets": {k: {"width": w, "height": h} for k, (w, h) in PRESETS.items()},
                     "server": srv.to_dict() if srv else None}
+
+    def number_pick(self, server: DevServer) -> int:
+        """Share numbering across viewports and reconnects, never across sessions."""
+        with self._lock:
+            if server is not self._server or not server.running():
+                raise ValueError("Preview ended during pick")
+            server.picks += 1
+            return server.picks
 
     # -- project binding -------------------------------------------------------
     def bind_project(self, project: str) -> dict:

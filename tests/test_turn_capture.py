@@ -2,7 +2,9 @@
 
 import asyncio
 import os
+import shutil
 import signal
+import subprocess
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -162,6 +164,9 @@ async def test_limits_and_missing_priors_name_unsafe_paths(ws, monkeypatch, limi
     result = ws.undo()
     assert result.incomplete and any(a.name in reason for reason in result.incomplete_reasons)
     assert not result.restored and b"new" in a.read_bytes()
+    if limit == "bytes":
+        reason, = (item["reason"] for item in turn_undo.load_turn("s", "t")["not_undoable"])
+        assert reason == turn_capture._COPY_LIMIT
     size = sum(f.stat().st_size for f in instance_paths().store("turn-undo").rglob("*") if f.is_file())
     assert size <= turn_undo._MAX_BYTES
 
@@ -173,7 +178,7 @@ async def test_speculative_copies_cannot_displace_a_recorded_prior(ws, monkeypat
     await ws.run("echo changed>a")
     (ws.root / "another").write_bytes(b"xyz\n" * 1200)
     await ws.run(turn="next")
-    assert ws.undo("next").incomplete
+    assert not ws.undo("next").incomplete  # an uncopied file the command left alone is no gap
     assert ws.undo().restored == ["a"] and (ws.root / "a").read_bytes() == original
 
 
@@ -191,7 +196,7 @@ async def test_project_larger_than_journal_does_not_rotate_unchanged_files(ws, m
 
     monkeypatch.setattr(turn_undo, "_before", read)
     await ws.run(turn="next")
-    assert not reads and ws.undo("next").incomplete
+    assert not reads and not ws.undo("next").incomplete
 
 
 async def test_failed_command_manifest_cannot_be_rebased_by_a_later_write(ws, monkeypatch):
@@ -248,3 +253,117 @@ async def test_only_verified_outside_delegate_skips_warning(ws, monkeypatch, loc
         assert not turn_undo.list_turns("s")
     else:
         assert turn_undo.load_turn("s", "t")["unrecorded"][0]["tool"] == "delegate_to"
+
+
+async def test_over_copy_cap_noop_is_complete_and_many_names_are_capped(ws, monkeypatch):
+    monkeypatch.setattr(turn_capture, "_COPY_BYTES", 0)
+    names = [f"f{i}" for i in range(10)]
+    for name in names:
+        (ws.root / name).write_bytes(b"old")
+    await ws.run()
+    assert not turn_undo.load_turn("s", "t")["unrecorded"] and not ws.undo().incomplete
+    await ws.run(" && ".join(f"echo new>{name}" for name in names), turn="next")
+    result = ws.undo("next")
+    assert result.incomplete and not result.restored
+    reason, = (r for r in result.incomplete_reasons if "could not be captured" in r)
+    assert reason.endswith("f0, f1, f2 and 7 more.")
+    row = turn_undo.load_turn("s", "next")
+    assert {item["reason"] for item in row["not_undoable"]} == {turn_capture._COPY_LIMIT}
+
+
+async def test_skipped_folders_and_hidden_paths_are_disclosed_without_contents(ws):
+    (ws.root / "package.json").write_bytes(b"{}")
+    (ws.root / "node_modules" / "old").mkdir(parents=True)
+    (ws.root / ".env").write_bytes(b"A=1")
+    (ws.root / "src" / "__pycache__").mkdir(parents=True)
+    await ws.run("echo ok")
+    assert not turn_undo.load_turn("s", "t")["unrecorded"]
+    await ws.run('echo {"a":1}>package.json && mkdir -p node_modules/clsx dist src/__pycache__/x'
+                 " && echo x>node_modules/clsx/i.js && echo o>dist/o.js", turn="deps")
+    result = ws.undo("deps")
+    assert result.restored == ["package.json"] and (ws.root / "package.json").read_bytes() == b"{}"
+    assert result.incomplete
+    assert result.incomplete_reasons == ["Changes in dist, node_modules are not covered by undo."]
+    assert (ws.root / "dist" / "o.js").exists() and (ws.root / "node_modules" / "clsx" / "i.js").exists()
+    await ws.run("echo B=hunter2>.env", turn="secret")
+    result = ws.undo("secret")
+    assert result.incomplete and result.incomplete_reasons == [
+        "Changes in hidden or secret-like paths (.env) are not covered by undo."]
+    stored = b"".join(f.read_bytes() for f in instance_paths().store("turn-undo").rglob("*") if f.is_file())
+    assert b"hunter2" not in stored
+
+
+def _git(root, *args):
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(ws):
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    _git(ws.root, "init", "-q", "-b", "main")
+    _git(ws.root, "config", "user.email", "t@example.com")
+    _git(ws.root, "config", "user.name", "t")
+    _git(ws.root, "config", "commit.gpgsign", "false")
+    (ws.root / "f").write_bytes(b"main\n")
+    _git(ws.root, "add", "f")
+    _git(ws.root, "commit", "-qm", "main")
+    return ws
+
+
+async def test_branch_switch_is_not_undoable_and_writes_nothing(repo):
+    _git(repo.root, "checkout", "-qb", "other")
+    (repo.root / "f").write_bytes(b"other\n")
+    _git(repo.root, "commit", "-qam", "other")
+    _git(repo.root, "checkout", "-q", "main")
+    await repo.run("git checkout -q other")
+    row = turn_undo.load_turn("s", "t")
+    assert row["not_undoable"] == [{"path": "f", "reason": turn_capture._GIT_MOVED}]
+    result = repo.undo()
+    assert result.incomplete and turn_capture._GIT_MOVED in result.incomplete_reasons
+    assert not result.restored and (repo.root / "f").read_bytes() == b"other\n"
+
+
+async def test_commit_is_reported_as_not_undone(repo):
+    repo.tools["write_file"].invoke(dict(project="p", path="f", content="edited\n", state=_state()))
+    await repo.run("git commit -qam edit")
+    result = repo.undo()
+    assert result.incomplete_reasons == [turn_capture._GIT_COMMIT]
+    assert result.restored == ["f"]
+
+
+def _snapshot(directory):
+    return {p: (p.read_bytes() if p.is_file() else None, p.stat().st_mtime_ns)
+            for p in sorted(directory.rglob("*"))}
+
+
+async def test_head_is_read_from_worktree_file_and_packed_refs_without_git(tmp_path, ws, monkeypatch):
+    main, tree = ws.root, tmp_path / "tree" / "sub"
+    common = main / ".git"
+    (common / "worktrees" / "wt").mkdir(parents=True)
+    (common / "refs" / "heads").mkdir(parents=True)
+    (common / "HEAD").write_text("ref: refs/heads/main\n")
+    (common / "packed-refs").write_text(
+        "# pack-refs with: peeled\n" + "a" * 40 + " refs/heads/main\n^" + "c" * 40 + "\n")
+    (common / "refs" / "heads" / "feature").write_text("b" * 40 + "\n")
+    (common / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/feature\n")
+    (common / "worktrees" / "wt" / "commondir").write_text("../..\n")
+    tree.mkdir(parents=True)
+    (tree.parent / ".git").write_text(f"gitdir: {common / 'worktrees' / 'wt'}\n")
+    before = _snapshot(common)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no git process")
+
+    for module, name in ((subprocess, "Popen"), (os, "posix_spawn"), (os, "fork"), (os, "system")):
+        monkeypatch.setattr(module, name, forbidden, raising=False)
+    assert turn_capture._git_head(main) == ("refs/heads/main", "a" * 40, None)
+    assert turn_capture._git_head(tree) == ("refs/heads/feature", "b" * 40, None)
+
+    async def command():
+        return ShellResult(0, "", "")
+
+    await turn_capture.run(_state(), ws.registry, "p", command)
+    assert _snapshot(common) == before and not turn_undo.load_turn("s", "t")["unrecorded"]
+    (common / "worktrees" / "wt" / "HEAD").write_text("d" * 40 + "\n")
+    assert turn_capture._git_head(tree) == (None, "d" * 40, None)

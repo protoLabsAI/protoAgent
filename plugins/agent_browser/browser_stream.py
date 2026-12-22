@@ -288,6 +288,9 @@ class CDPStream:
         self._last_arm = 0.0          # debounce re-arms (multi-frame pages fire many events)
         self._lock: asyncio.Lock | None = None
         self._reader: asyncio.Task | None = None
+        self._replies: dict[int, asyncio.Future] = {}
+        self.pick_event = None
+        self.last_frame = None
 
     async def __aenter__(self):
         import websockets
@@ -309,13 +312,33 @@ class CDPStream:
         instead of freezing until an idle-close."""
         return self._reader
 
-    async def _send(self, method: str, params: dict | None = None, *, track: set | None = None) -> int:
+    async def _send(self, method: str, params: dict | None = None, *, track: set | None = None,
+                    reply: asyncio.Future | None = None) -> int:
         async with self._lock:  # serialize writes: reader (acks/re-arm) + request task (input/resize)
             self._id += 1
             if track is not None:
                 track.add(self._id)   # registered BEFORE the send, so the reply can't beat it
-            await self._ws.send(json.dumps({"id": self._id, "method": method, "params": params or {}}))
+            if reply is not None:
+                self._replies[self._id] = reply
+            try:
+                await self._ws.send(json.dumps({"id": self._id, "method": method, "params": params or {}}))
+            except BaseException:
+                self._replies.pop(self._id, None)
+                raise
             return self._id
+
+    async def call(self, method: str, **params) -> dict:
+        """A correlated request from the input task. Only the reader consumes CDP."""
+        reply = asyncio.get_running_loop().create_future()
+        rid = await self._send(method, params, reply=reply)
+        try:
+            done, _ = await asyncio.wait({reply, self._reader}, timeout=5,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if reply not in done or "error" in reply.result():
+                raise RuntimeError(f"CDP request failed: {method}")
+            return reply.result()["result"]
+        finally:
+            self._replies.pop(rid, None)
 
     async def _arm_cast(self):
         mw, mh = self._cast
@@ -405,6 +428,10 @@ class CDPStream:
                 m = json.loads(raw)
             except Exception:  # noqa: BLE001
                 continue
+            reply = self._replies.pop(m.get("id"), None)
+            if reply is not None:
+                reply.set_result(m)
+                continue
             if m.get("id") in self._history_ids:
                 self._history_ids.discard(m["id"])
                 try:
@@ -416,6 +443,9 @@ class CDPStream:
             params = m.get("params") or {}
             if method == "Page.frameNavigated" and not (params.get("frame") or {}).get("parentId"):
                 self._main_frame = (params.get("frame") or {}).get("id") or self._main_frame
+                self.last_frame = None
+            if self.pick_event and method in ("Debugger.scriptParsed", "Page.frameNavigated", "Page.loadEventFired"):
+                self.pick_event(method, params)
             if is_top_frame_nav(method, params, self._main_frame):
                 try:
                     await self.request_nav_state()   # where did the tab go? → address bar
@@ -424,7 +454,8 @@ class CDPStream:
             if method == "Page.screencastFrame":
                 p = m["params"]
                 try:
-                    await self._frame_cb(base64.b64decode(p["data"]), p.get("metadata", {}))
+                    self.last_frame = (base64.b64decode(p["data"]), p.get("metadata", {}))
+                    await self._frame_cb(*self.last_frame)
                 finally:
                     await self._send("Page.screencastFrameAck", {"sessionId": p["sessionId"]})
             elif method in _NAV_DONE:

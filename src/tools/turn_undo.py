@@ -216,6 +216,13 @@ def store_baselines(key: tuple[str, str], registry: ProjectRegistry, copies: dic
         return set(os.listdir(cache))
 
 
+def name_list(names: Iterable[str], limit: int = 3) -> str:
+    """A reason names a few paths and counts the rest, so it stays readable."""
+    names = list(names)
+    shown = ", ".join(names[:limit])
+    return f"{shown} and {len(names) - limit} more" if len(names) > limit else shown
+
+
 def _add_warning(warnings: list[dict], warning: dict) -> bool:
     """Prefer the running warning across commands, keeping all path and limit details."""
     if warning in warnings:
@@ -264,7 +271,7 @@ def record_command(key: tuple[str, str], registry: ProjectRegistry, project: str
         missed = [entry["path"] for entry in manifest["files"].values()
                   if entry["project"] == project and entry["path"] in changes and entry.get("reason")]
         if missed:
-            warnings.append("Command changes could not be captured: " + ", ".join(missed))
+            warnings.append("Command changes could not be captured: " + name_list(missed) + ".")
         for reason in warnings:
             _add_warning(manifest["unrecorded"], {"tool": "run_command", "reason": reason})
         try:

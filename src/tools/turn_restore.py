@@ -345,6 +345,27 @@ def undo(
     return _apply(session, pending, conflicts, result)
 
 
+def read_only_projects(
+    session: str, turns: list[str], paths: list[str] | None = None, *, registry: ProjectRegistry,
+) -> list[str]:
+    """Projects that ``undo(session, turns, paths)`` would write but are now read-only.
+
+    Same range validation (ValueError, as ``undo``) and path selection as ``undo``, so a
+    caller can refuse the whole request before anything is written. Writes nothing.
+    """
+    candidates, _, _, _ = _plans(_range(session, list(turns)))
+    selected = set(candidates) if paths is None else set(paths)
+    names: set[str] = set()
+    for name in selected & set(candidates):
+        plan = candidates[name]
+        if plan.done:
+            continue
+        project = registry.get(plan.project)
+        if project is not None and not project.write:
+            names.add(plan.project)
+    return sorted(names)
+
+
 def _split(conflicts: list[dict], pending: list[_Plan], result: UndoResult) -> list[dict]:
     """Conflicts on chosen paths block; those on other paths are only not_restored."""
     names = {plan.display for plan in pending}
