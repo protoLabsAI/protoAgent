@@ -52,14 +52,18 @@ log = logging.getLogger("protoagent.plugins.agent_browser")
 
 
 def _require_preview_operator(request: Request) -> None:
-    """Only the console's own credential can approve a process launch."""
-    from a2a_impl.auth import is_human_operator
-    from graph.fleet.delegation import DELEGATION_HEADER
-    from graph.middleware.request_context import caller_may_approve
+    """Only a verified human operator can approve a process launch.
 
-    # A verified hub delegation can also stamp a human principal on a fleet request.
-    if (not is_human_operator(getattr(request.state, "principal_kind", None))
-            or DELEGATION_HEADER in request.headers or not caller_may_approve()):
+    Reuses the decision routes' check: the auth middleware stamps a human principal for the
+    console bearer, a paired phone, or a hub-proxied request whose single-use delegation it
+    verified (signature, expiry, replay, this member, this method and path). The bare fleet
+    token, agent devices and federation callers stay non-human and get 403. A hub that marked
+    the turn behind its credential as unable to approve narrows it here too."""
+    from graph.middleware.request_context import caller_may_approve
+    from operator_api.decision_routes import _require_human_operator
+
+    _require_human_operator(request)
+    if not caller_may_approve():
         raise HTTPException(status_code=403, detail="Preview requires a direct operator credential")
 
 

@@ -137,8 +137,21 @@ def _dev_command(root, data) -> tuple[DevCommand | None, str]:
     return DevCommand(fw, (pm, "run", "dev"), script.strip(), f"http://localhost:{port}/"), ""
 
 
-def _console_command(project: str) -> tuple[Path, DevCommand, str]:
-    """Read the command and revision from one snapshot of the live writable project."""
+# The scripts ``<pm> run dev`` actually executes: the package manager runs a present
+# ``predev``/``postdev`` around ``dev``, so the operator approves all three texts.
+_LIFECYCLE_SCRIPTS = ("predev", "dev", "postdev")
+
+
+def _lifecycle_scripts(data) -> dict[str, str]:
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return {}
+    return {name: scripts[name] for name in _LIFECYCLE_SCRIPTS if isinstance(scripts.get(name), str)}
+
+
+def _console_command(project: str) -> tuple[Path, DevCommand, str, dict[str, str]]:
+    """Read the command, the scripts it runs and the revision from ONE snapshot of the live
+    writable project — the revision hashes the same bytes the scripts were parsed from."""
     from tools.code_workspace import pinned_directory
     from tools.fs_tools import live_project_registry
     from tools.fs_view import open_regular
@@ -156,14 +169,15 @@ def _console_command(project: str) -> tuple[Path, DevCommand, str]:
         with pinned_directory(target.parent) as parent:
             with open_regular(target if parent is None else Path(target.name), dir_fd=parent) as fh:
                 raw = fh.read()
-        cmd, note = _dev_command(proj.root, json.loads(raw.decode("utf-8")))
+        data = json.loads(raw.decode("utf-8"))
+        cmd, note = _dev_command(proj.root, data)
     except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError("cannot read the project's package.json") from exc
     if cmd is None:
         raise ValueError(note)
     # A project switch or a reconfigured root invalidates even a byte-identical package.
     revision = hashlib.sha256(project.encode() + b"\0" + os.fsencode(proj.root) + b"\0" + raw).hexdigest()
-    return proj.root, cmd, revision
+    return proj.root, cmd, revision, _lifecycle_scripts(data)
 
 
 def local_url_in(line: str) -> str | None:
@@ -292,14 +306,14 @@ class PreviewManager:
 
     # -- the dev server --------------------------------------------------------
     def console_command(self) -> dict:
-        root, cmd, revision = _console_command(self.project)
+        root, cmd, revision, scripts = _console_command(self.project)
         return {"command": " ".join(cmd.argv), "cwd": str(root), "framework": cmd.framework,
-                "port": urlsplit(cmd.url).port, "package_json_revision": revision}
+                "port": urlsplit(cmd.url).port, "package_json_revision": revision, "scripts": scripts}
 
     def start_confirmed(self, command: str, package_json_revision: str) -> dict:
         """Keep the binding stable from the fresh check through the approved spawn."""
         with self._lock:
-            root, cmd, revision = _console_command(self.project)
+            root, cmd, revision, _ = _console_command(self.project)
             if command != " ".join(cmd.argv) or package_json_revision != revision:
                 raise ValueError("the dev command or package.json changed; refresh Preview before starting")
             if self.start(self.project, root, cmd, "approve") is None:

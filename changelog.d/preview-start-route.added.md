@@ -1,1 +1,1 @@
-- **Start a Preview dev server from the console.** Preview now shows the detected command and accepts a direct operator approval only while the project, command and package.json still match.
+- **Start a Preview dev server from the console.** Preview now shows the detected command and the `predev`/`dev`/`postdev` script texts it will run, and starts it only on a verified human operator's approval (including the hub console's proxied, delegation-verified requests to a fleet member) while the project, command and package.json still match.
