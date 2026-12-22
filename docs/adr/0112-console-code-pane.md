@@ -373,9 +373,10 @@ build the same thing without re-deriving it.
 
 **Preview.**
 
-- Preview is a **tab in the Code pane**, backed by the existing `agent_browser` CDP
-  stream (`plugins/agent_browser/browser_stream.py`). It is not a second browser and not
-  a native view.
+- Preview uses the existing `agent_browser` CDP stream
+  (`plugins/agent_browser/browser_stream.py`) without a second browser or a native view.
+- Placing Preview in a **Code-pane tab** is a proposal pending Josh's approval of the
+  workspace design.
 - It follows the current project: switching project switches what Preview shows.
 - The project's dev server starts **only with operator approval**; Preview never starts
   one on its own.
@@ -409,10 +410,14 @@ needs a relaunch to pick it up. Never use CSS zoom to fake sharpness.
 - All three are exact on a fresh load. After a **line-shifting hot reload**, both Vite and
   Next.js server components return **stale** lines (old stack positions against the new
   file).
-- Rule: **a stale line is never shown as exact.** The resolved line must hold the picked
-  tag; if not, remap through the load-time source map and a diff; if that fails, reload and
-  retry (this loses page state, so it is a fallback); if that fails, label the line
-  **approximate**.
+- Rule: **a stale line is never shown as exact.** The resolved line must contain the
+  picked JSX tag, and the source file must be unchanged since the page loaded that
+  script. If either check fails, treat the line as stale. A changed file can put a
+  different element with the same tag at the old line.
+  The proof proposed remapping the old line through the load-time source map and a
+  diff against the current file. **This remap is untested.** If the line remains
+  stale, reload and retry as a fallback because reloading loses page state. If the
+  retry fails, label the line **approximate**.
 - Library components (for example `next/image`) climb the owner chain to the first
   project frame.
 
