@@ -182,6 +182,24 @@ def test_switching_project_stops_the_old_dev_server(tmp_path):
     assert mgr.resolve()[2].framework == "next"  # the preview now resolves the new project
 
 
+@pytest.mark.parametrize("late_url", [None, "http://localhost:5174/"])
+async def test_stale_start_cannot_stop_or_navigate_a_replacement_preview(tmp_path, monkeypatch, late_url):
+    roots = {name: _project(tmp_path, name) for name in ("a", "b")}
+    mgr, sp = _manager(tmp_path, roots)
+    tools, _, opened = _tools(monkeypatch, mgr, "approve")
+
+    def switch_during_start(*args, **kwargs):
+        mgr.bind_project("b")
+        mgr.start("b", roots["b"], mgr.resolve()[2], "approve")
+        return late_url  # the first server exited before or after printing a URL
+
+    monkeypatch.setattr(mgr, "wait_for_url", switch_during_start)
+    out = await tools["browser_preview_start"].ainvoke({"project": "a"})
+    assert out.startswith("Error:") and opened == []
+    assert mgr.server.project == "b" and mgr.server.running() and len(sp.killed) == 1
+
+
+@pytest.mark.platform_sensitive
 def test_a_real_dev_server_process_group_is_gone_after_shutdown(tmp_path):
     mgr = pv.PreviewManager(resolve_root=lambda p: tmp_path)
     child = ("import subprocess,sys,time; subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']);"

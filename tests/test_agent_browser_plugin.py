@@ -4386,6 +4386,7 @@ def test_manifest_identity_and_defaults():
     assert m["views"][0]["path"] == "/plugins/agent_browser/panel"
     assert m["capabilities"]["network"] == ["*"]
     assert m["capabilities"]["filesystem"] == "scoped"
+    assert {"agent-browser", "npm", "pnpm", "yarn", "bun"} <= set(m["capabilities"]["subprocess"])
 
 
 def test_the_folder_is_named_after_the_plugin_id():
