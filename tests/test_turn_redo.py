@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -157,6 +158,36 @@ def test_new_message_expires_redo(ws):
     assert expired.json()["detail"]["code"] == "redo_expired"
     assert not (ws.root / "c").exists()
     assert not any(path.name.startswith("redo-") for path in turn_undo._root().rglob("*"))
+
+
+def test_expired_group_refuses_a_redo_of_its_older_turn_alone(ws):
+    a = ws.root / "a"
+    a.write_bytes(b"original\n")
+    ws.call("write_file", "a", "3", content="three\n")
+    ws.call("write_file", "a", "4", content="four\n")
+    assert ws.undo(["4", "3"]).ok
+    turn_control.expire_redo_on_message("s", "local")
+    for turns in (["3"], ["4", "3"]):
+        refused = _redo(ws, turns=turns)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "redo_expired"
+    assert a.read_bytes() == b"original\n"
+
+
+def test_fresh_undo_renews_the_offer_for_an_older_expired_turn(ws):
+    ws.call("write_file", "a", "3", content="a3\n")
+    ws.call("write_file", "b", "3", content="b3\n")
+    ws.call("write_file", "c", "4", content="c4\n")
+    ws.call("write_file", "d", "4", content="d4\n")
+    assert ws.undo(["4", "3"], paths=["c", "a"]).ok
+    turn_control.expire_redo_on_message("s", "local")
+    assert _redo(ws, turns=["4", "3"]).json()["detail"]["code"] == "redo_expired"
+    assert "redo_expired" in json.loads((turn_undo._directory("s", "3") / "manifest.json").read_text())
+    # Undoing the rest of the range saves new records on turn 4 that cover turn 3 too.
+    assert ws.undo(["4", "3"], paths=["d", "b"]).ok and _redoable(ws, "3") is True
+    assert ws.redo(["4", "3"]).ok and (ws.root / "b").read_bytes() == b"b3\n"
+    again = ws.redo(["4", "3"])
+    assert again.ok and again.message == "Nothing to redo."
+    assert "redo_expired" not in json.loads((turn_undo._directory("s", "3") / "manifest.json").read_text())
 
 
 def test_undo_works_again_after_redo(ws):

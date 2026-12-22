@@ -808,7 +808,7 @@ def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegis
                 if size > remaining:
                     reasons[item["name"]] = REDO_JOURNAL_FULL
                     continue
-                token = _safe(item["project"] + "\0" + item["path"])
+                token = redo_token(item["project"], item["path"])
                 _drop_records(directory, manifest, [token])
                 if data is not None:
                     blob = _redo_blob(directory, token)
@@ -824,6 +824,9 @@ def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegis
             _save(directory, manifest)
             if not directory.exists():
                 raise OSError("Undo journal size limit reached.")
+            # A fresh undo renews the offer for every turn it covers, not only the newest.
+            for other in {mark[0] for item, _ in keep for mark in item["marks"]} - {turn}:
+                _clear_expired(session, other)
     except Exception:
         log.warning("Could not save redo records", exc_info=True)
         for blob in written:
@@ -831,6 +834,16 @@ def save_redo(session: str, turn: str, items: list[dict], registry: ProjectRegis
         for item, _ in keep:
             reasons.setdefault(item["name"], REDO_NOT_SAVED)
     return reasons
+
+
+def _clear_expired(session: str, turn: str) -> None:
+    try:
+        directory = _directory(session, turn)
+        manifest = _read(directory)
+        if manifest.pop("redo_expired", None) is not None:
+            _save(directory, manifest)
+    except (OSError, ValueError):
+        log.debug("Could not renew the redo offer of %s", turn, exc_info=True)
 
 
 def load_redo(session: str) -> tuple[list[dict], set[str]]:
@@ -876,19 +889,38 @@ def drop_redo(session: str, turn: str, tokens: Iterable[str]) -> None:
 
 
 def expire_redo(session: str) -> int:
-    """A new operator message ends every redo offer in ``session``. Returns records expired."""
+    """A new operator message ends every redo offer in ``session``. Returns records expired.
+
+    Records live on the newest turn of the undone range, so every turn a record names is
+    flagged — a later redo of any of them, alone or together, answers ``redo_expired``.
+    """
     count = 0
     with _LOCK:
+        manifests: list[tuple[Path, dict]] = []
         for directory in _children(_root() / _safe(session)):
             try:
-                manifest = _read(directory)
+                manifests.append((directory, _read(directory)))
             except (OSError, ValueError):
                 continue
+        covered: set[str] = set()
+        for directory, manifest in manifests:
             records = manifest.get("redo") or {}
             if not records:
                 continue
             count += len(records)
+            covered.add(manifest.get("turn"))
+            for record in records.values():
+                covered.update(mark[0] for mark in record.get("marks") or [] if mark)
             _drop_records(directory, manifest)
             manifest["redo_expired"] = True
             _save(directory, manifest)
+        for directory, manifest in manifests:
+            if manifest.get("turn") in covered and not manifest.get("redo_expired"):
+                manifest["redo_expired"] = True
+                _save(directory, manifest)
     return count
+
+
+def redo_token(project: str, path: str) -> str:
+    """The key of a file's redo record within a turn (shared by save_redo and the restore)."""
+    return _safe(project + "\0" + path)

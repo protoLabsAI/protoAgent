@@ -349,7 +349,7 @@ def undo(
 
 
 def _record_token(plan: _Plan) -> str:
-    return turn_undo._safe(plan.project + "\0" + plan.rel)
+    return turn_undo.redo_token(plan.project, plan.rel)
 
 
 def _choose(
