@@ -8,16 +8,18 @@
 // with the command and package.json revision the card showed), loading (Spinner + last log
 // line, Skeleton over the frame; the address is "not confirmed" until the server prints it),
 // running (address · Reload · size · Pick, and a device frame), failed (error Alert with the
-// last 6 log lines, "Ask Engineer to fix" and "Retry").
+// last 6 log lines, "Ask Engineer to fix" and "Retry"). Retry echoes the package.json revision
+// the operator APPROVED for that run (reported by the session), so a script edited since is a
+// 409 and the Start card — with "What runs" open and the change marked — comes back.
 import { DropdownSelect } from "@protolabsai/ui/forms";
 import { InlineFrameCard } from "@protolabsai/ui/ai";
 import { Alert, Spinner } from "@protolabsai/ui/data";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@protolabsai/ui/menu";
 import { Tooltip, useToast } from "@protolabsai/ui/overlays";
-import { Button, Empty } from "@protolabsai/ui/primitives";
+import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { onChatReady } from "../app/chatSlashPalette";
 import { navigate } from "../app/palette/nav";
@@ -80,6 +82,51 @@ function phaseOf(state: PreviewState | undefined, project: string): Phase {
   return srv.running && srv.url_confirmed ? "running" : "loading";
 }
 
+/** A server run's identity: its start time (stable across mounts, reloads and polls). */
+function runId(server: PreviewServer): string {
+  return String(server.started_at ?? server.pid ?? "");
+}
+
+// ── Showing the dev server in the shared browser session: once per server RUN ───────────
+// Tracked outside the component, so switching File → Preview, going full width or any other
+// remount never navigates the page again (which would drop the app's route and state). The
+// route also leaves a page that is already on the dev server's origin alone.
+
+type OpenState = { status: "pending" | "ok" | "error"; error?: string };
+const opens = new Map<string, OpenState>();
+const openListeners = new Set<() => void>();
+const OPENS_KEPT = 20;
+
+function setOpen(key: string, value: OpenState) {
+  opens.delete(key);
+  opens.set(key, value);
+  while (opens.size > OPENS_KEPT) opens.delete(opens.keys().next().value as string);
+  for (const fn of openListeners) fn();
+}
+
+function openRunOnce(key: string, url: string, again = false) {
+  const cur = opens.get(key);
+  if (cur && !(again && cur.status === "error")) return;
+  setOpen(key, { status: "pending" });
+  api.previewNav("open", url, { unlessOnOrigin: true }).then(
+    // The route answers 200 with {ok: false, error} when the page can't open.
+    (r) => setOpen(key, r?.ok ? { status: "ok" } : { status: "error", error: r?.error || "The browser couldn’t open the dev server." }),
+    (error) => setOpen(key, { status: "error", error: errorText(error) }),
+  );
+}
+
+function useOpenState(key: string | null): OpenState | undefined {
+  return useSyncExternalStore(
+    (fn) => { openListeners.add(fn); return () => { openListeners.delete(fn); }; },
+    () => (key ? opens.get(key) : undefined),
+  );
+}
+
+/** Test seam: forget which runs were shown. */
+export function resetPreviewOpens() {
+  opens.clear();
+}
+
 function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return error instanceof Error ? error.message : String(error);
@@ -127,21 +174,21 @@ export default function PreviewTab({ project }: { project: string }) {
   });
   const state = stateQ.data;
   const server = state?.server ?? null;
-  // A failed run whose script changed since (Retry found a new command, or a 409): the session
-  // still reports that exited server, so remember it here and show the Start card instead.
-  const [needsStart, setNeedsStart] = useState<number | null>(null);
+  // A failed run whose package changed since its approval (Retry got a 409): the session still
+  // reports that exited server, so remember it here and show the Start card instead.
+  const [needsStart, setNeedsStart] = useState<string | null>(null);
   let phase: Phase = bindError || stateQ.error ? "unavailable" : phaseOf(state, project);
-  if (phase === "failed" && needsStart != null && server?.pid === needsStart) phase = "idle";
+  const refused = phase === "failed" && needsStart != null && server != null && runId(server) === needsStart;
+  if (refused) phase = "idle";
 
   // A confirmed URL is shown in the shared browser session once per server run.
-  const opened = useRef<string | null>(null);
+  const openKey = phase === "running" && server ? `${project}|${runId(server)}|${server.url}` : null;
   useEffect(() => {
-    if (phase !== "running" || !server) return;
-    const run = `${server.pid ?? ""}|${server.url}`;
-    if (opened.current === run) return;
-    opened.current = run;
-    api.previewNav("open", server.url).catch(() => { opened.current = null; });
-  }, [phase, server]);
+    if (openKey && server) openRunOnce(openKey, server.url);
+  }, [openKey, server]);
+  const open = useOpenState(openKey);
+  const openError = phase === "running" && open?.status === "error";
+  if (openError) phase = "failed";
 
   let body;
   if (phase === "unavailable") {
@@ -162,9 +209,14 @@ export default function PreviewTab({ project }: { project: string }) {
       </div>
     );
   } else if (phase === "idle") {
-    body = <NotStarted project={project} />;
+    // After a refused Retry, compare against what the operator approved for that run.
+    const approved = refused && server?.package_json_revision ? server.scripts ?? {} : null;
+    body = <NotStarted key={refused ? "refused" : "fresh"} project={project} approved={approved} refused={refused} />;
+  } else if (openError) {
+    body = <OpenFailed project={project} server={server!} error={open?.error ?? ""}
+      onRetry={() => openKey && openRunOnce(openKey, server!.url, true)} />;
   } else if (phase === "failed") {
-    body = <Failed project={project} server={server!} onNeedsStart={() => setNeedsStart(server?.pid ?? null)} />;
+    body = <Failed project={project} server={server!} onNeedsStart={() => setNeedsStart(runId(server!))} />;
   } else {
     body = <Running project={project} state={state!} phase={phase} layout={layout} />;
   }
@@ -179,7 +231,16 @@ export default function PreviewTab({ project }: { project: string }) {
 
 // ── Not started (§4.3) ───────────────────────────────────────────────────────────────────
 
-function NotStarted({ project }: { project: string }) {
+/** The scripts `<pm> run dev` runs, in the order it runs them. */
+const LIFECYCLE = ["predev", "dev", "postdev"] as const;
+
+function NotStarted({ project, approved, refused }: {
+  project: string;
+  /** The scripts the operator approved for the last run (null = no approval to compare). */
+  approved: Record<string, string> | null;
+  /** Retry was refused (409): package.json changed since that approval. */
+  refused: boolean;
+}) {
   const qc = useQueryClient();
   const cmdQ = useQuery({
     queryKey: commandKey(project),
@@ -189,8 +250,10 @@ function NotStarted({ project }: { project: string }) {
     staleTime: 0,
   });
   const [starting, setStarting] = useState(false);
-  const [changed, setChanged] = useState(false);
+  const [changed, setChanged] = useState(refused);
+  const [baseline, setBaseline] = useState<Record<string, string> | null>(approved);
   const [startError, setStartError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
 
   async function start(cmd: PreviewCommand) {
     setStarting(true);
@@ -200,8 +263,10 @@ function NotStarted({ project }: { project: string }) {
       qc.setQueryData(previewStateKey(project), next);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        // The script changed since the card was shown: show the card again, with the new command.
+        // The script changed since the card was shown: show the card again, with the new
+        // command, and mark what changed against what this card showed.
         setChanged(true);
+        if (!baseline) setBaseline(cmd.scripts ?? {});
         await qc.invalidateQueries({ queryKey: commandKey(project) });
       } else {
         setStartError(errorText(error));
@@ -210,6 +275,14 @@ function NotStarted({ project }: { project: string }) {
       setStarting(false);
     }
   }
+
+  const fresh = cmdQ.data?.scripts ?? {};
+  const changedNames = baseline
+    ? LIFECYCLE.filter((n) => (baseline[n] ?? null) !== (fresh[n] ?? null))
+    : [];
+  const changeCount = changedNames.length;
+  // Something changed since the last approval: open "What runs" so the operator sees it.
+  useEffect(() => { if (changed || changeCount > 0) setExpanded(true); }, [changed, changeCount]);
 
   if (cmdQ.isPending) {
     return (
@@ -225,6 +298,7 @@ function NotStarted({ project }: { project: string }) {
     );
   }
   const cmd = cmdQ.data;
+  const rows = LIFECYCLE.filter((n) => n in fresh || (baseline != null && n in baseline));
   return (
     <div className="preview-tab__start" data-testid="preview-not-started">
       <Empty
@@ -246,8 +320,34 @@ function NotStarted({ project }: { project: string }) {
           </Button>
         }
       />
+      {rows.length ? (
+        <details className="preview-tab__runs" data-testid="preview-what-runs" open={expanded}
+          onToggle={(e) => setExpanded(e.currentTarget.open)}>
+          <summary>What runs</summary>
+          <dl className="preview-tab__scripts">
+            {rows.map((name) => {
+              const isChanged = changedNames.includes(name);
+              const text = fresh[name];
+              return (
+                <div key={name} className="preview-tab__script" data-testid={`preview-script-${name}`}
+                  data-changed={isChanged || undefined}>
+                  <dt>
+                    {name}
+                    {isChanged ? <Badge status="warning">{text == null ? "removed" : baseline && name in baseline ? "changed" : "new"}</Badge> : null}
+                  </dt>
+                  <dd>{text == null ? <span className="preview-tab__consent">Not run any more</span> : <code>{text}</code>}</dd>
+                </div>
+              );
+            })}
+          </dl>
+        </details>
+      ) : null}
       {changed && !startError ? (
-        <Alert status="info" title="The dev command changed">Check the command above before you start.</Alert>
+        <Alert status="info" title="package.json changed since your last OK">
+          {changeCount
+            ? `Changed: ${changedNames.join(", ")}. Check What runs before you start.`
+            : "Check What runs before you start."}
+        </Alert>
       ) : null}
       {startError ? <Alert status="error" title="Couldn’t start the dev server">{startError}</Alert> : null}
     </div>
@@ -278,17 +378,17 @@ function Failed({ project, server, onNeedsStart }: {
   }
 
   async function retry() {
-    // Retry re-runs the command the operator already approved. If the script changed since,
-    // the server refuses (409) and the not-started card comes back with the new command.
+    // Retry re-runs exactly what the operator approved for this run: the command and the
+    // package.json revision the session reports for it (also after a page reload, and when
+    // the agent's approval card started it). Any edit since — predev included — makes the
+    // server refuse (409) and the Start card comes back showing the new scripts. No recorded
+    // revision ("") is always refused.
     setRetrying(true);
     try {
-      const cmd = await api.previewCommand();
-      if (cmd.command !== server.command) {
-        await qc.invalidateQueries({ queryKey: commandKey(project) });
-        onNeedsStart();
-        return;
-      }
-      const next = await api.previewStart({ command: cmd.command, package_json_revision: cmd.package_json_revision });
+      const next = await api.previewStart({
+        command: server.command,
+        package_json_revision: server.package_json_revision ?? "",
+      });
       qc.setQueryData(previewStateKey(project), next);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -313,6 +413,30 @@ function Failed({ project, server, onNeedsStart }: {
             Ask Engineer to fix
           </Button>
           <Button size="sm" variant="ghost" loading={retrying} onClick={() => void retry()}>
+            <RotateCw size={14} aria-hidden />
+            Retry
+          </Button>
+        </div>
+      </Alert>
+    </div>
+  );
+}
+
+/** The server runs but the shared browser couldn't show it (`/nav` answered `ok: false`). */
+function OpenFailed({ project, server, error, onRetry }: {
+  project: string;
+  server: PreviewServer;
+  error: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="preview-tab__failed" data-testid="preview-open-failed">
+      <Alert status="error" title={`Couldn’t show ${project} in the preview`}>
+        <pre className="preview-tab__log" tabIndex={0} aria-label="Browser error"
+          data-testid="preview-open-error">{error}</pre>
+        <span className="preview-tab__consent">The dev server is running at {server.url}.</span>
+        <div className="preview-tab__actions">
+          <Button size="sm" variant="ghost" onClick={onRetry}>
             <RotateCw size={14} aria-hidden />
             Retry
           </Button>

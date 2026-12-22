@@ -456,6 +456,14 @@
 .preview-tab__command-line code,
 .preview-tab__menu-address { font-family: var(--pl-font-mono); overflow-wrap: anywhere; }
 .preview-tab__consent { color: var(--pl-color-fg-muted); }
+/* "What runs" (§4.3): every script `<pm> run dev` executes, opened when one changed. */
+.preview-tab__runs { min-width: 0; }
+.preview-tab__runs > summary { cursor: pointer; color: var(--pl-color-fg-muted); }
+.preview-tab__scripts { display: flex; flex-direction: column; gap: var(--pl-space-1); margin: var(--pl-space-2) 0 0; }
+.preview-tab__script { display: flex; flex-direction: column; gap: var(--pl-space-0_5); min-width: 0; }
+.preview-tab__script dt { display: flex; align-items: center; gap: var(--pl-space-1); font-family: var(--pl-font-mono); color: var(--pl-color-fg-muted); }
+.preview-tab__script dd { margin: 0; min-width: 0; }
+.preview-tab__script code { font-family: var(--pl-font-mono); overflow-wrap: anywhere; }
 .preview-tab__status {
   display: flex;
   align-items: center;
@@ -520,6 +528,15 @@
    size. The tap area grows through an ::after overlay so the layout does not move. Icon
    buttons already get this from @protolabsai/ui-css touch.css. */
 @media (hover: none) {
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76: the bar and the pill strip
+     scroll sideways (overflow-x: auto), which also clips the ::after overlays vertically, so
+     on touch they let the overlays out; the bar is tall enough to hold them. */
+  .code-pane__bar,
+  .code-pane__bar .pl-tabs--segmented {
+    overflow: visible;
+  }
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .code-pane__bar { min-height: 44px; }
   /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
   .code-pane__bar .pl-seg,
   .preview-tab .pl-btn:not(.pl-btn--icon),

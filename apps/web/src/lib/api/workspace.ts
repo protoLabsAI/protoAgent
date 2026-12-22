@@ -79,6 +79,13 @@ export type PreviewServer = {
   exit_code: number | null;
   /** The server's last few output lines (absent on an older plugin). */
   log?: string[];
+  /** When this run started (epoch seconds): the run's identity across mounts and reloads. */
+  started_at?: number;
+  /** The package.json revision the operator approved for this run — Retry echoes it, so a
+   *  script edited since is a 409, never a silent re-run. "" = none recorded. */
+  package_json_revision?: string;
+  /** The predev/dev/postdev scripts that approval covered. */
+  scripts?: Record<string, string>;
 };
 
 /** GET /api/plugins/agent_browser/preview — the one Preview session per instance. */
@@ -190,11 +197,12 @@ export const workspaceApi = {
     return request<PreviewState & { ok: boolean }>(`${PREVIEW}/start`, { method: "POST", body });
   },
   // The shared browser session's toolbar route (open / reload / back / forward). A failed
-  // command answers 200 with `{ok: false, error}`.
-  previewNav(action: "open" | "reload", url?: string) {
-    return request<{ ok: boolean; error?: string }>("/api/plugins/agent_browser/nav", {
+  // command answers 200 with `{ok: false, error}`. `unlessOnOrigin`: leave a page already on
+  // that origin alone (`skipped: true`).
+  previewNav(action: "open" | "reload", url?: string, opts?: { unlessOnOrigin?: boolean }) {
+    return request<{ ok: boolean; error?: string; skipped?: boolean }>("/api/plugins/agent_browser/nav", {
       method: "POST",
-      body: url ? { action, url } : { action },
+      body: url ? { action, url, ...(opts?.unlessOnOrigin ? { unless_on_origin: true } : {}) } : { action },
     });
   },
   resolveMissingFolder(body: { name: string; path: string; action: "remove" | "relocate"; new_path?: string }) {

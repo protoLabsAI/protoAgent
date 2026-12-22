@@ -89,7 +89,7 @@ EXPECTED_TOOLS = {
 
 # The Workspace Preview tools (preview.py) register beside the browser toolset, not in it.
 PREVIEW_TOOLS = {"browser_preview_start", "browser_preview_status", "browser_preview_device",
-                 "browser_preview_stop"}
+                 "browser_preview_stop", "browser_preview_check"}
 REGISTERED_TOOLS = EXPECTED_TOOLS | PREVIEW_TOOLS
 # …and its gated session routes.
 PREVIEW_ROUTES = {"/preview", "/preview/project", "/preview/device", "/preview/command",
@@ -4603,6 +4603,28 @@ def test_nav_route_validates(monkeypatch):
     assert c.post("/api/plugins/agent_browser/nav", json={"action": "bogus"}).json()["ok"] is False
     assert c.post("/api/plugins/agent_browser/nav", json={"action": "open"}).json()["error"] == "url required"
     assert c.post("/api/plugins/agent_browser/nav", json={"action": "reload"}).json()["ok"] is True
+
+
+def test_nav_open_unless_on_origin_leaves_a_page_on_the_dev_server_alone(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    rec = []
+    page = {"url": "http://127.0.0.1:5173/step2#s"}
+
+    def _run(args, **kw):
+        rec.append(list(args))
+        out = page["url"] if args[-2:] == ["get", "url"] else "ok"
+        return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(bp.subprocess, "run", _run)
+    c = TestClient(_app())
+    body = {"action": "open", "url": "http://localhost:5173/", "unless_on_origin": True}
+    assert c.post("/api/plugins/agent_browser/nav", json=body).json() == {"ok": True, "error": "", "skipped": True}
+    assert not any("open" in a for a in rec)
+    page["url"] = "https://example.com/"  # another origin: the dev server is opened
+    assert "skipped" not in c.post("/api/plugins/agent_browser/nav", json=body).json()
+    assert rec[-1][-2:] == ["open", "http://localhost:5173/"]
+    assert not bp._same_origin("http://localhost:5174/", "http://localhost:5173/")
 
 
 def test_nav_open_applies_launch_flags(monkeypatch):

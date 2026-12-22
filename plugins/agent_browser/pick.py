@@ -1,5 +1,7 @@
-"""Workspace Preview element picks (ADR 0112). Never fetch a replacement map
-from the dev server: only Chrome knows which compilation produced a stack.
+"""Workspace Preview element picks (ADR 0112). Never replace a client chunk map
+at pick time: only Chrome knows which compilation produced a stack.
+A resolver with ``fetch_maps`` (Next.js) has an external map fetched once,
+when Chrome reports the script parsed, and must still prove the file unchanged.
 """
 
 from __future__ import annotations
@@ -9,11 +11,13 @@ import base64
 import io
 import json
 import math
+import os
 import re
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from . import boundaries
 
@@ -40,8 +44,10 @@ _INSPECT = """function(properties) {
   }
   const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
       .map(name => el.getAttribute(name)?.slice(0, 256));
+  const uniqueId = !!el.id && el.id === identity[0] &&
+      el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1;
   return {tag: el.localName, text: (el.textContent || '').slice(0, 512),
-          identity, styles, owners,
+          identity, uniqueId, styles, owners,
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
 }"""
@@ -108,8 +114,8 @@ def _segment(segment: str) -> list[int]:
     return fields
 
 
-def _original(mapping: str, line: int, column: int) -> tuple[int, int] | None:
-    index = original = 0
+def _original(mapping: str, line: int, column: int) -> tuple[int, int, int] | None:
+    index = original = original_column = 0
     for n, row in enumerate(mapping.split(";", line), 1):
         generated = 0
         match = None
@@ -123,7 +129,8 @@ def _original(mapping: str, line: int, column: int) -> tuple[int, int] | None:
             else:
                 index += fields[1]
                 original += fields[2]
-                match = (index, original + 1)
+                original_column += fields[3]
+                match = (index, original + 1, original_column + 1)
         if n == line:
             return match
     return None
@@ -173,7 +180,7 @@ class ViteResolver:
         pos = _original(sm["mappings"], line, column)
         if not pos or pos[0] < 0 or pos[1] < 1:
             return None
-        index, original = pos
+        index, original, _ = pos
         module = Path(unquote(urlsplit(url).path).lstrip("/"))
         path = Path(sm.get("sourceRoot") or "") / unquote(sm["sources"][index])
         if path.is_absolute():
@@ -185,16 +192,18 @@ class ViteResolver:
         return Source(path.as_posix(), original, tag, loaded if isinstance(loaded, str) else None)
 
 
-_RESOLVERS = {"vite": ViteResolver}
+_RESOLVERS: dict[str, type] = {"vite": ViteResolver}
+FETCHED_MAP = "data:application/json;x-fetched;base64,"
 
 
-def _verify(root: Path, source: Source):
+def _read_project(root: Path, relative: str) -> tuple[str, int] | None:
+    """Fenced read of a project-relative source: (text, mtime_ns), or None if refused."""
     from tools.code_workspace import hidden, pinned_directory
     from tools.fs_view import open_regular
 
-    path = Path(source.path)
-    if (not path.name or path.is_absolute() or path.anchor or ".." in path.parts or hidden(source.path)
-            or "\\" in source.path or "node_modules" in path.parts):
+    path = Path(relative)
+    if (not path.name or path.is_absolute() or path.anchor or ".." in path.parts or hidden(relative)
+            or "\\" in relative or "node_modules" in path.parts):
         return None
     target = root / path
     try:
@@ -203,13 +212,42 @@ def _verify(root: Path, source: Source):
             if fd is None and target.resolve(strict=True) != target:
                 return None
             with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
+                mtime = os.fstat(file.fileno()).st_mtime_ns
                 data = file.read(_MAX_SOURCE + 1)
         if len(data) > _MAX_SOURCE:
             return None
-        line, status = verify_line(source, data.decode("utf-8"))
-        return path.as_posix(), line, status
+        return data.decode("utf-8"), mtime
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def _verify(root: Path, source: Source):
+    read = _read_project(root, source.path)
+    if read is None:
+        return None
+    line, status = verify_line(source, read[0])
+    return Path(source.path).as_posix(), line, status
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a 3xx raises instead of leaving the dev server's origin
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+_MAX_FETCH = _MAX_MAP * 3 // 4  # still fits the map store once base64-encoded
+
+
+def _fetch(url: str, body: dict | None = None) -> bytes:
+    """GET (or POST JSON to) the local dev server, bounded. Blocking: run in a thread."""
+    request = urllib.request.Request(url, method="GET" if body is None else "POST",
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with _OPENER.open(request, timeout=3) as response:
+        data = response.read(_MAX_FETCH + 1)
+    if len(data) > _MAX_FETCH:
+        raise ValueError("response too large")
+    return data
 
 
 def _crop(frame, rect):
@@ -285,6 +323,8 @@ class Picker:
         self._origin = ""
         self._loaded = asyncio.Event()
         self._generation = 0
+        self._fetch_maps = False
+        self._fetches: set[asyncio.Task] = set()
 
     def _event(self, method, params):
         if method == "Page.frameNavigated" and not params["frame"].get("parentId"):
@@ -292,6 +332,7 @@ class Picker:
             self._map_bytes = 0
             self._generation += 1
             self._loaded.clear()
+            self._fetches.clear()  # an in-flight fetch drops its result on the generation check
         elif method == "Page.loadEventFired":
             self._loaded.set()
         elif method == "Debugger.scriptParsed":
@@ -299,13 +340,34 @@ class Picker:
             data = params.get("sourceMapURL", "")
             if not _project_module(url, self._origin):
                 return
-            if url in self.maps:
-                if self.maps[url] != data:  # ambiguous stack, no safe snapshot
-                    self.maps[url] = ""
-            elif (data.startswith("data:application/json") and len(data) <= _MAX_MAP
-                  and self._map_bytes + len(data) <= 16 << 20 and len(self.maps) < 512):
-                self.maps[url] = data
-                self._map_bytes += len(data)
+            if self._fetch_maps and data and not data.startswith("data:") and len(self._fetches) < 512:
+                task = asyncio.get_running_loop().create_task(
+                    self._fetch_map(url, urljoin(url, data), self._generation))
+                self._fetches.add(task)
+                task.add_done_callback(self._fetches.discard)
+                return
+            self._store_map(url, data)
+
+    def _store_map(self, url, data):
+        if url in self.maps:
+            if self.maps[url] != data:  # ambiguous stack, no safe snapshot
+                self.maps[url] = ""
+        elif (data.startswith("data:application/json") and len(data) <= _MAX_MAP
+              and self._map_bytes + len(data) <= 16 << 20 and len(self.maps) < 512):
+            self.maps[url] = data
+            self._map_bytes += len(data)
+
+    async def _fetch_map(self, url, target, generation):
+        """Snapshot an external map as soon as its script is parsed. The stored
+        prefix marks it fetched: resolvers must not trust its sourcesContent alone."""
+        if not target.startswith(self._origin + "/"):
+            return
+        try:
+            data = await asyncio.to_thread(_fetch, target)
+        except (OSError, ValueError):
+            return
+        if generation == self._generation and self._origin:
+            self._store_map(url, FETCHED_MAP + base64.b64encode(data).decode("ascii"))
 
     async def disable(self):
         if self._origin:
@@ -313,6 +375,9 @@ class Picker:
             self._origin = ""
             self.maps.clear()
             self._map_bytes = 0
+            for task in self._fetches:
+                task.cancel()
+            self._fetches.clear()
             await self.cdp.call("Debugger.disable")
 
     async def prepare(self):
@@ -322,9 +387,11 @@ class Picker:
             raise ValueError
         url = urlsplit(server.url)
         origin = f"{url.scheme}://{url.netloc}"
-        if origin == self._origin:
+        factory = _RESOLVERS.get(server.command.framework)
+        if origin == self._origin and self._fetch_maps == bool(getattr(factory, "fetch_maps", False)):
             return server
         await self.disable()
+        self._fetch_maps = bool(getattr(factory, "fetch_maps", False))
         self._origin = origin
         self.cdp.pick_event = self._event
         try:
@@ -357,6 +424,8 @@ class Picker:
         return element, (sx, sy), (w, h)
 
     async def _resolve(self, resolver: Resolver | None, element: dict):
+        if resolver and self._fetches:
+            await asyncio.wait(set(self._fetches), timeout=3)
         return await resolver.resolve(self.cdp, element) if resolver else None
 
     async def _location(self, root, source):
@@ -381,6 +450,10 @@ class Picker:
         if self._generation != generation or self.manager.server is not server or not server.running():
             raise ValueError
         reloaded = False
+        if location is None and getattr(resolver, "ambiguous", False):
+            # A hot update reused the chunk URL (Next.js): only a reload can tell
+            # which compilation runs, so retry without a file to hold it to.
+            location = (None, None, "approximate")
         if location and location[2] == "approximate":
             # Last resort. Keep the original crop and don't substitute a different
             # element if the layout or page state changes across a reload.
@@ -397,10 +470,16 @@ class Picker:
                     f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
                     "requestAnimationFrame(() => done(true)); }))"))
                 retry, _, _ = await self._inspect(x, y)
+                # Next Fast Refresh preserves state (e.g. a counter) that reload
+                # resets. A unique, untruncated ID on both pages can anchor the
+                # same element even when that state changes its visible text.
+                same_id = (server.command.framework == "next"
+                           and element.get("uniqueId") and retry.get("uniqueId"))
                 if (self._generation == generation + 1
-                        and all(element[k] == retry[k] for k in ("tag", "identity", "text"))):
+                        and all(element[k] == retry[k] for k in ("tag", "identity"))
+                        and (element["text"] == retry["text"] or same_id)):
                     fresh = await self._location(root, await self._resolve(resolver, retry))
-                    if (fresh and fresh[0] == location[0] and fresh[2] != "approximate"
+                    if (fresh and location[0] in (None, fresh[0]) and fresh[2] != "approximate"
                             and self._generation == generation + 1):
                         location = fresh
             except (RuntimeError, TimeoutError, KeyError, ValueError):
@@ -412,3 +491,8 @@ class Picker:
         return {"t": "pick", "number": number, "line": line,
                 "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
                 "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
+
+
+from .pick_next import NextResolver  # noqa: E402  (imports this module's contract)
+
+_RESOLVERS["next"] = NextResolver

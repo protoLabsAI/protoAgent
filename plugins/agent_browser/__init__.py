@@ -112,13 +112,17 @@ def register(registry) -> None:
     # starting a dev server needs an approval card, which a delegated subagent can't show.
     # The surface's ``stop`` ends the preview session at shutdown so no dev server outlives it.
     try:
-        from . import preview
+        from . import preview, preview_check
         for t in preview.build_preview_tools(cfg):
             registry.register_tool(t)
         registry.register_surface(_noop_start, stop=preview.MANAGER.shutdown, name="agent_browser_preview")
         if hasattr(registry, "register_late_tool_factory"):
             from .pick import bind_design_tools
             registry.register_late_tool_factory(bind_design_tools)
+        if callable(add_service) and hasattr(registry, "on"):
+            registry.on("fs.changed", preview.MANAGER.on_fs_changed)
+            add_service("preview_before", preview_check.before_capture(cfg, preview.MANAGER),
+                        "Capture the running project Preview before the first journaled edit.")
     except Exception:  # noqa: BLE001 — Preview is an add-on; the browser tools still serve
         log.exception("[agent_browser] registering the preview tools failed")
 

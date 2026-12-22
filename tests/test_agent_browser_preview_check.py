@@ -1,0 +1,210 @@
+"""Preview checks through the registered tool, agent writers, and private undo journal."""
+
+import base64
+import os
+import stat
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import HumanMessage
+from PIL import Image
+
+from events.bus import EventBus
+from graph import plugin_services
+from graph.config import LangGraphConfig
+from graph.multimodal import parse_multimodal_result
+from graph.plugins.host import HOST
+from graph.plugins.testkit import FakeRegistry, load_plugin
+from infra.paths import instance_paths
+from tools import turn_undo
+from tools.fs_tools import build_fs_tools, live_project_registry
+
+pytestmark = pytest.mark.platform_sensitive
+ROOT = Path(__file__).resolve().parents[1] / "plugins" / "agent_browser"
+pkg = load_plugin(ROOT, "preview_self_check")
+URL = "http://localhost:5173/"
+
+
+def _jpeg(color):
+    data = BytesIO()
+    Image.new("RGB", (8, 8), color).save(data, "JPEG")
+    return base64.b64encode(data.getvalue()).decode()
+
+
+class Page:
+    """A shared tab. The old loader survives a reload request until the next poll."""
+
+    def __init__(self, file):
+        self.file = file
+        self.url = URL
+        self.loader = 0
+        self.loading = False
+        self.captures = []
+        self.redirect = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    async def call(self, method, **params):
+        if method == "Page.getFrameTree":
+            frame = {"url": self.url, "loaderId": str(self.loader)}
+            if self.loading:
+                self.loading = False
+                self.loader += 1
+                self.url = self.redirect or self.url
+            return {"frameTree": {"frame": frame}}
+        if method == "Page.reload":
+            self.loading = True
+            return {}
+        if method == "Runtime.evaluate":
+            return {"result": {"value": True}}
+        if method == "Page.captureScreenshot":
+            self.captures.append(self.loader)
+            return {"data": _jpeg(self.file.read_text())}
+        raise AssertionError(method)
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    root = tmp_path.resolve() / "project"
+    root.mkdir()
+    page = Page(root / "color")
+    page.file.write_text("red")
+    config = LangGraphConfig(filesystem_enabled=True, filesystem_code_pane=True,
+                             filesystem_projects=[{"name": "app", "path": str(root), "write": True}])
+    monkeypatch.setattr(HOST, "config", lambda: config)
+    probe = pkg.preflight.Probe("agent-browser", cli_path="agent-browser", chrome="ok")
+    monkeypatch.setattr(pkg.preflight, "report", lambda *a: probe)
+    reg = FakeRegistry({}, plugin_id="agent_browser", plugin_dir=ROOT)
+    pkg.register(reg)
+    monkeypatch.setattr(plugin_services, "_SERVICES", reg.services)
+    bus = EventBus()
+    for handler in reg.handlers["fs.changed"]:
+        bus.subscribe_handler("fs.changed", handler)
+    monkeypatch.setattr(HOST, "publish", bus.publish)
+    # The tool, event handler and pre-write service share the registered manager.
+    manager = pkg.preview.MANAGER
+    monkeypatch.setattr(manager, "_spawn", lambda *a: SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(manager, "_kill", lambda p: None)
+    server = manager.start("app", root, pkg.preview.DevCommand("vite", ("vite",), "vite", URL), "approve")
+    server.url_seen.set()
+    monkeypatch.setattr(pkg.browser_stream, "resolve_page_target", lambda *a, **kw: ("ws://tab", ""))
+    monkeypatch.setattr(pkg.browser_stream, "CDPStream", lambda *a: page)
+    tools = {t.name: t for t in [*reg.tools, *build_fs_tools(config)]}
+    state = {"session_id": "chat", "messages": [HumanMessage("change color", id="one")]}
+
+    async def write(color="blue", path="color"):
+        result = await tools["write_file"].ainvoke(
+            {"project": "app", "path": path, "content": color, "state": state})
+        assert not result.startswith("Error")
+
+    async def check():
+        return await tools["browser_preview_check"].ainvoke({"state": state})
+
+    try:
+        yield SimpleNamespace(page=page, state=state, bus=bus, write=write, check=check, tools=tools)
+    finally:
+        manager.bind_project("")
+
+
+def _pair():
+    return turn_undo.preview_for_turn(("chat", "one"), "app", live_project_registry())
+
+
+async def test_check_after_edits_keeps_original_and_waits_for_reload(app):
+    await app.write()
+    app.state["messages"].append(HumanMessage("again", id="steer", additional_kwargs={"steered": True}))
+    await app.write("green")
+    result = parse_multimodal_result(await app.check())
+    assert [img["b64"] for img in result["images"]] == [_jpeg("red"), _jpeg("green")]
+    assert app.page.captures == [0, 1]
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("green"))
+    await app.write("yellow")
+    assert _pair()["after"] is None
+    assert parse_multimodal_result(await app.check())
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("yellow"))
+    assert turn_undo.load_turn("chat", "one")["files"]["color"]["prior"] == b"red"
+    app.state["session_id"] = "other"
+    assert (await app.check()).startswith("Error")
+    assert app.page.captures == [0, 1, 2]
+
+
+@pytest.mark.parametrize("limit", ["turns", "bytes"])
+async def test_pair_private_and_pruned_with_journal(app, monkeypatch, limit):
+    await app.write()
+    assert parse_multimodal_result(await app.check())
+    pair, = (instance_paths().instance_root / "turn-undo").glob("*/*/preview-*.json")
+    if os.name != "nt":
+        assert stat.S_IMODE(pair.stat().st_mode) == 0o600
+        assert stat.S_IMODE(pair.parent.stat().st_mode) == 0o700
+    if limit == "turns":
+        monkeypatch.setattr(turn_undo, "_MAX_TURNS", 1)
+    else:
+        monkeypatch.setattr(turn_undo, "_MAX_BYTES", sum(p.stat().st_size for p in pair.parent.iterdir()))
+    app.state["messages"].append(HumanMessage("next", id="two"))
+    await app.write("green")
+    assert not pair.parent.exists()
+    with pytest.raises(FileNotFoundError):
+        _pair()
+
+
+@pytest.mark.parametrize("url,path", [(URL + "%2eenv", "color"), (URL + "?path=.ssh%2Fconfig", "color"),
+                                     ("https://other.invalid/", "color"), (URL, "credentials.json")])
+async def test_never_captures_protected_or_foreign_views(app, url, path):
+    app.page.url = url
+    await app.write(path=path)
+    assert (await app.check()).startswith("Error")
+    assert app.page.captures == []
+
+
+async def test_redirect_to_secret_during_reload_does_not_complete_pair(app):
+    await app.write()
+    app.page.redirect = URL + "secrets.yaml"
+    assert (await app.check()).startswith("Error")
+    assert app.page.captures == [0]
+    assert _pair()["after"] is None
+
+
+async def test_missing_latest_event_cannot_reuse_a_previous_reload(app, monkeypatch):
+    await app.write()
+    monkeypatch.setattr(HOST, "publish", None)
+    await app.write("green")
+    app.bus.publish("fs.changed", {"project": "other", "paths": ["color"], "source": "agent"})
+    monkeypatch.setattr(pkg.preview_check, "_CHECK_TIMEOUT", 0.1)
+    assert "timed out" in await app.check()
+    assert app.page.captures == [0]
+    assert _pair()["after"] is None
+
+
+async def test_late_capture_cannot_overwrite_a_newer_edit(app, monkeypatch):
+    await app.write()
+    call = app.page.call
+
+    async def racing_capture(method, **params):
+        result = await call(method, **params)
+        if method == "Page.captureScreenshot":
+            await app.write("yellow")
+        return result
+
+    monkeypatch.setattr(app.page, "call", racing_capture)
+    assert (await app.check()).startswith("Error")
+    assert _pair()["after"] is None
+    monkeypatch.setattr(app.page, "call", call)
+    assert parse_multimodal_result(await app.check())
+    assert _pair()["after"] == _jpeg("yellow")
+
+
+async def test_missing_baseline_never_becomes_an_after_or_breaks_undo(app):
+    app.tools["edit_file"].invoke({"project": "app", "path": "color", "old": "red", "new": "blue",
+                                    "state": app.state})
+    assert app.page.captures == [0]
+    pair, = (instance_paths().instance_root / "turn-undo").glob("*/*/preview-*.json")
+    pair.unlink()
+    assert (await app.check()).startswith("Error")
+    assert app.page.captures == [0]
+    assert turn_undo.load_turn("chat", "one")["files"]["color"]["prior"] == b"red"

@@ -372,6 +372,12 @@ def build_panel_data_router(cfg: dict | None):
             # make the value safe.
             if (bad := bad_operand(url=url)):
                 return JSONResponse({"ok": False, "error": bad})
+            # The Code pane's Preview opens the dev server once per run; a page the shared
+            # session already shows on that origin (an app route, its state) is left alone.
+            if body.get("unless_on_origin"):
+                rc, cur = await asyncio.to_thread(lambda: _run("get", "url"))
+                if rc == 0 and _same_origin(cur, url):
+                    return JSONResponse({"ok": True, "error": "", "skipped": True})
             # launch flags (headed/profile/stealth/…) so a session started from the panel
             # matches one the agent opens.
             rc, err = await asyncio.to_thread(lambda: _run(*launch_flags(cfg), "open", url))
@@ -382,6 +388,29 @@ def build_panel_data_router(cfg: dict | None):
         return JSONResponse({"ok": rc == 0, "error": "" if rc == 0 else err[:300]})
 
     return router
+
+
+_LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+def _same_origin(current: str, url: str) -> bool:
+    """``current`` (the CLI's ``get url`` output) is on ``url``'s scheme, host and port;
+    the loopback names count as one host."""
+    from urllib.parse import urlsplit
+
+    page = next((w for w in str(current or "").split() if w.startswith(("http://", "https://"))), "")
+    if not page:
+        return False
+
+    def origin(u: str):
+        try:
+            p = urlsplit(u)
+            host = (p.hostname or "").lower()
+            return (p.scheme, "localhost" if host in _LOOPBACK else host, p.port)
+        except ValueError:
+            return None
+    a, b = origin(page), origin(url)
+    return a is not None and a == b
 
 
 # ── the interactive browser panel: a live, drivable CDP-screencast viewport ─────
