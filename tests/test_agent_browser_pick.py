@@ -1,0 +1,256 @@
+"""Workspace Preview picks through a scripted Chrome page socket, no dev server required."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib
+import io
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from graph.plugins.testkit import load_plugin
+
+pkg = load_plugin(Path(__file__).resolve().parents[1] / "plugins" / "agent_browser", "agent_browser")
+bp = importlib.import_module(f"{pkg.__name__}.browser_panel")
+pick, pv, bs = bp.pick, bp.preview, bp.browser_stream
+
+ORIGIN = "http://localhost:5173"
+MODULE = ORIGIN + "/src/App.jsx"
+LIB = f"    at exports.jsxDEV ({ORIGIN}/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=123:218:88)"
+STACK = f"Error: react-stack-top-frame\n{LIB}\n    at App ({MODULE}:20:21)"
+SOURCE = """import {createRoot} from 'react-dom/client'
+function App() {return <div>
+  <a href="#">first</a>
+  <a href="#">second</a>
+</div>}
+"""
+# Vite React 19 fixture: generated line 20 column 21 maps to the first
+# link. Includes negative deltas, an earlier segment and named mappings.
+MAPPINGS = ("AAEE;;;;;;;;;;;;;;;;AAFF,SAAQA,kBAAiB;AACzB,SAASC,MAAM;AAAC,SAAO,uBAAC,SACtB;"
+            "AAAA,2BAAC,OAAE,MAAK,KAAI,qBAAZ")
+
+
+def _content(result):
+    inner, marker = pick.boundaries.unwrap(result["untrusted"])
+    assert marker
+    return json.loads(inner)
+
+
+class Chrome:
+    def __init__(self):
+        self.messages = asyncio.Queue()
+        self.loaded = SOURCE
+        self.text = "first"
+        self.source = "App.jsx"
+        self.reloads = 0
+        self.owners = [{"tag": "a", "stack": STACK}]
+        self.clicks = []
+        self.on_reload = lambda: None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.messages.get()
+
+    def emit(self, method, **params):
+        self.messages.put_nowait(json.dumps({"method": method, "params": params}))
+
+    def script(self, url=MODULE):
+        data = json.dumps({"version": 3, "sources": [self.source], "sourcesContent": [self.loaded],
+                           "mappings": MAPPINGS}).encode()
+        self.emit("Debugger.scriptParsed", url=url,
+                  sourceMapURL="data:application/json;base64," + base64.b64encode(data).decode())
+
+    async def send(self, raw):
+        message = json.loads(raw)
+        cmd, params = message["method"], message["params"]
+        result = {}
+        if cmd == "Debugger.enable":
+            self.script()
+        elif cmd == "Runtime.evaluate" and not params.get("awaitPromise"):
+            result = {"result": {"value": [ORIGIN, 21, 490, 200, 100]}}
+        elif cmd == "DOM.getNodeForLocation":
+            result = {"backendNodeId": 1 if (params["x"], params["y"]) == (41, 505) else 2}
+        elif cmd == "DOM.resolveNode":
+            result = {"object": {"objectId": str(params["backendNodeId"])}}
+        elif cmd == "Runtime.callFunctionOn":
+            value = {"identity": ["link"], "tag": "a", "text": self.text if params["objectId"] == "1" else "other",
+                     "styles": {"color": "rgb(1, 2, 3)", "margin": "x" * 500, "other": "ignore"},
+                     "rect": [10, 10, 50, 30], "owners": self.owners}
+            result = {"result": {"value": value}}
+        elif cmd == "Page.captureScreenshot":
+            result = {"data": "anBlZw=="}
+        elif cmd == "Page.reload":
+            self.reloads += 1
+            self.on_reload()
+            self.emit("Page.frameNavigated", frame={"id": "main"})
+            self.script()
+            self.emit("Page.loadEventFired")
+        elif cmd == "Input.dispatchMouseEvent":
+            self.clicks.append(params["type"])
+        self.messages.put_nowait(json.dumps({"id": message["id"], "result": result}))
+
+
+@pytest.fixture
+def page(tmp_path):
+    path = tmp_path / "src" / "App.jsx"
+    path.parent.mkdir()
+    path.write_bytes(SOURCE.encode())
+    manager = pv.PreviewManager()
+    manager._server = pv.DevServer("app", str(tmp_path), SimpleNamespace(framework="vite"),
+                                   SimpleNamespace(poll=lambda: None), ORIGIN + "/")
+    manager.server.url_seen.set()
+    return SimpleNamespace(manager=manager, chrome=Chrome(), path=path)
+
+
+@pytest.fixture
+async def session(page):
+    cdp = bs.CDPStream("unused", None)
+    cdp._ws = page.chrome
+    cdp._lock = asyncio.Lock()
+    cdp._reader = asyncio.create_task(cdp._read_loop())
+    frame = io.BytesIO()
+    Image.new("RGB", (400, 200), "red").save(frame, "JPEG")
+    cdp.last_frame = frame.getvalue(), {"deviceWidth": 200, "deviceHeight": 100,
+                                        "scrollOffsetX": 21, "scrollOffsetY": 490}
+    try:
+        yield pick.Picker(cdp, page.manager)
+    finally:
+        cdp.reader_task.cancel()
+        await asyncio.gather(cdp.reader_task, return_exceptions=True)
+
+
+async def test_scrolled_vite_pick_includes_verified_location_crop_and_untrusted_styles(session, monkeypatch):
+    class DesignCheck:
+        name = "ds_check"
+
+        async def ainvoke(self, args):
+            return "use --pl-color-link" if "rgb(1, 2, 3)" in args["code"] else None
+
+    monkeypatch.setattr(pick, "_ds_check", None)
+    pick.bind_design_tools([DesignCheck()], None)
+    result = await session.pick(20, 15)
+    data = _content(result)
+    assert (data["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
+    assert result["number"] == 1 and not result["reloaded"]
+    assert data["text"] == "first" and data["design_system"] == "use --pl-color-link"
+    assert data["styles"] == {"color": "rgb(1, 2, 3)", "margin": "x" * 128}
+    with Image.open(io.BytesIO(base64.b64decode(result["screenshot"]))) as crop:
+        assert crop.size == (80, 40)
+
+
+@pytest.mark.parametrize("shift", [1, -1])
+async def test_hot_update_keeps_original_script_even_if_old_line_now_holds_second_link(page, session, shift):
+    await session.prepare()
+    current = "\n" + SOURCE if shift > 0 else SOURCE.split("\n", 1)[1]
+    page.path.write_bytes(current.encode())
+    page.chrome.loaded = current
+    page.chrome.script(MODULE + "?t=123")
+    result = await session.pick(20, 15)
+    assert (result["line"], result["line_status"], result["reloaded"]) == (3 + shift, "remapped", False)
+
+
+async def test_conflicting_maps_for_same_url_cannot_authenticate_a_stack(page, session):
+    await session.prepare()
+    page.chrome.loaded = SOURCE.split("\n", 1)[1]
+    page.path.write_bytes(page.chrome.loaded.encode())
+    page.chrome.script()
+    result = await session.pick(20, 15)
+    assert result["line_status"] == "approximate" and result["line"] is None
+
+
+@pytest.mark.parametrize("reload_case", ["fresh", "no_snapshot", "wrong_tag", "other_element"])
+async def test_uncertain_location_reloads_once_then_requires_both_checks_and_same_element(page, session, reload_case):
+    current = SOURCE.replace('href="#"', 'href="/new"')
+    if reload_case == "wrong_tag":
+        current = current.replace("<a ", "<abbr ")
+    page.path.write_bytes(current.encode())
+
+    def reload():
+        page.chrome.loaded = None if reload_case == "no_snapshot" else current
+        if reload_case == "other_element":
+            page.chrome.text = "other"
+
+    page.chrome.on_reload = reload
+    result = await session.pick(20, 15)
+    assert result["reloaded"] and page.chrome.reloads == 1
+    assert result["line_status"] == ("exact" if reload_case == "fresh" else "approximate")
+
+
+async def test_library_fiber_climbs_to_project_jsx_and_reconnect_keeps_number(page, session):
+    page.chrome.loaded = SOURCE.replace("<a ", "<Link ")
+    page.path.write_bytes(page.chrome.loaded.encode())
+    page.chrome.owners = [{"tag": "a", "stack": LIB}, {"tag": "Link", "stack": STACK}]
+    result = await session.pick(20, 15)
+    assert (_content(result)["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
+    again = await pick.Picker(session.cdp, page.manager).pick(20, 15)
+    assert (result["number"], again["number"]) == (1, 2)
+
+
+@pytest.mark.platform_sensitive
+def test_react_19_inspection_reads_host_and_owner_debug_stacks():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = """
+    const innerWidth = 300, innerHeight = 200;
+    const getComputedStyle = () => ({getPropertyValue: () => 'red'});
+    const el = {nodeType: 1, localName: 'a', getAttribute: () => null,
+      getBoundingClientRect: () => ({top: 10, left: 5, bottom: 30, right: 100}),
+      __reactFiber$test: {_debugStack: {stack: 'library'},
+        _debugOwner: {type: function Link(){}, _debugStack: {stack: 'project'}}}};
+    """ + f"console.log(JSON.stringify(({pick._INSPECT}).call(el, ['color'])))"
+    data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
+    assert data["owners"] == [{"tag": "a", "stack": "library"}, {"tag": "Link", "stack": "project"}]
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("source", [".env.local", ".git/App.jsx", "credentials.json", "../escape.jsx", "missing.jsx"])
+async def test_refuses_hidden_traversal_and_missing_files(page, session, source):
+    page.chrome.source = source
+    if source != "missing.jsx":
+        path = page.path.parent / source
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(SOURCE.encode())
+    result = await session.pick(20, 15)
+    assert _content(result)["file"] is None and result["line"] is None
+    assert result["line_status"] == "approximate" and not result["reloaded"]
+
+
+def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    class Stream(bs.CDPStream):
+        async def __aenter__(self):
+            self._lock = asyncio.Lock()
+            self._ws = page.chrome
+            self._reader = asyncio.create_task(self._read_loop())
+            return self
+
+        async def __aexit__(self, *args):
+            self._reader.cancel()
+
+    monkeypatch.setattr(bs, "CDPStream", Stream)
+    monkeypatch.setattr(bs, "resolve_page_target", lambda *a, **kw: ("ws://page", ""))
+    monkeypatch.setattr(pv, "MANAGER", page.manager)
+    app = FastAPI()
+    app.include_router(bp.build_panel_data_router({}))
+    client = TestClient(app)
+    ticket = client.post("/stream-ticket").json()["ticket"]
+    with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
+        for enabled in (True, False):
+            ws.send_json({"t": "pick-mode", "enabled": enabled})
+            for action in ("down", "up"):
+                ws.send_json({"t": "mouse", "action": action, "x": 20, "y": 15})
+        ws.send_json({"t": "pick", "x": 20, "y": 15})
+        assert [ws.receive_json()["number"] for _ in range(2)] == [1, 2]
+        assert page.chrome.clicks == ["mousePressed", "mouseReleased"]

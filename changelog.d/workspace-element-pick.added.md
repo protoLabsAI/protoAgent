@@ -1,0 +1,1 @@
+- **Workspace Preview can identify a clicked element.** The browser stream returns a cropped screenshot, computed styles and a verified Vite source location. Picks flag remapped or approximate lines after hot reloads.

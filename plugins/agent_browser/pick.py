@@ -1,0 +1,413 @@
+"""Workspace Preview element picks (ADR 0112). Never fetch a replacement map
+from the dev server: only Chrome knows which compilation produced a stack.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+from urllib.parse import unquote, urlsplit
+
+from . import boundaries
+
+_MAX_SOURCE = 1 << 20
+_MAX_MAP = 4 << 20
+_STYLES = ("color", "background-color", "font-family", "font-size", "font-weight",
+           "line-height", "display", "gap", "padding", "margin", "border", "border-radius",
+           "box-shadow", "width", "height")
+
+# Read the host fiber first. A library may create the DOM node in node_modules,
+# in which case its owner's creation stack locates the component JSX in the app.
+_INSPECT = """function(properties) {
+  const el = this.nodeType === 1 ? this : this.parentElement;
+  const rect = el.getBoundingClientRect(), css = getComputedStyle(el);
+  const styles = {};
+  for (const name of properties) styles[name] = css.getPropertyValue(name).slice(0, 128);
+  const owners = [];
+  let f = el[Object.keys(el).find(k => k.startsWith('__reactFiber$'))];
+  for (let i = 0; f && i < 16; i++, f = f._debugOwner) {
+    const type = f.type;
+    const tag = i ? type?.displayName || type?.name || type?.render?.name || f.name : el.localName;
+    owners.push({tag: String(tag || '').slice(0, 100),
+                 stack: String(f._debugStack?.stack || '').slice(0, 4096)});
+  }
+  const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
+      .map(name => el.getAttribute(name)?.slice(0, 256));
+  return {tag: el.localName, text: (el.textContent || '').slice(0, 512),
+          identity, styles, owners,
+          rect: [Math.max(0, rect.left), Math.max(0, rect.top),
+                 Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
+}"""
+
+
+@dataclass(frozen=True)
+class Source:
+    """Resolver contract: 1-based original line and JSX tag, plus the *loaded*
+    source if known. A missing snapshot can never substantiate an exact line."""
+    path: str
+    line: int
+    tag: str
+    loaded: str | None
+
+
+class Resolver(Protocol):
+    async def resolve(self, cdp, element: dict) -> Source | None: ...
+
+
+def verify_line(source: Source, current: str) -> tuple[int, str]:
+    """Shared by framework resolvers. Only remap an unambiguous unchanged line
+    outside the edited span (a common prefix/suffix diff, linear even on repeats)."""
+    line, old = source.line, source.loaded
+    uncertain = (line, "approximate")
+    if old is None or not re.fullmatch(r"[\w$.-]+", source.tag):
+        return uncertain
+    tag = re.compile(r"<" + re.escape(source.tag) + r"(?=[\s/>]|$)")
+    before = old.split("\n")
+    i = line - 1
+    if not 0 <= i < len(before) or not tag.search(before[i]):
+        return uncertain
+    if old == current:
+        return line, "exact"
+    after = current.split("\n")
+    if before.count(before[i]) != 1 or after.count(before[i]) != 1:
+        return uncertain
+    j = after.index(before[i])
+    if (i == j and before[:i] == after[:j]) or before[i:] == after[j:]:
+        if tag.search(after[j]):
+            return j + 1, "remapped"
+    return uncertain
+
+
+# Source map v3 uses signed base64 VLQ deltas. Columns reset on every generated
+# line. Source index and original positions carry across lines.
+_DIGITS = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")}
+
+
+def _segment(segment: str) -> list[int]:
+    fields = []
+    value = shift = 0
+    for c in segment:
+        digit = _DIGITS[c]
+        value |= (digit & 31) << shift
+        if digit < 32:
+            fields.append(-(value >> 1) if value & 1 else value >> 1)
+            value = shift = 0
+        else:
+            shift += 5
+            if shift > 30:
+                raise ValueError
+    if shift or len(fields) not in (1, 4, 5):
+        raise ValueError
+    return fields
+
+
+def _original(mapping: str, line: int, column: int) -> tuple[int, int] | None:
+    index = original = 0
+    for n, row in enumerate(mapping.split(";", line), 1):
+        generated = 0
+        match = None
+        for entry in row.split(",") if row else ():
+            fields = _segment(entry)
+            generated += fields[0]
+            if n == line and generated > column - 1:
+                break
+            if len(fields) == 1:
+                match = None
+            else:
+                index += fields[1]
+                original += fields[2]
+                match = (index, original + 1)
+        if n == line:
+            return match
+    return None
+
+
+_FRAME = re.compile(r"(https?://[^\s]+?):(\d+):(\d+)\)?$")
+
+
+def _project_module(url: str, origin: str) -> bool:
+    return (len(url) <= 4096 and url.startswith(origin + "/")
+            and not any(part in url for part in ("/node_modules/", "/.vite/deps/", "/@vite/", "/@react-refresh")))
+
+
+class ViteResolver:
+    def __init__(self, root: Path, maps: dict[str, str], origin: str):
+        self.origin = origin
+        self.root = root
+        self.maps = maps
+
+    async def resolve(self, cdp, element: dict) -> Source | None:
+        for owner in element["owners"][:16]:
+            for frame in owner["stack"][:4096].splitlines():
+                found = _FRAME.search(frame)
+                if not found:
+                    continue
+                url, line, col = found.groups()
+                if not _project_module(url, self.origin):
+                    continue
+                # Once a project frame is found, a missing or ambiguous map must
+                # not silently land the operator on a caller in another file.
+                data = self.maps.get(url)
+                if not data:
+                    return None
+                try:
+                    source = await asyncio.to_thread(self._map, url, data, int(line), int(col), owner["tag"])
+                except (KeyError, IndexError, TypeError, ValueError, RecursionError, AttributeError):
+                    return None
+                if source is None or "node_modules" not in Path(source.path).parts:
+                    return source
+        return None
+
+    def _map(self, url, data, line, column, tag):
+        prefix, _, encoded = data.partition(",")
+        if not prefix.endswith(";base64") or not (1 <= line <= len(data) and column > 0):
+            return None
+        sm = json.loads(base64.b64decode(encoded, validate=True))
+        pos = _original(sm["mappings"], line, column)
+        if not pos or pos[0] < 0 or pos[1] < 1:
+            return None
+        index, original = pos
+        module = Path(unquote(urlsplit(url).path).lstrip("/"))
+        path = Path(sm.get("sourceRoot") or "") / unquote(sm["sources"][index])
+        if path.is_absolute():
+            path = path.relative_to(self.root)
+        elif path != module:
+            path = module.parent / path
+        content = sm.get("sourcesContent") or []
+        loaded = content[index] if index < len(content) else None
+        return Source(path.as_posix(), original, tag, loaded if isinstance(loaded, str) else None)
+
+
+_RESOLVERS = {"vite": ViteResolver}
+
+
+def _verify(root: Path, source: Source):
+    from tools.code_workspace import hidden, pinned_directory
+    from tools.fs_view import open_regular
+
+    path = Path(source.path)
+    if (not path.name or path.is_absolute() or path.anchor or ".." in path.parts or hidden(source.path)
+            or "\\" in source.path or "node_modules" in path.parts):
+        return None
+    target = root / path
+    try:
+        # Refuse links at every level, including aliases of hidden or external files.
+        with pinned_directory(target.parent) as fd:
+            if fd is None and target.resolve(strict=True) != target:
+                return None
+            with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
+                data = file.read(_MAX_SOURCE + 1)
+        if len(data) > _MAX_SOURCE:
+            return None
+        line, status = verify_line(source, data.decode("utf-8"))
+        return path.as_posix(), line, status
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _crop(frame, rect):
+    """Crop the already streamed JPEG in device pixels, without a second paint."""
+    from PIL import Image
+
+    jpeg, md = frame
+    with Image.open(io.BytesIO(jpeg)) as image:
+        sx = image.width / md["deviceWidth"]
+        sy = image.height / md["deviceHeight"]
+        left, top, right, bottom = rect
+        crop = image.crop((math.floor(left * sx), math.floor(top * sy),
+                           math.ceil(right * sx), math.ceil(bottom * sy)))
+        crop.thumbnail((1024, 1024))
+        output = io.BytesIO()
+        crop.save(output, "JPEG", quality=85)
+        return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+async def _screenshot(cdp, rect, scroll, viewport):
+    frame = cdp.last_frame
+    if frame:
+        md = frame[1]
+        if ((md.get("deviceWidth"), md.get("deviceHeight")) == viewport
+                and (md.get("scrollOffsetX", 0), md.get("scrollOffsetY", 0)) == scroll):
+            return await asyncio.to_thread(_crop, frame, rect)
+    # No matching screencast frame yet (e.g. immediately after a scroll).
+    left, top, right, bottom = rect
+    clip = {"x": left + scroll[0], "y": top + scroll[1], "width": right - left,
+            "height": bottom - top, "scale": min(1, 1024 / max(right - left, bottom - top))}
+    return (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85, clip=clip))["data"]
+
+
+def _prepare_jpeg():
+    # Keep Pillow's first decoder import out of the click path.
+    from PIL import Image
+    Image.preinit()
+
+
+_ds_check = None
+
+
+def bind_design_tools(all_tools, config):
+    """Late factory sees the installed tools after the operator's disabled list."""
+    global _ds_check
+    _ds_check = next((t for t in all_tools if t.name == "ds_check"), None)
+
+
+async def _design_match(tag, styles):
+    if _ds_check is None:
+        return None
+    # ds_check accepts JSX and CSS literals and suggests DS components and tokens.
+    css = "; ".join(f"{key}: {value}" for key, value in styles.items())
+    try:
+        report = await asyncio.wait_for(_ds_check.ainvoke(
+            {"filename": "Pick.tsx", "code": f"<{tag} />\nconst style = `{css}`"}), timeout=2)
+        if isinstance(report, str) and not report.startswith(("ds_check error", "Error:")):
+            return report[:2048]
+    except Exception:  # optional plugin unavailable or not configured
+        pass
+    return None
+
+
+class Picker:
+    """One per CDP connection. The full script URL (including Vite's ?t=)
+    identifies a compilation. Never collapse hot updates onto the old URL."""
+
+    def __init__(self, cdp, manager):
+        self.cdp = cdp
+        self.manager = manager
+        self.maps: dict[str, str] = {}
+        self._map_bytes = 0
+        self._origin = ""
+        self._loaded = asyncio.Event()
+        self._generation = 0
+
+    def _event(self, method, params):
+        if method == "Page.frameNavigated" and not params["frame"].get("parentId"):
+            self.maps.clear()
+            self._map_bytes = 0
+            self._generation += 1
+            self._loaded.clear()
+        elif method == "Page.loadEventFired":
+            self._loaded.set()
+        elif method == "Debugger.scriptParsed":
+            url = params.get("url", "")
+            data = params.get("sourceMapURL", "")
+            if not _project_module(url, self._origin):
+                return
+            if url in self.maps:
+                if self.maps[url] != data:  # ambiguous stack, no safe snapshot
+                    self.maps[url] = ""
+            elif (data.startswith("data:application/json") and len(data) <= _MAX_MAP
+                  and self._map_bytes + len(data) <= 16 << 20 and len(self.maps) < 512):
+                self.maps[url] = data
+                self._map_bytes += len(data)
+
+    async def disable(self):
+        if self._origin:
+            self.cdp.pick_event = None
+            self._origin = ""
+            self.maps.clear()
+            self._map_bytes = 0
+            await self.cdp.call("Debugger.disable")
+
+    async def prepare(self):
+        """Debugger.enable replays scriptParsed even when attaching after load."""
+        server = self.manager.server
+        if not server or not server.url_seen.is_set() or not server.running():
+            raise ValueError
+        url = urlsplit(server.url)
+        origin = f"{url.scheme}://{url.netloc}"
+        if origin == self._origin:
+            return server
+        await self.disable()
+        self._origin = origin
+        self.cdp.pick_event = self._event
+        try:
+            await asyncio.gather(self.cdp.call("Debugger.enable"), asyncio.to_thread(_prepare_jpeg))
+            await self.cdp.call("Debugger.setSkipAllPauses", skip=True)
+            return server
+        except Exception:
+            await self.disable()
+            raise
+
+    async def _inspect(self, x, y):
+        cdp = self.cdp
+        state = await cdp.call("Runtime.evaluate", returnByValue=True,
+                               expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
+        origin, sx, sy, w, h = state["result"]["value"]
+        if origin != self._origin or not (0 <= x < w and 0 <= y < h):
+            raise ValueError
+        node = await cdp.call("DOM.getNodeForLocation", x=math.floor(x + sx), y=math.floor(y + sy))
+        obj = await cdp.call("DOM.resolveNode", backendNodeId=node["backendNodeId"])
+        oid = obj["object"]["objectId"]
+        try:
+            result = await cdp.call("Runtime.callFunctionOn", objectId=oid, functionDeclaration=_INSPECT,
+                                    arguments=[{"value": _STYLES}], returnByValue=True)
+        finally:
+            await cdp.call("Runtime.releaseObject", objectId=oid)
+        element = result["result"]["value"]
+        left, top, right, bottom = element["rect"]
+        if not (0 <= left < right <= min(w, 8192) and 0 <= top < bottom <= min(h, 8192)):
+            raise ValueError
+        return element, (sx, sy), (w, h)
+
+    async def _resolve(self, resolver: Resolver | None, element: dict):
+        return await resolver.resolve(self.cdp, element) if resolver else None
+
+    async def _location(self, root, source):
+        if source:
+            return await asyncio.to_thread(_verify, root, source)
+        return None
+
+    async def pick(self, x, y) -> dict:
+        server = await self.prepare()
+        root = Path(server.root).resolve()
+        factory = _RESOLVERS.get(server.command.framework)
+        resolver = factory(root, self.maps, self._origin) if factory else None
+        generation = self._generation
+        element, scroll, viewport = await self._inspect(x, y)
+        tag = element["tag"][:100]
+        styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
+        screenshot, source, design = await asyncio.gather(
+            _screenshot(self.cdp, element["rect"], scroll, viewport),
+            self._resolve(resolver, element), _design_match(tag, styles))
+        # Check the disk after any slow optional design tool, immediately before delivery.
+        location = await self._location(root, source)
+        if self._generation != generation or self.manager.server is not server or not server.running():
+            raise ValueError
+        reloaded = False
+        if location and location[2] == "approximate":
+            # Last resort. Keep the original crop and don't substitute a different
+            # element if the layout or page state changes across a reload.
+            try:
+                self._loaded.clear()
+                await self.cdp.call("Page.reload", ignoreCache=True)
+                reloaded = True
+                await asyncio.wait_for(self._loaded.wait(), 5)
+                # Chrome may reset scroll on reload. Allow React to paint before
+                # restoring the original viewport, then hit-test it just once.
+                sx, sy = map(float, scroll)
+                await self.cdp.call("Runtime.evaluate", awaitPromise=True, expression=(
+                    "new Promise(done => requestAnimationFrame(() => {"
+                    f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
+                    "requestAnimationFrame(() => done(true)); }))"))
+                retry, _, _ = await self._inspect(x, y)
+                if (self._generation == generation + 1
+                        and all(element[k] == retry[k] for k in ("tag", "identity", "text"))):
+                    fresh = await self._location(root, await self._resolve(resolver, retry))
+                    if (fresh and fresh[0] == location[0] and fresh[2] != "approximate"
+                            and self._generation == generation + 1):
+                        location = fresh
+            except (RuntimeError, TimeoutError, KeyError, ValueError):
+                pass
+        path, line, status = location or (None, None, "approximate")
+        content = {"tag": tag, "text": element["text"][:512], "styles": styles,
+                   "file": path, "design_system": design}
+        return {"t": "pick", "number": self.manager.number_pick(server), "line": line,
+                "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
+                "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
