@@ -390,6 +390,11 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   (Windows, a filesystem that refuses the change or an older journal without modes),
   the result reports incomplete coverage and names the affected files. Ownership,
   ACLs, extended attributes and timestamps are outside this journal's scope.
+  Folder modes are not recorded: when undo, redo or a variation flip recreates a
+  folder that no longer exists, the folder gets default permissions (the server
+  process's umask, usually `0755`), not the ones it had. A private `0700` folder
+  comes back as `0755` and undo still reports complete; the files inside keep their
+  own recorded permissions.
 - **`changed_during_turn`.** When a file the agent already wrote this turn holds different
   bytes or permission bits at its next agent write, the path is marked. Undoing it is then a
   conflict ("changed during the turn") because the journal can't separate the agent's text
