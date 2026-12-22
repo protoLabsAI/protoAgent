@@ -11,9 +11,11 @@ import asyncio
 import importlib
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,17 +121,39 @@ def test_start_spawns_once_on_approval_and_tracks_the_printed_url(tmp_path):
     assert sp.calls == [(("npm", "run", "dev"), str(root))]
     assert mgr.wait_for_url(2.0) == "http://localhost:5174/"  # the printed port, not the default
     assert mgr.state()["server"]["url"] == "http://localhost:5174/" and mgr.project == "app"
+    assert mgr.state()["server"]["url_confirmed"] is True
     assert mgr.start("app", root, cmd, "approve") is srv and len(sp.calls) == 1  # reused
 
 
-def _tools(monkeypatch, mgr, answer, *, can=True):
+@pytest.mark.platform_sensitive
+def test_approved_server_inherits_only_permitted_environment(tmp_path, monkeypatch):
+    from graph import sdk
+
+    cfg = SimpleNamespace(filesystem_run_command_env_passthrough=["PROJECT_TOKEN"])
+    monkeypatch.setattr(sdk, "config", lambda: cfg)
+    names = ("ANTHROPIC_API_KEY", "PROTOAGENT_INSTANCE", "PROJECT_TOKEN", "APP_MODE")
+    for name in names:
+        monkeypatch.setenv(name, "example")
+    script = ("import os, json, pathlib; "
+              f"pathlib.Path('seen.json').write_text(json.dumps([os.getenv(k) for k in {names!r}]))")
+    mgr = pv.PreviewManager()
+    cmd = pv.DevCommand("vite", (sys.executable, "-c", script), "vite", "http://localhost:5173/")
+    srv = mgr.start("app", tmp_path, cmd, "approve")
+    try:
+        assert srv.proc.wait(timeout=10) == 0
+        assert json.loads((tmp_path / "seen.json").read_text()) == [None, None, "example", "example"]
+    finally:
+        mgr.shutdown()
+
+
+def _tools(monkeypatch, mgr, answer, *, can=True, url_timeout_s=2.0):
     lgt = importlib.import_module("langgraph.types")
     cards, opened = [], []
     monkeypatch.setattr(gate, "interrupt_context",
                         lambda state: (True, "", "T|tools:1") if can else (False, "subagent", ""))
     monkeypatch.setattr(lgt, "interrupt", lambda card: cards.append(card) or answer)
     tools = {t.name: t for t in pv.build_preview_tools(
-        {}, manager=mgr, open_url=lambda url: opened.append(url) or (0, ""), url_timeout_s=2.0)}
+        {}, manager=mgr, open_url=lambda url: opened.append(url) or (0, ""), url_timeout_s=url_timeout_s)}
     return tools, cards, opened
 
 
@@ -164,6 +188,21 @@ async def test_preview_start_tool_approved_runs_and_opens_the_url(tmp_path, monk
     assert "--- AGENT_BROWSER_PAGE_CONTENT nonce=" in status and "origin=dev-server:app" in status
     assert await tools["browser_preview_stop"].ainvoke({}) == "Stopped the preview dev server."
     assert mgr.server is None
+
+
+async def test_silent_server_never_opens_or_claims_the_default_port(tmp_path, monkeypatch):
+    roots = {"app": _project(tmp_path, "app")}
+    mgr = pv.PreviewManager(spawn=lambda *_: _Proc(lines=()), resolve_root=roots.get)
+    mgr.bind_project("app")
+    tools, cards, opened = _tools(monkeypatch, mgr, "approve", url_timeout_s=0)
+    for tool in ("browser_preview_start", "browser_preview_status", "browser_preview_start"):
+        out = await tools[tool].ainvoke({})
+        assert "unconfirmed" in out and "http://localhost:5173/" in out
+        assert "running" not in out and "did not print" in out
+    server = mgr.state()["server"]
+    assert server["url_confirmed"] is False and server["running"] is False
+    assert server["url"] == "http://localhost:5173/"
+    assert opened == [] and len(cards) == 1
 
 
 # ── r2: follows the project; the dev server stops with the session ───────────
@@ -220,6 +259,34 @@ def test_a_real_dev_server_process_group_is_gone_after_shutdown(tmp_path):
             time.sleep(0.05)
         else:
             pytest.fail("the dev server's process group outlived the session")
+
+
+@pytest.mark.platform_sensitive
+def test_stop_kills_server_after_package_manager_exits(tmp_path):
+    from infra.paths import pid_alive
+
+    child = "import time; time.sleep(60)"
+    parent = ("import pathlib, subprocess, sys; "
+              f"p = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+              "pathlib.Path('child.pid').write_text(str(p.pid))")
+    mgr = pv.PreviewManager()
+    cmd = pv.DevCommand("vite", (sys.executable, "-c", parent), "vite", "http://localhost:5173/")
+    srv = mgr.start("app", tmp_path, cmd, "approve")
+    try:
+        assert srv.proc.wait(timeout=10) == 0
+        pid = int((tmp_path / "child.pid").read_text())
+        assert pid_alive(pid)
+        mgr.stop()
+        deadline = time.monotonic() + 3
+        while pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not pid_alive(pid)
+    finally:
+        mgr.shutdown()
+        if (tmp_path / "child.pid").exists():
+            pid = int((tmp_path / "child.pid").read_text())
+            if pid_alive(pid):
+                os.kill(pid, signal.SIGTERM)
 
 
 def test_register_stops_the_dev_server_at_host_shutdown(tmp_path, monkeypatch):

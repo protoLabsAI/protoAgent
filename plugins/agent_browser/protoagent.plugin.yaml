@@ -18,7 +18,9 @@ description: >-
 
   **Workspace Preview** reads the selected project's `package.json` and checks for
   lockfiles. With operator approval, it runs the project's `dev` script through npm,
-  pnpm, Yarn or Bun. The script runs with the host user's permissions.
+  pnpm, Yarn or Bun. The script runs with the host user's permissions. Like
+  `run_command`, Preview filters agent identity and credential variables from the
+  child environment unless listed in `filesystem.run_command_env_passthrough`.
 
   The **`agent-browser`** CLI installs itself: with none on PATH, the plugin downloads
   the pinned, checksum-verified release on first use (or from the setup banner's
