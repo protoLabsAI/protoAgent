@@ -91,8 +91,9 @@ EXPECTED_TOOLS = {
 PREVIEW_TOOLS = {"browser_preview_start", "browser_preview_status", "browser_preview_device",
                  "browser_preview_stop"}
 REGISTERED_TOOLS = EXPECTED_TOOLS | PREVIEW_TOOLS
-# …and its gated session routes (no start route: only the approval card starts a dev server).
-PREVIEW_ROUTES = {"/preview", "/preview/project", "/preview/device", "/preview/stop"}
+# …and its gated session routes.
+PREVIEW_ROUTES = {"/preview", "/preview/project", "/preview/device", "/preview/command",
+                  "/preview/start", "/preview/stop"}
 
 
 # ── loading: the plugin as the host loads it (relative imports resolve) ──────────

@@ -1,0 +1,6 @@
+{
+  "version": 3, "sources": [],
+  "sections": [
+    {"offset": {"line": 3, "column": 0}, "map": {"version": 3, "sources": ["file:///project/app/cc.tsx"], "sourcesContent": ["'use client'\nimport { useState } from 'react'\n\nexport function Counter() {\n  const [n, set] = useState(0)\n  return (\n    <div>\n      <button id=\"cc\" onClick={() => set(n + 1)}>Client {n}</button>\n    </div>\n  )\n}\n"], "names": ["Counter", "n", "set", "id", "onClick"], "mappings": ";;;;;AACA;;;AADA;;AAGO,SAASA;;IACd,MAAM,CAACC,GAAGC,IAAI,GAAG,IAAA,yKAAQ,EAAC;IAC1B,qBACE,6LAAC;kBACC,cAAA,6LAAC;YAAOC,IAAG;YAAKC,SAAS,IAAMF,IAAID,IAAI;;gBAAI;gBAAQA;;;;;;;;;;;;AAGzD;GAPgBD;KAAAA"}}
+  ]
+}

@@ -305,6 +305,7 @@ def repo(ws):
     _git(ws.root, "config", "user.email", "t@example.com")
     _git(ws.root, "config", "user.name", "t")
     _git(ws.root, "config", "commit.gpgsign", "false")
+    _git(ws.root, "config", "core.autocrlf", "false")  # Windows runners default to true
     (ws.root / "f").write_bytes(b"main\n")
     _git(ws.root, "add", "f")
     _git(ws.root, "commit", "-qm", "main")
