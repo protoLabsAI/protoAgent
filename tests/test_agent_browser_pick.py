@@ -9,6 +9,7 @@ import io
 import json
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -193,6 +194,20 @@ async def test_library_fiber_climbs_to_project_jsx_and_reconnect_keeps_number(pa
     assert (_content(result)["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
     again = await pick.Picker(session.cdp, page.manager).pick(20, 15)
     assert (result["number"], again["number"]) == (1, 2)
+
+
+async def test_pick_numbering_keeps_preview_lock_off_event_loop(page, session, monkeypatch):
+    loop_thread = threading.get_ident()
+    number_pick = page.manager.number_pick
+
+    def checked_number_pick(server):
+        # Stopping the dev server can hold the same lock for several seconds.
+        assert threading.get_ident() != loop_thread
+        return number_pick(server)
+
+    monkeypatch.setattr(page.manager, "number_pick", checked_number_pick)
+    result = await session.pick(20, 15)
+    assert result["number"] == 1
 
 
 @pytest.mark.platform_sensitive

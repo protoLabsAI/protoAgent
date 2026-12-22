@@ -408,6 +408,7 @@ class Picker:
         path, line, status = location or (None, None, "approximate")
         content = {"tag": tag, "text": element["text"][:512], "styles": styles,
                    "file": path, "design_system": design}
-        return {"t": "pick", "number": self.manager.number_pick(server), "line": line,
+        number = await asyncio.to_thread(self.manager.number_pick, server)
+        return {"t": "pick", "number": number, "line": line,
                 "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
                 "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}

@@ -466,6 +466,136 @@ def register_browse_routes(app) -> None:
         except OSError as exc:
             raise _fs_error(400, "unreadable", f"can't read {project}: {exc}") from exc
 
+    # ── per-turn undo of agent edits (ADR 0112 #turn-undo) ──────────────────────────
+    # Journal listing (tools.turn_undo) and restore (tools.turn_restore). Metadata only on
+    # the way out — the journal's prior bytes never leave the server.
+    _TURN_FIELDS = (
+        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn", "unrecorded", "undone_paths",
+    )
+
+    _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
+
+    def _refuse_if_turn_running(session: str) -> None:
+        """409 ``turn_running`` while a turn runs on ``session`` — the same per-session busy
+        signal the console's session state reports (``runtime.turn_activity``). A running
+        turn may still be writing the files (and the journal) an undo would restore."""
+        from runtime import turn_activity
+
+        if turn_activity.is_active(session):
+            raise HTTPException(status_code=409, detail={
+                "code": "turn_running", "error": _TURN_RUNNING, "reason": _TURN_RUNNING,
+            })
+
+    def _undo_list(session: str) -> dict:
+        from tools.turn_undo import list_turns
+
+        return {
+            "session": session,
+            "turns": [{name: row.get(name) for name in _TURN_FIELDS} for row in list_turns(session)],
+        }
+
+    def _undo_apply(session: str, turns: list[str], paths: list[str] | None) -> dict:
+        from runtime.state import STATE
+        from tools.fs_tools import live_project_registry
+        from tools.turn_restore import read_only_projects, undo
+        from tools.turn_undo import list_turns
+
+        def bad_range(exc: ValueError) -> HTTPException:
+            # A turn that can't be loaded (missing, pruned, corrupt snapshot) is 404;
+            # a range that isn't "undo to here" is 400.
+            if exc.__cause__ is not None or "not in the undo journal" in str(exc):
+                return _fs_error(404, "unknown_turn", str(exc))
+            return _fs_error(400, "bad_range", str(exc))
+
+        listed = {row["turn"] for row in list_turns(session)}
+        missing = [turn for turn in turns if turn not in listed]
+        if missing:
+            raise _fs_error(404, "unknown_turn", f"Turn {missing[0]!r} is not in the undo journal (unknown or pruned).")
+        registry = live_project_registry(getattr(STATE, "graph_config", None))
+        # Read-only is checked before anything is written, after the range is validated and
+        # for exactly the files this request would restore (same selection as undo()).
+        try:
+            read_only = read_only_projects(session, turns, paths, registry=registry)
+        except ValueError as exc:
+            raise bad_range(exc) from exc
+        if read_only:
+            raise _fs_error(403, "read_only", f"Project {read_only[0]!r} is read-only; nothing was restored.")
+        # Re-checked at the last moment before any write: a turn may have started meanwhile.
+        _refuse_if_turn_running(session)
+        try:
+            result = undo(session, turns, paths, registry=registry)
+        except ValueError as exc:
+            raise bad_range(exc) from exc
+        if result.conflicts:
+            raise HTTPException(status_code=409, detail={
+                "code": "conflict", "reason": result.message, "conflicts": result.conflicts,
+            })
+        body = {
+            "restored": result.restored,
+            "not_restored": result.not_restored,
+            "incomplete": result.incomplete,
+            "incomplete_reasons": result.incomplete_reasons,
+            "already_undone": result.already_undone,
+            "message": result.message,
+        }
+        if result.error is not None:
+            # Part-way failure: the exact per-file state, never a success.
+            raise HTTPException(status_code=500, detail={
+                "code": "partial_failure", "reason": result.error, **body,
+                "rolled_back": result.rolled_back, "unknown": result.unknown,
+            })
+        return body
+
+    @app.get("/api/fs/undo")
+    async def _api_fs_undo_list(session: str = ""):
+        """The session's undo journal, newest turn first: which paths each agent turn
+        changed, which it couldn't record, and what is already undone. Never file content."""
+        import asyncio
+
+        _require_code_pane()
+        if not session.strip():
+            raise _fs_error(400, "bad_request", "session is required.")
+        return await asyncio.to_thread(_undo_list, session)
+
+    @app.post("/api/fs/undo")
+    async def _api_fs_undo(request: Request):
+        """Undo agent turns: ``{session, turns: [newest first, contiguous], paths?}``.
+
+        All-or-nothing by default; ``paths`` restores only those files. 409 ``turn_running``
+        while a turn runs in the session (nothing written; GET stays allowed), 409 ``conflicts``
+        when a file changed after the turn (nothing written), 403 ``read_only``, 404
+        ``unknown_turn``, 400 for a malformed body or a range that isn't "undo to here",
+        500 ``partial_failure`` with the per-file state after a failed write."""
+        import asyncio
+
+        _require_code_pane()
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise _fs_error(400, "bad_request", "Invalid JSON.") from exc
+        if not isinstance(body, dict):
+            raise _fs_error(400, "bad_request", "Expected a JSON object.")
+        session, turns, paths = body.get("session"), body.get("turns"), body.get("paths")
+        if not isinstance(session, str) or not session.strip():
+            raise _fs_error(400, "bad_request", "session is required.")
+        if not isinstance(turns, list) or not turns or not all(isinstance(t, str) and t for t in turns):
+            raise _fs_error(400, "bad_request", "turns must be a non-empty list of turn ids, newest first.")
+        if paths is not None and (
+            not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths)
+        ):
+            raise _fs_error(400, "bad_request", "paths must be a non-empty list of paths.")
+        if len(set(turns)) != len(turns):
+            raise _fs_error(400, "bad_range", "Choose distinct turns, newest first.")
+        _refuse_if_turn_running(session)
+        try:
+            return await asyncio.to_thread(_undo_apply, session, turns, paths)
+        except HTTPException:
+            raise
+        except OSError as exc:
+            raise _fs_error(500, "io_error", exc.strerror or "Undo could not read the journal.") from exc
+
     # ── open in the host editor ──────────────────────────────────────────────────
     # EditorOpenError code → HTTP status. Codes are the console's contract ({code, reason}).
     _EDITOR_STATUS = {
