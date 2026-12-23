@@ -248,6 +248,11 @@ _NAV_DONE = frozenset((
     "Page.loadEventFired", "Page.frameStoppedLoading",
     "Page.frameNavigated", "Page.navigatedWithinDocument",
 ))
+_CALL_TIMEOUT = 5
+
+
+class CDPTimeout(RuntimeError):
+    """A live tab did not reply before the request deadline."""
 
 
 class CDPStream:
@@ -333,8 +338,10 @@ class CDPStream:
         reply = asyncio.get_running_loop().create_future()
         rid = await self._send(method, params, reply=reply)
         try:
-            done, _ = await asyncio.wait({reply, self._reader}, timeout=5,
+            done, _ = await asyncio.wait({reply, self._reader}, timeout=_CALL_TIMEOUT,
                                          return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                raise CDPTimeout(f"CDP request failed: {method}")
             if reply not in done or "error" in reply.result():
                 raise RuntimeError(f"CDP request failed: {method}")
             return reply.result()["result"]

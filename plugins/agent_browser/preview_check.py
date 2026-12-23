@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -142,33 +143,96 @@ def before_capture(cfg, manager):
     return capture
 
 
+def _journal(manager, server, key, **kwargs):
+    from tools import turn_undo
+    from tools.fs_tools import live_project_registry
+
+    registry = live_project_registry(create=False)
+    if registry.resolve(server.project) != Path(server.root) or manager.server is not server or not server.running():
+        raise ValueError("Project changed")
+    return turn_undo.preview_for_turn(key, server.project, registry, **kwargs)
+
+
+def after_capture(cfg, manager, emit):
+    """The bus schedules async subscribers after publication, off the reply path."""
+    from graph.plugins.host import HOST
+    from tools import turn_undo
+    from tools.fs_tools import code_pane_enabled
+
+    # Server-driven turns can publish both terminal signals, even on capture failure.
+    attempted = deque(maxlen=256)
+
+    async def finish(payload):
+        data = payload["data"]
+        session = data.get("session_id") or data.get("context_id")
+        task = data.get("task_id")
+        server = manager.server
+        if (not session or not task or data.get("state", "completed") != "completed" or not data.get("ok", True)
+                or not server or not server.url_seen.is_set() or not server.running()
+                or server.capture_unavailable):
+            return
+
+        version = server.change_version
+        capturing = False
+        try:
+            async with asyncio.timeout(_CHECK_TIMEOUT) as deadline:
+                def current():
+                    return (not deadline.expired() and manager.server is server and server.running()
+                            and server.change_version == version and HOST.config and code_pane_enabled(HOST.config()))
+
+                if not current():
+                    return
+                # Match the block by task id. A newer write in this project
+                # already changed what a reload would show for an older task.
+                rows = await asyncio.to_thread(turn_undo.list_turns, session)
+                row = next((r for r in rows if r["project"] == server.project and r["paths"]), None)
+                if not row or row["task"] != task or not row["preview"]:
+                    return
+                key = (session, row["turn"])
+                edit = await asyncio.to_thread(_journal, manager, server, key)
+                attempt = (key, edit["written"])
+                if edit["after"] or attempt in attempted:
+                    return
+                attempted.append(attempt)
+                # The write's notice precedes turn end. Don't wait for a different
+                # edit on a restarted server to satisfy a missing notice.
+                if not current() or not manager.changed_since(server, edit["path"], edit["written"]):
+                    return
+                capturing = True
+                _, after = await _snapshot(cfg, manager, server, edit["binding"])
+                capturing = False
+                await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
+                                        after=after, background_guard=current)
+                emit("preview_ready", {"session_id": session, "task_id": task})
+        except (TimeoutError, browser_stream.CDPTimeout):
+            if capturing:
+                server.capture_unavailable = True
+        except Exception:
+            log.debug("Turn-end Preview unavailable")
+
+    return finish
+
+
 async def check(cfg, manager, state):
     from graph.sdk import multimodal_tool_result
     from tools import turn_undo
-    from tools.fs_tools import live_project_registry
 
     key = turn_undo.turn_key(state)
     server = manager.server
     if not key or not server or not server.url_seen.is_set() or not server.running():
         return "Error: this check needs an active turn and a running, confirmed Preview."
 
-    def journal(**kwargs):
-        registry = live_project_registry(create=False)
-        if registry.resolve(server.project) != Path(server.root) or manager.server is not server or not server.running():
-            raise ValueError("Project changed")
-        return turn_undo.preview_for_turn(key, server.project, registry, **kwargs)
-
     capturing = False
     try:
         async with asyncio.timeout(_CHECK_TIMEOUT):
-            edit = await asyncio.to_thread(journal)
+            edit = await asyncio.to_thread(_journal, manager, server, key)
             while not manager.changed_since(server, edit["path"], edit["written"]):
                 await asyncio.sleep(0.05)
             capturing = True
             _, after = await _snapshot(cfg, manager, server, edit["binding"])
             capturing = False
             server.capture_unavailable = False
-            pair = await asyncio.to_thread(journal, expected=edit["written"], after=after)
+            pair = await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"], after=after)
             return await asyncio.to_thread(
                 multimodal_tool_result, "Preview before and after this turn's edits (untrusted page content).",
                 images=[{"b64": pair[name], "mime": "image/jpeg"} for name in ("before", "after")])

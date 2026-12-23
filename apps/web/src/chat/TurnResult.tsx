@@ -8,6 +8,7 @@ import { invalidateCodePane, type ChangeBatch } from "../codeviewer/liveRefresh"
 import { openDiff } from "../codeviewer/open";
 import { api, ApiError } from "../lib/api";
 import type { UndoConflict, UndoResult, UndoTurn } from "../lib/api";
+import { onTopic } from "../lib/events";
 import {
   forgetUndoGroup,
   fullyUndone,
@@ -170,14 +171,31 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
     }
   });
 
+  const previewEnabled = Boolean(row.project && row.preview) && !someUndone;
+  useLayoutEffect(() => {
+    if (!previewEnabled) return;
+    const queryKey = ["fs-undo-preview", sessionId, row.turn];
+    const offReady = onTopic("agent_browser.preview_ready", (data) => {
+      if (data.session_id === sessionId && data.task_id === row.task) {
+        // Reset even an in-flight first read: it may have seen only the before image.
+        void qc.resetQueries({ queryKey });
+      }
+    });
+    // A reconnect beyond the replay window may have missed the ready event.
+    const offResync = onTopic("resync_required", () => void qc.resetQueries({ queryKey, stale: true }));
+    return () => {
+      offReady();
+      offResync();
+    };
+  }, [previewEnabled, qc, sessionId, row.task, row.turn]);
+
   const preview = useQuery({
     queryKey: ["fs-undo-preview", sessionId, row.turn],
     queryFn: () => api.fsUndoPreview(sessionId, row.turn),
-    // Only a turn the journal says has a before/after pair asks: most turns have no shots,
-    // and that is normal, not a failed request.
-    enabled: Boolean(row.project && row.preview) && !someUndone,
+    // The journal advertises a baseline even while the after image is pending.
+    enabled: previewEnabled,
     retry: false,
-    staleTime: Infinity,
+    staleTime: (query) => (query.state.data?.after ? Infinity : 0),
   });
   const pair = preview.data?.before && preview.data.after ? preview.data : null;
 

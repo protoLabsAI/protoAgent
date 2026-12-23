@@ -1,0 +1,1 @@
+- **See Preview changes when a turn finishes.** The turn result now shows before and after images even when the agent skips its Preview check. The screenshot runs in the background so the reply can arrive right away.

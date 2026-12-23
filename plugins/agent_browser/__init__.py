@@ -123,6 +123,10 @@ def register(registry) -> None:
             registry.on("fs.changed", preview.MANAGER.on_fs_changed)
             add_service("preview_before", preview_check.before_capture(cfg, preview.MANAGER),
                         "Capture the running project Preview before the first journaled edit.")
+            finish = preview_check.after_capture(cfg, preview.MANAGER, registry.emit)
+            registry.on("turn.finished", finish)
+            # Console-held streams report their terminal outcome through turn.usage.
+            registry.on("turn.usage", finish)
     except Exception:  # noqa: BLE001 — Preview is an add-on; the browser tools still serve
         log.exception("[agent_browser] registering the preview tools failed")
 
