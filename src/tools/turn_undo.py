@@ -95,11 +95,28 @@ def _read(directory: Path) -> dict:
         return json.load(stream)
 
 
+def _turn_task() -> str:
+    """The A2A task id of the turn in flight (``a2a.task_id``, bound by the executor), or "".
+
+    The console keeps this id on the turn's persisted messages, so the chat pairs a journal
+    turn with its transcript turn by identity, never by what the turn did."""
+    try:
+        from graph.middleware.request_context import current_request_metadata
+
+        return str(current_request_metadata().get("a2a.task_id") or "").strip()
+    except Exception:
+        return ""
+
+
 def _current(directory: Path, turn: str, project: str) -> dict:
     try:
-        return _read(directory)
+        manifest = _read(directory)
     except FileNotFoundError:
-        return {"turn": turn, "at": time.time(), "project": project, "files": {}, "unrecorded": []}
+        manifest = {"turn": turn, "at": time.time(), "project": project, "files": {}, "unrecorded": []}
+    # First writer wins: a turn keeps the task that started journaling it.
+    if not manifest.get("task") and (task := _turn_task()):
+        manifest["task"] = task
+    return manifest
 
 
 def _prepare(directory: Path) -> None:
@@ -406,6 +423,8 @@ def _capture(entry: dict, path: str, target: Path, content: str | None) -> str |
 
 def _merge(manifest: dict, marker: dict) -> dict:
     """Fold a failure marker in. Its paths stay excluded, whatever the disk says."""
+    if not manifest.get("task") and marker.get("task"):
+        manifest["task"] = marker["task"]
     for warning in marker["unrecorded"]:
         _add_warning(manifest["unrecorded"], warning)
     for token, blocked in marker["files"].items():
@@ -445,7 +464,7 @@ def _failed_write(key: tuple[str, str], project: str, token: str | None, rel: st
     reason = f"Undo could not record a change to {rel}."
     files = {token: {"project": project, "path": rel, "reason": reason}} if token else {}
     marker = {
-        "turn": key[1], "at": time.time(), "project": project, "files": files,
+        "turn": key[1], "task": _turn_task(), "at": time.time(), "project": project, "files": files,
         "unrecorded": [{"tool": "undo_journal", "reason": reason}],
     }
     _mark_incomplete(key, project, marker)
@@ -622,7 +641,8 @@ def note_unrecorded(
                 _save(directory, manifest)
     except Exception:
         log.warning("Could not note unrecorded writer for undo", exc_info=True)
-        marker = {"turn": key[1], "at": time.time(), "project": project, "files": {}, "unrecorded": [warning]}
+        marker = {"turn": key[1], "task": _turn_task(), "at": time.time(), "project": project, "files": {},
+                  "unrecorded": [warning]}
         try:
             with _LOCK:
                 _remember(key, marker)
@@ -645,7 +665,7 @@ def _summary(manifest: dict) -> dict:
     if manifest.get("pending_commands"):
         _add_warning(warnings, {"tool": "run_command", "reason": _REASONS["run_command"]})
     result = {
-        "turn": manifest["turn"], "at": manifest["at"], "project": project,
+        "turn": manifest["turn"], "task": manifest.get("task") or None, "at": manifest["at"], "project": project,
         "paths": [], "not_undoable": [], "changed_during_turn": [], "captured_during_command": [],
         "unrecorded": warnings, "undone_paths": [], "redoable": False,
     }
@@ -664,6 +684,10 @@ def _summary(manifest: dict) -> dict:
             result["captured_during_command"].append(path)
         if entry.get("undone"):
             result["undone_paths"].append(path)
+    # Whether preview_for_turn can serve a before/after pair (the chat asks only then).
+    result["preview"] = bool(project) and project in (manifest.get("previews") or {}) and not any(
+        e.get("reason") or e.get("undone") for e in manifest["files"].values() if e["project"] == project
+    )
     return result
 
 

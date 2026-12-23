@@ -75,8 +75,9 @@ def test_list_has_no_content_and_post_restores(ws, root):
     listed = ws.get("/api/fs/undo", params={"session": "s"})
     assert listed.status_code == 200
     row, = listed.json()["turns"]
-    assert set(row) == {"turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-                        "captured_during_command", "unrecorded", "undone_paths", "redoable"}
+    assert set(row) == {"turn", "task", "at", "project", "paths", "not_undoable", "changed_during_turn",
+                        "captured_during_command", "unrecorded", "undone_paths", "redoable", "preview"}
+    assert row["task"] is None and row["preview"] is False
     assert row["captured_during_command"] == []
     assert (row["turn"], row["project"], row["paths"], row["undone_paths"]) == ("t", "p", ["a.txt"], [])
     assert "secret original body" not in listed.text and "agent text" not in listed.text
@@ -318,12 +319,13 @@ def test_a_turn_starting_mid_request_is_refused_before_the_write(ws, root, monke
     assert a.read_bytes() == b"agent\n"
 
 
-def test_preview_route_returns_the_pair_as_data_urls_and_404s_without_one(ws, root, monkeypatch):
+def test_preview_route_returns_the_pair_as_data_urls_and_nulls_without_one(ws, root, monkeypatch):
     ws.call("write_file", "a", content="agent\n")
-    # No Preview was running during the turn: nothing to show.
+    # No Preview was running during the turn: nothing to show, and that is not an error.
     missing = ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "t"})
-    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "no_preview"
-    assert ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "nope"}).status_code == 404
+    assert missing.status_code == 200 and missing.json() == {"before": None, "after": None}
+    unknown = ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "nope"})
+    assert unknown.status_code == 200 and unknown.json() == {"before": None, "after": None}
     assert ws.get("/api/fs/undo/preview", params={"session": "s"}).status_code == 400
 
     seen = []
@@ -339,3 +341,43 @@ def test_preview_route_returns_the_pair_as_data_urls_and_404s_without_one(ws, ro
     assert seen == [(("s", "t"), "p")]
     monkeypatch.setattr(STATE, "graph_config", _cfg(root, pane=False), raising=False)
     assert ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "t"}).json()["detail"]["code"] == "disabled"
+
+
+def test_list_names_the_a2a_task_each_turn_belongs_to(ws, root):
+    """The chat pairs a journal turn with its transcript turn by this id only (§4.6)."""
+    from graph.middleware.request_context import request_metadata_scope
+
+    with request_metadata_scope({"a2a.task_id": "task-1"}):
+        ws.call("write_file", "a", turn="m1", content="one\n")
+    with request_metadata_scope({"a2a.task_id": "task-2"}):
+        # A no-op edit (its `old` string is not in the file) journals nothing for task-2.
+        out = ws.call("edit_file", "a", turn="m2", old="missing", new="x")
+        assert "not found" in str(out).lower() or "error" in str(out).lower()
+    with request_metadata_scope({"a2a.task_id": "task-3"}):
+        ws.call("write_file", "b", turn="m3", content="three\n")
+    # No request metadata (a turn journaled before task ids were recorded): no task.
+    ws.call("write_file", "c", turn="m4", content="four\n")
+
+    rows = ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]
+    assert {r["turn"]: r["task"] for r in rows} == {"m1": "task-1", "m3": "task-3", "m4": None}
+    # A later write in the same journal turn keeps the task that started it.
+    with request_metadata_scope({"a2a.task_id": "other"}):
+        ws.call("write_file", "b", turn="m3", content="again\n")
+    rows = ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]
+    assert {r["turn"]: r["task"] for r in rows}["m3"] == "task-3"
+
+
+def test_list_says_whether_a_turn_has_a_preview_pair(ws, root, monkeypatch):
+    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path: ("binding", "QkVG"))
+    ws.call("write_file", "a", turn="shot", content="agent\n")
+    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path: None)
+    ws.call("write_file", "b", turn="plain", content="agent\n")
+    rows = {r["turn"]: r for r in ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]}
+    assert (rows["shot"]["preview"], rows["plain"]["preview"]) == (True, False)
+    pair = ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "shot"}).json()
+    assert pair == {"before": "data:image/jpeg;base64,QkVG", "after": None}
+    # An undone turn's pair is no longer offered.
+    assert _undo(ws, turns=["plain"]).status_code == 200
+    assert _undo(ws, turns=["shot"]).status_code == 200
+    rows = {r["turn"]: r for r in ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]}
+    assert rows["shot"]["preview"] is False

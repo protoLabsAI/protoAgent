@@ -41,6 +41,7 @@ const turn1: ChatMessage[] = [
     role: "assistant",
     content: "Done: the hero is bigger.",
     status: "done",
+    taskId: "task-1",
     toolCalls: [call("c1", "edit_file", { project: "web", path: "src/Hero.tsx" }), call("c1b", "write_file", { project: "web", path: "src/hero.css" })],
   },
 ];
@@ -51,6 +52,7 @@ const turn2: ChatMessage[] = [
     role: "assistant",
     content: "Switched to clsx.",
     status: "done",
+    taskId: "task-2",
     toolCalls: [
       call("c2", "run_command", { project: "web", command: "pnpm add clsx" }),
       call("c3", "edit_file", { project: "web", path: "src/Button.tsx" }),
@@ -59,6 +61,8 @@ const turn2: ChatMessage[] = [
 ];
 
 const row = (over: Partial<UndoTurn> & Pick<UndoTurn, "turn" | "at" | "paths">): UndoTurn => ({
+  task: null,
+  preview: false,
   project: "web",
   not_undoable: [],
   changed_during_turn: [],
@@ -69,8 +73,8 @@ const row = (over: Partial<UndoTurn> & Pick<UndoTurn, "turn" | "at" | "paths">):
   ...over,
 });
 
-const T1 = () => row({ turn: "t1", at: 100, paths: ["src/Hero.tsx", "src/hero.css"] });
-const T2 = () => row({ turn: "t2", at: 200, paths: ["src/Button.tsx"], unrecorded: [{ tool: "run_command", reason: RUN_REASON }] });
+const T1 = () => row({ turn: "t1", task: "task-1", at: 100, paths: ["src/Hero.tsx", "src/hero.css"] });
+const T2 = () => row({ turn: "t2", task: "task-2", at: 200, paths: ["src/Button.tsx"], unrecorded: [{ tool: "run_command", reason: RUN_REASON }] });
 
 let server: UndoTurn[];
 let container: HTMLElement;
@@ -81,7 +85,7 @@ const onDraft = vi.fn();
 /** The fake journal: an undo marks the restored paths undone, a redo puts them back. */
 function serveJournal() {
   vi.spyOn(api, "fsUndoList").mockImplementation(async () => ({ session: SESSION, turns: structuredClone(server) }));
-  vi.spyOn(api, "fsUndoPreview").mockRejectedValue(new ApiError(404, "no preview", "no_preview"));
+  vi.spyOn(api, "fsUndoPreview").mockResolvedValue({ before: null, after: null });
 }
 
 function mark(turns: string[], restored: string[], undone: boolean) {
@@ -164,12 +168,22 @@ afterEach(() => {
 });
 
 describe("mapUndoTurns", () => {
-  it("pairs each journal turn with the transcript turn whose file tools named its paths", () => {
+  it("pairs each journal turn with the transcript turn of the same A2A task", () => {
     const models = mapUndoTurns(SESSION, [...turn1, ...turn2], [T2(), T1()]);
     expect(models.get("a1")).toMatchObject({ number: 1, undoTurns: ["t2", "t1"], undoNumbers: [1, 2], redoTurns: null });
     expect(models.get("a2")).toMatchObject({ number: 2, undoTurns: ["t2"], commands: ["pnpm add clsx"] });
-    // A journal turn that matches no transcript turn renders nowhere.
-    expect(mapUndoTurns(SESSION, turn1, [row({ turn: "x", at: 1, paths: ["other.ts"] })]).size).toBe(0);
+    // A journal turn whose task is on no transcript turn renders nowhere, even when its paths
+    // match what a turn's tools named.
+    expect(mapUndoTurns(SESSION, turn1, [row({ turn: "x", task: "task-9", at: 1, paths: ["src/Hero.tsx"] })]).size).toBe(0);
+  });
+
+  it("gives a journal turn with no task id no block, never a guess", () => {
+    const legacy = row({ turn: "old", at: 1, paths: ["src/Hero.tsx", "src/hero.css"] });
+    expect(mapUndoTurns(SESSION, turn1, [legacy]).size).toBe(0);
+    // It still counts for the "undo to here" chain of the paired turns before it.
+    const models = mapUndoTurns(SESSION, [...turn1, ...turn2], [legacy, T1()].map((r, i) => ({ ...r, at: 300 - i * 200 })));
+    expect(models.get("a1")).toMatchObject({ undoTurns: ["old", "t1"], undoNumbers: [1] });
+    expect(models.has("a2")).toBe(false);
   });
 
   it("words the undo-to-here confirm as written (§9.5)", () => {
@@ -187,8 +201,8 @@ describe("TurnResult in the existing message view", () => {
     serveJournal();
     await render([
       ...turn1,
-      { id: "resume", role: "assistant", status: "done", origin: "background-resume", content: "Hero checks passed." },
-      { id: "fire", role: "assistant", status: "done", origin: "scheduler", content: "Scheduled check finished." },
+      { id: "resume", role: "assistant", status: "done", origin: "background-resume", content: "Hero checks passed.", taskId: "task-1" },
+      { id: "fire", role: "assistant", status: "done", origin: "scheduler", content: "Scheduled check finished.", taskId: "task-1" },
     ]);
 
     expect(container.querySelector('[data-origin="scheduler"] [aria-expanded="false"]')).not.toBeNull();
@@ -309,7 +323,7 @@ describe("TurnResult in the existing message view", () => {
   });
 
   it("'Undo to here' asks with ConfirmDialog first; 'Undo both' posts the range and focuses the later turn's Redo", async () => {
-    server = [T1(), row({ turn: "t2", at: 200, paths: ["src/Button.tsx"] })];
+    server = [T1(), row({ turn: "t2", task: "task-2", at: 200, paths: ["src/Button.tsx"] })];
     serveJournal();
     const undo = vi.spyOn(api, "fsUndo").mockImplementation(async (body) => {
       mark(body.turns, ["src/Hero.tsx", "src/hero.css", "src/Button.tsx"], true);
@@ -339,6 +353,126 @@ describe("TurnResult in the existing message view", () => {
     expect(document.activeElement).toBe(redo);
     expect(badges(block(1))).toEqual(["undone"]);
     expect(badges(block(2))).toEqual(["undone"]);
+  });
+
+  // Pairing by identity (the A2A task id the journal records), end to end through the real
+  // transcript. The server side of these (a no-op edit_file journals nothing for its task) is
+  // tests/test_turn_undo_routes.py::test_list_names_the_a2a_task_each_turn_belongs_to.
+  const appTurn1: ChatMessage[] = [
+    { id: "u1", role: "user", content: "Make the header blue", status: "done" },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "The header is blue.",
+      status: "done",
+      taskId: "task-1",
+      toolCalls: [call("c1", "edit_file", { project: "web", path: "src/App.tsx", old: "red", new: "blue" })],
+    },
+  ];
+  const noOpTurn2: ChatMessage[] = [
+    { id: "u2", role: "user", content: "Rename the title", status: "done" },
+    {
+      id: "a2",
+      role: "assistant",
+      content: "I couldn't find that text.",
+      status: "done",
+      taskId: "task-2",
+      // The tool reports its failure as text; the call itself is "done".
+      toolCalls: [{ ...call("c2", "edit_file", { project: "web", path: "src/App.tsx", old: "Nope", new: "Title" }), output: "Error: old text not found in src/App.tsx" }],
+    },
+  ];
+  const appRow = () => row({ turn: "m1", task: "task-1", at: 100, paths: ["src/App.tsx"] });
+
+  it("keeps the block on turn 1 when turn 2's edit_file changed nothing (its old string wasn't in the file)", async () => {
+    server = [appRow()];
+    serveJournal();
+    const undo = vi.spyOn(api, "fsUndo").mockResolvedValue({ restored: ["src/App.tsx"], not_restored: [], message: "", incomplete: false, incomplete_reasons: [] });
+    await render([...appTurn1, ...noOpTurn2]);
+    expect(block(1)).not.toBeNull();
+    expect(block(1)!.closest(".pl-message--assistant")?.textContent).toContain("The header is blue.");
+    expect(block(2)).toBeNull();
+    expect(container.querySelectorAll("[data-testid='turn-result']")).toHaveLength(1);
+    await click(button(block(1), "Undo"));
+    expect(undo).toHaveBeenCalledWith({ session: SESSION, turns: ["m1"] });
+  });
+
+  it("two turns writing the same file: only the one that changed it has a block", async () => {
+    server = [appRow()];
+    serveJournal();
+    const sameFile2: ChatMessage[] = [
+      { id: "u2", role: "user", content: "Write it again", status: "done" },
+      { id: "a2", role: "assistant", content: "Already like that.", status: "done", taskId: "task-2", toolCalls: [call("c2", "write_file", { project: "web", path: "src/App.tsx", content: "same" })] },
+    ];
+    await render([...appTurn1, ...sameFile2]);
+    expect(block(1)).not.toBeNull();
+    expect(block(2)).toBeNull();
+  });
+
+  it("two turns that ran run_command: only the older one, which changed files, has a block", async () => {
+    server = [row({ turn: "m1", task: "task-1", at: 100, paths: ["package.json"], captured_during_command: ["package.json"] })];
+    serveJournal();
+    const cmd = (n: number, command: string): ChatMessage[] => [
+      { id: `u${n}`, role: "user", content: `run ${n}`, status: "done" },
+      { id: `a${n}`, role: "assistant", content: `ran ${n}`, status: "done", taskId: `task-${n}`, toolCalls: [call(`c${n}`, "run_command", { project: "web", command })] },
+    ];
+    await render([...cmd(1, "npm pkg set name=x"), ...cmd(2, "npm test")]);
+    expect(block(1)).not.toBeNull();
+    expect(block(2)).toBeNull();
+  });
+
+  it("puts the blocks on the same turns after a reload (messages rebuilt from GET …/turns)", async () => {
+    server = [T1(), T2()];
+    serveJournal();
+    await render([...turn1, ...turn2]);
+    expect(block(1)!.closest(".pl-message--assistant")?.textContent).toContain("Done: the hero is bigger.");
+    expect(block(2)!.closest(".pl-message--assistant")?.textContent).toContain("Switched to clsx.");
+
+    // A reload (or another device): no client memory, new message ids, the persisted task ids.
+    act(() => root.unmount());
+    resetTurnUndoStore();
+    root = createRoot(container);
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const durable = [...turn1, ...turn2].map((m) => ({ ...m, id: m.role === "user" ? `durable-${m.id}-user` : `durable-${m.taskId}` }));
+    await render(durable);
+    expect(block(1)!.closest(".pl-message--assistant")?.textContent).toContain("Done: the hero is bigger.");
+    expect(block(2)!.closest(".pl-message--assistant")?.textContent).toContain("Switched to clsx.");
+  });
+
+  it("a message steered into a running turn: the block stays on the turn the journal names", async () => {
+    server = [appRow()];
+    serveJournal();
+    await render([
+      appTurn1[0],
+      { ...appTurn1[1], id: "a1-0", content: "Working on the header.", toolCalls: [], splitOf: "a1" },
+      { id: "steer", role: "user", content: "also make it bold", status: "done" },
+      { ...appTurn1[1], content: "The header is blue and bold." },
+      ...noOpTurn2,
+    ]);
+    // The steer is not a turn of its own: the block is turn 1's, on the turn's last bubble.
+    const result = block(1);
+    expect(result).not.toBeNull();
+    expect(result!.closest(".pl-message--assistant")?.textContent).toContain("The header is blue and bold.");
+    expect(block(2)).toBeNull();
+    expect(container.querySelectorAll("[data-testid='turn-result']")).toHaveLength(1);
+  });
+
+  it("a turn without Preview shots makes no preview request; one with a pair shows it", async () => {
+    server = [T1()];
+    serveJournal();
+    await render(turn1);
+    expect(block(1)).not.toBeNull();
+    expect(api.fsUndoPreview).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+    resetTurnUndoStore();
+    root = createRoot(container);
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    server = [{ ...T1(), preview: true }];
+    vi.mocked(api.fsUndoPreview).mockResolvedValue({ before: "data:image/jpeg;base64,QkVG", after: "data:image/jpeg;base64,QUZU" });
+    await render(turn1);
+    expect(api.fsUndoPreview).toHaveBeenCalledWith(SESSION, "t1");
+    expect(block(1)!.querySelector(".turn-result__shot--before")).not.toBeNull();
+    expect(block(1)!.querySelector(".turn-result__shot--after")).not.toBeNull();
   });
 
   it("renders nothing while the code pane is off", async () => {

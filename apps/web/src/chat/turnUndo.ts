@@ -5,26 +5,21 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import type { UndoConflict, UndoTurn } from "../lib/api";
 import type { ChatMessage } from "../lib/types";
-import { parseFsArgs } from "./fsToolRenderers";
 import { showsServerResultCard } from "./server-turn-store";
 
 // Per-turn Undo in the chat (docs/design/engineer-workspace.md §4.6–§4.7, ADR 0112 turn-undo).
 //
-// The server's undo journal (GET /api/fs/undo) is keyed by an id the console never sees (the
-// operator message's checkpoint id), so this module pairs journal turns with transcript
-// turns by what they did: a journal turn's paths against the paths the turn's own file-tool
-// calls named, or its unrecorded writers (run_command, delegate_to, …) against the tools the
-// turn called. Pairing walks both newest first, so each journal turn lands on at most one
-// transcript turn and order is kept. A journal turn that matches nothing renders nowhere
-// (it still counts for the "undo to here" chain, which is the server's rule).
+// Pairing is by identity only: each journal turn (GET /api/fs/undo) names the A2A task that
+// journaled it (`task`), and the console keeps that same id on the turn's persisted messages
+// (`ChatMessage.taskId`, from the live stream and from GET …/turns after a reload or on another
+// device). A journal turn lands on the last message of its task that can host the block. No
+// task, or no message with it, means no block: never guess from file names or tool names. An
+// unpaired journal turn still counts for the "undo to here" chain (the server's rule).
 //
 // No message store: the journal rows sit in a small zustand map per session (filled by
 // `TurnUndoFeed`, which owns the query) so the transcript can read them without needing a
 // QueryClient, plus the per-turn outcomes (blocked / partly undone) and the one pending
 // focus move (§6) that must survive a row re-rendering after the list refetches.
-
-/** File tools that journal a write (tools/fs_tools.py). */
-const WRITE_TOOLS = new Set(["write_file", "edit_file", "delete_file"]);
 
 export const turnUndoQueryKey = (session: string) => ["fs-undo", session] as const;
 
@@ -132,13 +127,12 @@ export function commandOf(input: string | undefined): string | null {
   return null;
 }
 
-const tidy = (path: string) => path.replace(/^(\.\/)+/, "").replace(/\/{2,}/g, "/");
-
-type TurnGroup = {
+type TaskTurn = {
+  /** The transcript turn number (1-based) the task started in. */
   number: number;
+  /** The last message of the task that can host the block. */
   anchorId: string | null;
-  writes: Set<string>;
-  tools: Set<string>;
+  /** The run_command commands the task called, in order. */
   commands: string[];
 };
 
@@ -147,6 +141,7 @@ function hostsTurnResult(m: ChatMessage): boolean {
   return (
     m.role === "assistant" &&
     Boolean(m.id) &&
+    !m.author &&
     !m.scheduled &&
     !m.home?.kind &&
     !showsServerResultCard(m) &&
@@ -154,43 +149,45 @@ function hostsTurnResult(m: ChatMessage): boolean {
   );
 }
 
-function transcriptTurns(messages: ChatMessage[]): TurnGroup[] {
-  const groups: TurnGroup[] = [];
-  let current: TurnGroup | null = null;
-  let number = 0;
-  for (const m of messages) {
-    if (m.role === "user" && !m.protoagent_directive_withdrawn) {
-      number += 1;
-      current = { number, anchorId: null, writes: new Set(), tools: new Set(), commands: [] };
-      groups.push(current);
-      continue;
+/** Whether user message `i` is a steer consumed INTO a running turn: the assistant messages
+ *  either side of it belong to one task (the bubble was split to place it). */
+function isSteer(messages: ChatMessage[], i: number): boolean {
+  const near = (step: 1 | -1) => {
+    for (let j = i + step; j >= 0 && j < messages.length; j += step) {
+      const m = messages[j];
+      if (m.role === "assistant" && !m.author) return m.taskId;
+      if (m.role === "user") return undefined;
     }
-    if (!current || m.role !== "assistant") continue;
-    if (hostsTurnResult(m)) current.anchorId = m.id!;
-    for (const call of m.toolCalls ?? []) {
-      if (call.status === "error") continue;
-      current.tools.add(call.name);
-      if (WRITE_TOOLS.has(call.name)) {
-        const { project, path } = parseFsArgs(call.input);
-        if (path) {
-          const rel = tidy(path);
-          current.writes.add(rel);
-          if (project) current.writes.add(`${encodeURIComponent(project)}/${rel}`);
-        }
-      } else if (call.name === "run_command") {
-        const cmd = commandOf(call.input);
-        if (cmd && !current.commands.includes(cmd)) current.commands.push(cmd);
-      }
-    }
-  }
-  return groups;
+    return undefined;
+  };
+  const before = near(-1);
+  return Boolean(before) && before === near(1);
 }
 
-function matches(row: UndoTurn, group: TurnGroup): boolean {
-  const named = [...row.paths, ...row.not_undoable.map((n) => n.path)];
-  if (named.some((p) => group.writes.has(tidy(p)))) return true;
-  if (row.unrecorded.some((u) => group.tools.has(u.tool))) return true;
-  return row.captured_during_command.length > 0 && group.tools.has("run_command");
+/** The transcript's turns by A2A task id. A steered or split turn keeps one task id, and its
+ *  number (operator messages counted, steers into a running turn not) is the turn's start. */
+function taskTurns(messages: ChatMessage[]): Map<string, TaskTurn> {
+  const tasks = new Map<string, TaskTurn>();
+  let number = 0;
+  messages.forEach((m, i) => {
+    if (m.role === "user") {
+      if (!m.protoagent_directive_withdrawn && !isSteer(messages, i)) number += 1;
+      return;
+    }
+    if (m.role !== "assistant" || !m.taskId) return;
+    let task = tasks.get(m.taskId);
+    if (!task) {
+      task = { number, anchorId: null, commands: [] };
+      tasks.set(m.taskId, task);
+    }
+    if (hostsTurnResult(m)) task.anchorId = m.id!;
+    for (const call of m.toolCalls ?? []) {
+      if (call.name !== "run_command" || call.status === "error") continue;
+      const cmd = commandOf(call.input);
+      if (cmd && !task.commands.includes(cmd)) task.commands.push(cmd);
+    }
+  });
+  return tasks;
 }
 
 /** What one assistant message's turn-result block shows (TurnResult.tsx). */
@@ -219,17 +216,16 @@ export function mapUndoTurns(
   const out = new Map<string, TurnUndoModel>();
   if (!rows?.length) return out;
   const ordered = [...rows].sort((a, b) => b.at - a.at);
-  const groups = transcriptTurns(messages);
-  const paired = new Map<string, TurnGroup>();
-  let pointer = groups.length - 1;
+  const tasks = taskTurns(messages);
+  // Journal turn → its transcript turn, by task id only. Several journal turns of one task
+  // (rare: a goal-mode continuation) show the newest; the rest count only for the chain.
+  const paired = new Map<string, TaskTurn>();
+  const claimed = new Set<string>();
   for (const row of ordered) {
-    for (let i = pointer; i >= 0; i--) {
-      if (matches(row, groups[i])) {
-        paired.set(row.turn, groups[i]);
-        pointer = i - 1;
-        break;
-      }
-    }
+    const task = row.task ? tasks.get(row.task) : undefined;
+    if (!task || claimed.has(row.task!)) continue;
+    claimed.add(row.task!);
+    paired.set(row.turn, task);
   }
   // The newest turn not fully undone: every "undo to here" range starts there.
   const head = ordered.findIndex((r) => !fullyUndone(r));

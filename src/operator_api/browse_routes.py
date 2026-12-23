@@ -470,8 +470,8 @@ def register_browse_routes(app) -> None:
     # Journal listing (tools.turn_undo) and restore (tools.turn_restore). Metadata only on
     # the way out — the journal's prior bytes never leave the server.
     _TURN_FIELDS = (
-        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-        "captured_during_command", "unrecorded", "undone_paths", "redoable",
+        "turn", "task", "at", "project", "paths", "not_undoable", "changed_during_turn",
+        "captured_during_command", "unrecorded", "undone_paths", "redoable", "preview",
     )
 
     _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
@@ -625,7 +625,8 @@ def register_browse_routes(app) -> None:
     async def _api_fs_undo_preview(session: str = "", turn: str = ""):
         """The turn's Preview before/after pair (``tools.turn_undo.preview_for_turn``) for the
         chat's turn result: ``{before, after}`` JPEG data URLs, ``after`` null until captured.
-        Read-only. 404 ``no_preview`` when the turn has none (no Preview, pruned, undone)."""
+        Read-only. A turn with no pair (no Preview, pruned, undone, unknown) is normal, not an
+        error: 200 ``{before: null, after: null}``. The list's ``preview`` flag says when to ask."""
         import asyncio
 
         _require_code_pane()
@@ -650,8 +651,8 @@ def register_browse_routes(app) -> None:
 
         try:
             return await asyncio.to_thread(run)
-        except (OSError, ValueError, KeyError) as exc:
-            raise _fs_error(404, "no_preview", "This turn has no Preview before/after.") from exc
+        except (OSError, ValueError, KeyError):
+            return {"before": None, "after": None}
 
     # ── variations of one turn (tools.turn_variants) — alternate file sets in the journal ──
     async def _variant_body(request: Request, *, variant: bool) -> dict:

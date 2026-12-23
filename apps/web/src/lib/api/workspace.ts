@@ -113,6 +113,12 @@ export type PreviewCommand = {
  *  touched one project (`project` set), else `<url-encoded project>/<path>`. */
 export type UndoTurn = {
   turn: string;
+  /** The A2A task id of the turn that journaled it — the id the console keeps on that turn's
+   *  persisted messages (`ChatMessage.taskId`). The chat pairs journal and transcript turns by
+   *  this id only; null for a turn journaled before it was recorded (it gets no block). */
+  task: string | null;
+  /** The journal holds a Preview before/after pair for this turn (GET /api/fs/undo/preview). */
+  preview: boolean;
   at: number;
   project: string | null;
   paths: string[];
@@ -252,6 +258,8 @@ export const workspaceApi = {
   fsRedo(body: { session: string; turns: string[]; paths?: string[] }) {
     return request<UndoResult>("/api/fs/undo/redo", { method: "POST", body });
   },
+  // `{before: null, after: null}` when the turn has no pair (normal); ask only when the
+  // list row's `preview` is true.
   fsUndoPreview(session: string, turn: string) {
     return request<{ before: string | null; after: string | null }>(
       `/api/fs/undo/preview?${new URLSearchParams({ session, turn })}`,

@@ -173,7 +173,9 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
   const preview = useQuery({
     queryKey: ["fs-undo-preview", sessionId, row.turn],
     queryFn: () => api.fsUndoPreview(sessionId, row.turn),
-    enabled: Boolean(row.project) && !someUndone,
+    // Only a turn the journal says has a before/after pair asks: most turns have no shots,
+    // and that is normal, not a failed request.
+    enabled: Boolean(row.project && row.preview) && !someUndone,
     retry: false,
     staleTime: Infinity,
   });

@@ -490,8 +490,11 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
     the turns were undone together with others or a later undo must be redone first.
   - `GET /api/fs/undo/preview?session=<id>&turn=<id>` → `{before, after}` (JPEG data URLs,
     `after` null until the Preview check captured it) for the chat's turn result. Read-only;
-    404 `no_preview` when the turn has no eligible Preview pair (none recorded, pruned, a
-    file of the turn's project undone).
+    `{before: null, after: null}` (200) when the turn has no eligible Preview pair (none
+    recorded, pruned, a file of the turn's project undone). Each `GET /api/fs/undo` row says
+    whether to ask (`preview`) and names the A2A task that journaled it (`task`, null for turns
+    journaled before it was recorded); the chat pairs journal turns with transcript turns by
+    that id only (`ChatMessage.taskId`), never by file or tool names.
 - **Scope limits.** Undo covers direct file-tool edits and captured command changes.
   Code pane saves are never restored as agent edits, and undo performs no Git operations
   (no checkout, reset or stash).
