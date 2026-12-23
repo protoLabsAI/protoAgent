@@ -8,6 +8,7 @@ import pytest
 
 from graph.config import LangGraphConfig
 from graph.settings_schema import (
+    _AUTOSTART_INFO,
     FIELDS,
     build_schema,
     nest_updates,
@@ -1311,11 +1312,11 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "runtime.autostart_on_boot", "Start this agent when you sign in",
         (
             "Start this agent when you sign in to this computer."
-            if sys.platform == "darwin"
+            if sys.platform in _AUTOSTART_INFO
             else "Start this agent when you sign in to this computer. Not available on this system yet; "
             "the switch says so instead of failing silently."
         ),
-        "Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else "",
+        _AUTOSTART_INFO.get(sys.platform, ""),
     ),
     (
         "network.bind", "Listening address",
@@ -1549,12 +1550,29 @@ def test_autostart_copy_matches_platform(monkeypatch, platform):
     }
     field = fields["runtime.autostart_on_boot"]
     assert field["label"] == "Start this agent when you sign in"
+    assert field["description"] == "Start this agent when you sign in to this computer."
     if platform == "darwin":
-        assert field["description"] == "Start this agent when you sign in to this computer."
         assert field["info"] == "Installs or removes a macOS LaunchAgent."
+    elif platform == "linux":
+        assert "systemd user unit" in field["info"] and "loginctl enable-linger" in field["info"]
     else:
-        assert field["description"] == (
-            "Start this agent when you sign in to this computer. Not available on this system yet; "
-            "the switch says so instead of failing silently."
-        )
-        assert "info" not in field
+        assert field["info"] == "Installs or removes a Task Scheduler task that runs when you sign in."
+
+
+def test_autostart_copy_on_an_unsupported_platform(monkeypatch):
+    import runpy
+
+    import graph.settings_schema as settings_schema
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "freebsd14")
+        schema = runpy.run_path(settings_schema.__file__)
+    fields = {
+        f["key"]: f for group in schema["build_schema"](LangGraphConfig()) for f in group["fields"]
+    }
+    field = fields["runtime.autostart_on_boot"]
+    assert field["description"] == (
+        "Start this agent when you sign in to this computer. Not available on this system yet; "
+        "the switch says so instead of failing silently."
+    )
+    assert "info" not in field

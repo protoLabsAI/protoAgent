@@ -1,9 +1,13 @@
 """OS-level autostart for the protoAgent server.
 
-Hooks the server into the OS so it launches on user login. Today
-macOS is the only supported path (LaunchAgent plist); Linux and
-Windows stubs return a clear "not yet supported" error so the
-wizard surfaces that instead of silently failing.
+Hooks the server into the OS so it launches on user login:
+
+- macOS — a per-user LaunchAgent plist (``launchctl load``).
+- Linux — a systemd *user* unit (``systemctl --user enable --now``).
+  A user unit starts at login; ``loginctl enable-linger <user>`` is
+  needed for it to start at boot before anyone logs in.
+- Windows — a Task Scheduler task with a logon trigger, registered
+  from an XML task definition via ``schtasks /Create /XML``.
 
 Design notes:
 
@@ -15,17 +19,18 @@ Design notes:
 
 - ``sys.executable`` is captured at install time so reinstalling
   after a venv rebuild picks up the new interpreter path. If a user
-  recreates their venv without reinstalling, the LaunchAgent keeps
+  recreates their venv without reinstalling, the OS artifact keeps
   pointing at the stale path and will fail at next login — noisy
   log but not catastrophic. Documented in the docs.
 
 - Install is idempotent: ``install_autostart`` overwrites any
-  prior plist so the same file always reflects current state, no
-  stale LaunchAgents piling up.
+  prior plist / unit / task so the same artifact always reflects
+  current state, no stale entries piling up.
 """
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shlex
@@ -63,10 +68,8 @@ def autostart_supported() -> tuple[bool, str]:
     system = platform.system()
     if system == "Darwin":
         return True, ""
-    if system == "Linux":
-        return False, "Linux autostart (systemd user unit) not yet implemented"
-    if system == "Windows":
-        return False, "Windows autostart (Task Scheduler) not yet implemented"
+    if system in ("Linux", "Windows"):
+        return True, ""
     return False, f"autostart not implemented for platform {system!r}"
 
 
@@ -81,8 +84,13 @@ def install_autostart(agent_name: str = "protoagent", port: int = 7870) -> tuple
     if not ok:
         return False, reason
 
-    if platform.system() == "Darwin":
+    system = platform.system()
+    if system == "Darwin":
         return _install_macos_launchagent(agent_name, port)
+    if system == "Linux":
+        return _install_linux_systemd_unit(agent_name, port)
+    if system == "Windows":
+        return _install_windows_task(agent_name, port)
     return False, "unreachable"  # autostart_supported already rejected
 
 
@@ -94,8 +102,13 @@ def uninstall_autostart(agent_name: str = "protoagent") -> tuple[bool, str]:
     if not ok:
         return False, reason
 
-    if platform.system() == "Darwin":
+    system = platform.system()
+    if system == "Darwin":
         return _uninstall_macos_launchagent(agent_name)
+    if system == "Linux":
+        return _uninstall_linux_systemd_unit(agent_name)
+    if system == "Windows":
+        return _uninstall_windows_task(agent_name)
     return False, "unreachable"
 
 
@@ -109,12 +122,32 @@ def autostart_status(agent_name: str = "protoagent") -> dict:
     if not ok:
         return {"supported": False, "installed": False, "reason": reason}
 
-    if platform.system() == "Darwin":
+    system = platform.system()
+    if system == "Darwin":
         plist = _macos_plist_path(agent_name)
         return {
             "supported": True,
             "installed": plist.exists(),
             "plist_path": str(plist),
+            "python": sys.executable,
+            "server_package": str(REPO_ROOT / "server"),
+        }
+    if system == "Linux":
+        unit = _linux_unit_path(agent_name)
+        return {
+            "supported": True,
+            "installed": unit.exists(),
+            "unit_path": str(unit),
+            "python": sys.executable,
+            "server_package": str(REPO_ROOT / "server"),
+            "note": _LINGER_NOTE,
+        }
+    if system == "Windows":
+        task = _macos_label(agent_name)
+        return {
+            "supported": True,
+            "installed": _windows_task_exists(task),
+            "task_name": task,
             "python": sys.executable,
             "server_package": str(REPO_ROOT / "server"),
         }
@@ -289,3 +322,410 @@ def _render_launchagent_plist(
 </dict>
 </plist>
 """
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers (Linux + Windows)
+# ---------------------------------------------------------------------------
+
+
+_LINGER_NOTE = (
+    "the unit starts when you log in; run `loginctl enable-linger $USER` "
+    "once to also start it at boot before you log in"
+)
+
+
+def _run(cmd: list[str]) -> tuple[int, str]:
+    """Run an OS tool, returning ``(returncode, output)``.
+
+    A missing binary (no ``systemctl`` in a container, no ``schtasks``)
+    comes back as exit 127 with the OSError text instead of raising, so
+    callers turn it into a readable ``(False, message)``.
+    """
+    try:
+        result = subprocess.run(cmd, capture_output=True, check=False)
+    except OSError as e:
+        return 127, str(e)
+    out = (result.stderr or b"").decode("utf-8", errors="replace").strip() or (
+        result.stdout or b""
+    ).decode("utf-8", errors="replace").strip()
+    return result.returncode, out
+
+
+def _log_paths() -> tuple[str, str]:
+    """The same stdout/stderr log files the LaunchAgent writes."""
+    log_dir = REPO_ROOT / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return str(log_dir / "autostart.out.log"), str(log_dir / "autostart.err.log")
+
+
+# ---------------------------------------------------------------------------
+# Linux — systemd user unit
+# ---------------------------------------------------------------------------
+
+
+def _linux_unit_name(agent_name: str) -> str:
+    return f"{_macos_label(agent_name)}.service"
+
+
+def _linux_unit_path(agent_name: str) -> Path:
+    """``$XDG_CONFIG_HOME/systemd/user/<label>.service`` (``~/.config`` by
+    default) — the per-user unit directory ``systemctl --user`` reads."""
+    config_home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(config_home) / "systemd" / "user" / _linux_unit_name(agent_name)
+
+
+def _systemd_escape(value: str, *, exec_arg: bool = False) -> str:
+    """Escape a value for a unit file line.
+
+    Newlines would end the directive (and let a hostile agent name inject
+    new ones), so they collapse to spaces. ``%`` starts a specifier in every
+    directive we write, so it doubles; ``$`` is variable expansion only in
+    ``ExecStart=`` arguments.
+    """
+    value = value.replace("\r", " ").replace("\n", " ").replace("%", "%%")
+    if exec_arg:
+        value = value.replace("$", "$$")
+    return value
+
+
+def _systemd_quote(value: str, *, exec_arg: bool = False) -> str:
+    """Double-quote a value per systemd's C-style quoting rules."""
+    value = _systemd_escape(value, exec_arg=exec_arg).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{value}"'
+
+
+def _render_systemd_unit(
+    *,
+    python: str,
+    port: int,
+    working_dir: str,
+    agent_name: str,
+    stdout_log: str,
+    stderr_log: str,
+) -> str:
+    """Render the systemd user unit — the Linux twin of the plist.
+
+    ``Restart=on-failure`` mirrors ``KeepAlive.SuccessfulExit=false``: a
+    crash is restarted, a clean exit (operator quit) is not.
+    ``StartLimitIntervalSec=0`` keeps systemd from giving up after a burst
+    of failures, matching launchd's throttled-but-endless retries.
+    ``WantedBy=default.target`` is what makes the user manager start it at
+    login (or at boot with lingering enabled).
+    """
+    q = _systemd_quote
+    exec_start = " ".join(
+        q(a, exec_arg=True) for a in (python, "-m", "server", "--port", str(int(port)))
+    )
+    return f"""# Generated by protoAgent autostart (runtime.autostart_on_boot).
+# Rewritten on every install; removed on uninstall.
+[Unit]
+Description={_systemd_escape(f"protoAgent server ({agent_name})")}
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={_systemd_escape(working_dir)}
+Environment={q("AGENT_NAME=" + agent_name)}
+Environment={q("PATH=" + _launchd_path())}
+Environment={q("PYTHONPATH=" + working_dir)}
+ExecStart={exec_start}
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:{_systemd_escape(stdout_log)}
+StandardError=append:{_systemd_escape(stderr_log)}
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _install_linux_systemd_unit(agent_name: str, port: int) -> tuple[bool, str]:
+    """Write the unit, ``daemon-reload``, then ``enable --now`` it.
+
+    Idempotent: the unit file is overwritten and ``enable --now`` is a
+    no-op for an already-enabled, already-running unit. A running
+    instance keeps its old command line until its next start — we do not
+    restart it, because the caller is often that very process.
+    """
+    python = sys.executable
+    server_pkg = REPO_ROOT / "server" / "__init__.py"
+    if not server_pkg.exists():
+        return False, f"server package not found at {server_pkg}"
+
+    unit_name = _linux_unit_name(agent_name)
+    unit_path = _linux_unit_path(agent_name)
+    stdout_log, stderr_log = _log_paths()
+    unit = _render_systemd_unit(
+        python=python,
+        port=port,
+        working_dir=str(REPO_ROOT),
+        agent_name=agent_name,
+        stdout_log=stdout_log,
+        stderr_log=stderr_log,
+    )
+    try:
+        unit_path.parent.mkdir(parents=True, exist_ok=True)
+        unit_path.write_text(unit, encoding="utf-8")
+    except OSError as e:
+        return False, f"failed to write {unit_path}: {e}"
+
+    rc, out = _run(["systemctl", "--user", "daemon-reload"])
+    if rc != 0:
+        return False, f"unit written but `systemctl --user daemon-reload` failed: {out or f'exit={rc}'}"
+    rc, out = _run(["systemctl", "--user", "enable", "--now", unit_name])
+    if rc != 0:
+        return False, f"unit written but `systemctl --user enable --now` failed: {out or f'exit={rc}'}"
+
+    return True, (
+        f"installed • {unit_name} • runs `{shlex.quote(python)} -m server` on login • {_LINGER_NOTE}"
+    )
+
+
+def _uninstall_linux_systemd_unit(agent_name: str) -> tuple[bool, str]:
+    unit_name = _linux_unit_name(agent_name)
+    unit_path = _linux_unit_path(agent_name)
+    if not unit_path.exists():
+        return True, "autostart was not installed"
+
+    # Best effort: a missing user bus must not strand the unit file.
+    _run(["systemctl", "--user", "disable", "--now", unit_name])
+    try:
+        unit_path.unlink()
+    except OSError as e:
+        return False, f"failed to remove unit: {e}"
+    _run(["systemctl", "--user", "daemon-reload"])
+
+    return True, f"uninstalled • removed {unit_name}"
+
+
+# ---------------------------------------------------------------------------
+# Windows — Task Scheduler (schtasks + XML task definition)
+# ---------------------------------------------------------------------------
+
+
+def _windows_autostart_dir() -> Path:
+    """Per-user dir for the generated launcher and task XML."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "protoAgent" / "autostart"
+
+
+def _windows_launcher_path(agent_name: str) -> Path:
+    return _windows_autostart_dir() / f"{_macos_label(agent_name)}.py"
+
+
+def _windows_xml_path(agent_name: str) -> Path:
+    return _windows_autostart_dir() / f"{_macos_label(agent_name)}.xml"
+
+
+def _windows_python(python: str) -> str:
+    """Prefer the windowless ``pythonw.exe`` beside ``sys.executable`` so a
+    logon start doesn't open a console window (closing it would kill the
+    server). Falls back to ``sys.executable`` itself."""
+    candidate = Path(python).with_name("pythonw.exe")
+    if Path(python).name.lower() == "python.exe" and candidate.exists():
+        return str(candidate)
+    return python
+
+
+def _windows_user() -> str:
+    user = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN", "")
+    return f"{domain}\\{user}" if domain and user else user
+
+
+def _windows_task_exists(task_name: str) -> bool:
+    rc, _ = _run(["schtasks", "/Query", "/TN", task_name])
+    return rc == 0
+
+
+def _render_windows_launcher(
+    *,
+    port: int,
+    working_dir: str,
+    agent_name: str,
+    stdout_log: str,
+    stderr_log: str,
+) -> str:
+    """Render the Python launcher the task runs.
+
+    Task Scheduler has no per-task environment block and no stdout
+    redirection, so this script does what the plist's
+    ``EnvironmentVariables`` / ``StandardOutPath`` do, then runs the
+    server exactly as ``python -m server`` would. Every value is a
+    ``repr()`` literal, so an agent name can't inject code. ``PATH`` is the
+    logged-on user's own (the task runs with their interactive token).
+    """
+    return f"""# Generated by protoAgent autostart (runtime.autostart_on_boot).
+# Rewritten on every install; removed on uninstall.
+import os
+import runpy
+import sys
+
+WORKING_DIR = {working_dir!r}
+os.chdir(WORKING_DIR)
+os.environ["AGENT_NAME"] = {agent_name!r}
+os.environ["PYTHONPATH"] = os.pathsep.join(p for p in (WORKING_DIR, os.environ.get("PYTHONPATH", "")) if p)
+sys.path.insert(0, WORKING_DIR)
+
+_out = open({stdout_log!r}, "a", buffering=1, encoding="utf-8", errors="replace")
+_err = open({stderr_log!r}, "a", buffering=1, encoding="utf-8", errors="replace")
+for _fd, _f in ((1, _out), (2, _err)):
+    try:
+        os.dup2(_f.fileno(), _fd)
+    except OSError:
+        pass
+sys.stdout, sys.stderr = _out, _err
+
+sys.argv = ["server", "--port", {str(int(port))!r}]
+runpy.run_module("server", run_name="__main__", alter_sys=True)
+"""
+
+
+def _render_windows_task_xml(
+    *,
+    task_name: str,
+    python: str,
+    launcher: str,
+    working_dir: str,
+    user: str,
+) -> str:
+    """Render the Task Scheduler XML definition.
+
+    - ``LogonTrigger`` scoped to the installing user (an any-user logon
+      trigger needs admin) — the twin of ``RunAtLoad``.
+    - ``InteractiveToken`` runs as that user without storing a password.
+    - ``RestartOnFailure`` (every minute, up to 999 times — the schema
+      maximum) is the twin of ``KeepAlive.SuccessfulExit=false``.
+    - ``ExecutionTimeLimit PT0S`` = no time limit (the default kills a
+      task after 72h); battery settings off so a laptop runs it too.
+    - ``MultipleInstancesPolicy IgnoreNew`` keeps a re-install's
+      ``/Run`` from starting a second server.
+    """
+    e = xml_escape
+    user_xml = f"<UserId>{e(user)}</UserId>" if user else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{e(f"protoAgent server ({task_name}), runtime.autostart_on_boot")}</Description>
+    <URI>\\{e(task_name)}</URI>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      {user_xml}
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      {user_xml}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{e(python)}</Command>
+      <Arguments>{e(f'"{launcher}"')}</Arguments>
+      <WorkingDirectory>{e(working_dir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _install_windows_task(agent_name: str, port: int) -> tuple[bool, str]:
+    """Write the launcher + XML, ``schtasks /Create /XML … /F``, then ``/Run``.
+
+    ``/F`` replaces any prior definition, so a repeated install is
+    idempotent; ``/Run`` is a no-op while an instance is already running
+    (``IgnoreNew``). The XML is written UTF-16 with a BOM — the encoding
+    ``schtasks /XML`` reliably accepts.
+    """
+    python = sys.executable
+    server_pkg = REPO_ROOT / "server" / "__init__.py"
+    if not server_pkg.exists():
+        return False, f"server package not found at {server_pkg}"
+
+    task_name = _macos_label(agent_name)
+    launcher_path = _windows_launcher_path(agent_name)
+    xml_path = _windows_xml_path(agent_name)
+    stdout_log, stderr_log = _log_paths()
+    launcher = _render_windows_launcher(
+        port=port,
+        working_dir=str(REPO_ROOT),
+        agent_name=agent_name,
+        stdout_log=stdout_log,
+        stderr_log=stderr_log,
+    )
+    xml = _render_windows_task_xml(
+        task_name=task_name,
+        python=_windows_python(python),
+        launcher=str(launcher_path),
+        working_dir=str(REPO_ROOT),
+        user=_windows_user(),
+    )
+    try:
+        launcher_path.parent.mkdir(parents=True, exist_ok=True)
+        launcher_path.write_text(launcher, encoding="utf-8")
+        xml_path.write_text(xml, encoding="utf-16")
+    except OSError as e:
+        return False, f"failed to write task files under {launcher_path.parent}: {e}"
+
+    rc, out = _run(["schtasks", "/Create", "/TN", task_name, "/XML", str(xml_path), "/F"])
+    if rc != 0:
+        return False, f"schtasks /Create failed: {out or f'exit={rc}'}"
+
+    message = f"installed • task {task_name} • runs `{shlex.quote(python)} -m server` on login"
+    rc, out = _run(["schtasks", "/Run", "/TN", task_name])
+    if rc != 0:
+        message += f" • not started now (schtasks /Run: {out or f'exit={rc}'})"
+    return True, message
+
+
+def _uninstall_windows_task(agent_name: str) -> tuple[bool, str]:
+    task_name = _macos_label(agent_name)
+    leftovers = (_windows_launcher_path(agent_name), _windows_xml_path(agent_name))
+
+    def _remove_leftovers() -> None:
+        for path in leftovers:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # best effort: the task itself is already gone
+
+    if not _windows_task_exists(task_name):
+        _remove_leftovers()
+        return True, "autostart was not installed"
+
+    # Stop a running instance first (no-op when it isn't running).
+    _run(["schtasks", "/End", "/TN", task_name])
+    rc, out = _run(["schtasks", "/Delete", "/TN", task_name, "/F"])
+    if rc != 0:
+        return False, f"schtasks /Delete failed: {out or f'exit={rc}'}"
+    _remove_leftovers()
+    return True, f"uninstalled • removed task {task_name}"
