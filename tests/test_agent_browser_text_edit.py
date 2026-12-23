@@ -509,6 +509,53 @@ def test_undo_refuses_naming_the_file_when_it_changed(rig):
     assert path.read_bytes() == changed
 
 
+def test_undo_refuses_while_the_code_pane_has_a_draft_of_the_file(rig):
+    r = rig("next-app")
+    path = r.root / "app/page.tsx"
+    before = path.read_bytes()
+    next_heading(r)
+    assert save(r, "h1", 0, "Edit ").status_code == 200
+    saved = path.read_bytes()
+    for draft in ("app/page.tsx", "./app/page.tsx", "app\\page.tsx"):
+        response = r.client.post(API + "/undo", json={"dirty_files": ["app/counter.tsx", draft]})
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "dirty" and detail["file"] == "app/page.tsx"
+        assert "app/page.tsx" in detail["reason"] and "Nothing was restored" in detail["reason"]
+        assert path.read_bytes() == saved
+    # The undo record survives: once the draft is resolved, undo restores the old text.
+    response = r.client.post(API + "/undo", json={"dirty_files": []})
+    assert response.status_code == 200 and response.json()["undone"] is True
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("body", [None, {}, {"dirty_files": None}, {"dirty_files": ["app/counter.tsx"]}])
+def test_undo_without_a_draft_of_the_file_restores_as_before(rig, body):
+    r = rig("next-app")
+    path = r.root / "app/page.tsx"
+    before = path.read_bytes()
+    next_heading(r)
+    assert save(r, "h1", 0, "Edit ").status_code == 200
+    response = r.client.post(API + "/undo", json=body) if body is not None else r.client.post(API + "/undo")
+    assert response.status_code == 200 and response.json()["file"] == "app/page.tsx"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("dirty", ["app/page.tsx", {"app/page.tsx": 1}, ["app/page.tsx", 3],
+                                   ["x.tsx"] * 1025])
+def test_undo_with_malformed_dirty_files_is_400(rig, dirty):
+    r = rig("next-app")
+    path = r.root / "app/page.tsx"
+    next_heading(r)
+    assert save(r, "h1", 0, "Edit ").status_code == 200
+    saved = path.read_bytes()
+    response = r.client.post(API + "/undo", json={"dirty_files": dirty})
+    assert response.status_code == 400
+    assert response.json()["detail"] == {"code": "bad_request", "reason": "dirty_files must be a list of paths."}
+    assert path.read_bytes() == saved
+    assert r.client.post(API + "/undo", content=b"[1]").status_code == 400  # not a JSON object
+
+
 @pytest.mark.parametrize("key", ["path", "file", "root", "project"])
 def test_a_save_that_carries_a_path_is_refused(rig, key):
     r = rig("next-app")
@@ -618,10 +665,8 @@ async def test_live_locate_reresolves_through_the_picker(monkeypatch, tmp_path):
 
 # ── r7: the routes actually serve when the host mounts the plugin ──
 
-def test_the_routes_serve_through_the_hosts_real_mount(monkeypatch):
-    """register() through the real PluginRegistry, mounted by the real _mount_plugin_routers.
-    The host keeps ONE router per plugin and prefix and drops a second, so the text edit
-    routes must ride inside the panel data router; if they didn't, every call here 404s."""
+def _mounted_client(monkeypatch) -> TestClient:
+    """register() through the real PluginRegistry, mounted by the real _mount_plugin_routers."""
     from graph.plugins.registry import PluginRegistry
     from runtime.state import STATE
     from server.plugin_wiring import _mount_plugin_routers
@@ -638,10 +683,40 @@ def test_the_routes_serve_through_the_hosts_real_mount(monkeypatch):
     auth.install(app, bearer_token="console", federation_token="peer", fleet_token="fleet",
                  api_key="", allowed_origins_raw="")
     _mount_plugin_routers([{"plugin_id": "agent_browser", **r} for r in registry.routers])
-    client = TestClient(app, headers={"Authorization": "Bearer console"})
+    return TestClient(app, headers={"Authorization": "Bearer console"})
+
+
+def test_the_routes_serve_through_the_hosts_real_mount(monkeypatch):
+    """The host keeps ONE router per plugin and prefix and drops a second, so the text edit
+    routes must ride inside the panel data router; if they didn't, every call here 404s."""
+    client = _mounted_client(monkeypatch)
     for route, body in (("/resolve", {}), ("/save", {"run": 0}), ("/undo", None)):
         response = client.post(API + route, json=body)
         assert response.status_code != 404, (route, response.text)
         assert response.status_code in (400, 409), (route, response.status_code, response.text)
     # …and they keep the operator gate the panel data routes carry.
     assert client.post(API + "/undo", headers={"Authorization": "Bearer fleet"}).status_code in (401, 403)
+
+
+def test_a_dirty_draft_refuses_undo_through_the_hosts_real_mount(monkeypatch, tmp_path):
+    root = (tmp_path / "app").resolve()
+    shutil.copytree(FIXTURES / "next-app", root)
+    cfg = SimpleNamespace(filesystem_enabled=True,
+                          filesystem_projects=[{"name": "app", "path": str(root), "write": True}])
+    monkeypatch.setattr(HOST, "config", lambda: cfg)
+    monkeypatch.setattr(text_edit, "_publish", lambda project, paths: None)
+    page = Page(root)
+    monkeypatch.setattr(text_edit, "live_locate", lambda cfg, manager, ref: page.locate(ref))
+    client = _mounted_client(monkeypatch)
+    r = SimpleNamespace(client=client, page=page)
+    path = root / "app/page.tsx"
+    before = path.read_bytes()
+    next_heading(r)
+    assert save(r, "h1", 0, "Edit ").status_code == 200
+    saved = path.read_bytes()
+    response = client.post(API + "/undo", json={"dirty_files": ["app/page.tsx"]})
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "dirty" and response.json()["detail"]["file"] == "app/page.tsx"
+    assert path.read_bytes() == saved
+    assert client.post(API + "/undo").status_code == 200
+    assert path.read_bytes() == before
