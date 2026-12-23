@@ -1,1 +1,0 @@
-- **Ask about elements in Preview.** Pick elements with a pointer, keyboard or touch to add numbered attachments to your chat draft. Open a known source line in Code and see when its location is approximate.

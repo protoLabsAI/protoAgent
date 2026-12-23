@@ -15,6 +15,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.273.0] - 2026-12-23
+
+### Added
+- **Start on login now works on Linux and Windows (#6034).** `runtime.autostart_on_boot` (Settings → Runtime, and the setup wizard) used to work only on macOS. On Linux it now installs a systemd user unit with `Restart=on-failure` and enables it with `systemctl --user enable`; run `loginctl enable-linger $USER` once to start it at boot before you log in. On Windows it registers a Task Scheduler task that runs when you sign in and restarts on failure. Turning the setting on takes effect at the next login and starts nothing now; turning it off disables and removes the unit or deletes the task without stopping the running server. On macOS the setting no longer runs `launchctl load` or `unload`: the LaunchAgent is written to or removed from `~/Library/LaunchAgents`, where launchd reads it at login, so toggling it no longer starts a second server or stops the running one. Inside the desktop app (which starts its own server) and for fleet members (the hub starts them) the setting is now refused on every platform, macOS included, and nothing is written; use the operating system's login items for the app. Refs #6033.
+
+- **Background jobs can resume after a restart (#6035).** Local subagents continue from their checkpoint once. After each restart, peer delegations check the original task for a result without sending the request again. Idle chats receive results and interruption notices as the server comes online. Refs #6032.
+
+- **See Preview changes when a turn finishes (#6043).** The turn result now shows before and after images even when the agent skips its Preview check. The screenshot runs in the background so the reply can arrive right away, and it never reloads your Preview: it waits for the dev server's own hot update or reload, so a filled form, an open dialog or other page state survives the turn. If the page still looks the same as before, it keeps watching for up to about 8 seconds, so a slow rebuild or a CSS-only change still shows up in the after image.
+
+- **Compare a picked element in Preview (#6045).** Pick one element before asking for a change and the turn’s before and after thumbnails zoom in on it. Both show the whole page if the element disappears or you send zero or multiple picks.
+
+- **Compare saved variations side by side (#6047).** With Preview open, saving a version now takes a picture without reloading your tab. At full width, Compare appears when Original and every saved version have pictures. If a picture is unavailable, you can still flip through the saved files and keep a version.
+
+- **Ask about elements in Preview (#6040).** Pick elements with a pointer, keyboard or touch to add numbered attachments to your chat draft. Open a known source line in Code and see when its location is approximate.
+
+- **Undo and Redo on a chat turn that changed files (#6042).** With the code pane on, an agent turn
+  that edited files ends with one result block inside the existing message: the Preview
+  before/after (side by side, or a Before/After toggle in a narrow column), the changed files
+  (each opens in Diff) and **Undo**. Older turns offer **Undo to here**, which asks first
+  ("Undo turns 3 and 4?"). An undone turn shows an `undone` badge with **Redo** until the next
+  message. A turn that ran a command says so before Undo, and an undo that could not cover the
+  command's changes is marked "Partly undone", never "undone". If a file changed after the turn,
+  Undo changes nothing, names the file and offers **Undo the other files**. Each undo-journal
+  turn now records the A2A task it belongs to (`task` on `GET /api/fs/undo`), and the block
+  lands only on the chat turn with that task id, so it stays on the right turn after a reload,
+  on another device and around steered messages; turns journaled earlier get no block. New
+  read-only `GET /api/fs/undo/preview` serves the turn's before/after pair, asked only for
+  turns the list marks `preview` (ADR 0112).
+
+- **Flip and compare an agent turn's variations, then keep one (#6044).** With the code pane on, when
+  the agent saves variations of a turn, a row appears directly above the existing message box:
+  `‹ 3 of 4 · Tighter hierarchy ›  Use this  ×`. The position and count come from the
+  variations list (the built-in "Original" plus the saved ones). ‹ › and ←/→ write the
+  previous or next version into the working tree, the Diff and open files refresh, and an
+  open Preview scrolls the element that turn's message was sent with into view (only on the
+  page it was picked on, only if it is out of view; a turn with no pick doesn't scroll).
+  **Use this** sends a normal chat message asking the agent to keep that version and remove the
+  others, so the keep gets its own Undo, then returns focus to the message box with your draft
+  and picks intact. It is hidden on "Original". If a file changed after the turn, the flip
+  changes nothing and the row (or the Compare grid) lists the conflicting files, each opening
+  in the Diff. At full width, Preview offers
+  **Compare** only when every version has a screenshot. Choosing a frame in the labelled grid
+  flips to it. Buttons get 44px tap areas on touch devices. Builds on the variations routes
+  (ADR 0112).
+
+### Changed
+- **Console moves to design system 0.79 with numbered attachment chips (#6037).** `@protolabsai/ui`
+  and `@protolabsai/ui-css` go to 0.79.0, which adds numbered, annotated composer
+  attachment chips (protoContent ds-8op) for the Pick to Ask flow.
+  `@protolabsai/design` moves to 0.15.0, the tokens that ui release is built against.
+  On phones the Work bar keeps its upward-only tap area: 0.79's touch layer centres a 44px
+  overlay on every button, and the bar now overrides it so the status chips below stay
+  tappable.
+
+- **Plugin views load the hardened 0.79.2 plugin kit (#6050).** Plugin views now run `@protolabsai/ui` / `@protolabsai/ui-css` 0.79.2, whose plugin kit only accepts console messages (`protoagent:init`, theme, bus events, view state) from the parent frame on the console's own origin or a local desktop/loopback origin, and filters unsafe theme values (`url(`, `image-set(`, `;`, braces, angle brackets, backslashes) before applying them. Outbound posts target the parent's origin when it is readable. Refs protoLabsAI/protoContent#715, protoLabsAI/protoContent#716, protoLabsAI/protoContent#719.
+
+### Fixed
+- **The desktop console can sign in on first launch against a token-protected server (#6049).**
+  The webview can now read the server’s 401 and request the shell’s token instead of
+  getting stuck on “Starting protoAgent…”. Refs #6048.
+
+- **Two flaky Python tests no longer fail unrelated PRs (#6039).** The missing-state proof's
+  child process now publishes its "ready" file atomically, so the parent never reads
+  it half written. The Preview self-check reload test now uses its own advancing clock,
+  because the Windows Python 3.12 clock ticks only every ~15.6 ms and could stamp an
+  old reload and a newer write the same. Tests only.
+
+- **Preview picks stay attached to the chosen element (#6041).** Failed sends keep numbered picks for retry, and regenerating an answer reuses their context. Edited source lines show as approximate, including edits nothing reports (an outside editor, a terminal, a shell command): a picked file's stamp is polled while the Preview is open and checked once more at send, and a pick that can't be proven unchanged within about a second goes out approximate. Keyboard picks and badges follow the selected element through list changes and open shadow roots. Refs #6041.
+
+- **A file saved while a pick reloads the Preview still reaches the page (#6046).** On Vite and Next.js, a pick with an approximate source now checks for editor and shell saves just before or during its reload. If the page may have missed an update while reconnecting, the pick waits until the dev server has picked up the save (up to about 2 s), then reloads once more. Picks with an exact source still never reload, and picks with no recent save add no wait.
+
+- **Preview keeps its size after Reload (#6040).** Reloading or navigating the Preview no longer shrinks the page to a narrow strip with clicks and picks landing in the wrong place: the browser stream now resends the panel size (or the chosen device preset) before it restarts the screencast after a navigation.
+
+### Docs
+- **The fleet guide explains how Engineer edits code and UI (#6051).** It shows how to
+  pick elements in Preview, ask for variations and undo a turn's file edits.
+
 ## [0.272.0] - 2026-12-23
 
 ### Added

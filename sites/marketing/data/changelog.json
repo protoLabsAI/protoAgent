@@ -1,5 +1,27 @@
 [
   {
+    "version": "v0.273.0",
+    "date": "2026-12-23",
+    "changes": [
+      "Start on login now works on Linux and Windows (#6034).",
+      "Background jobs can resume after a restart (#6035).",
+      "See Preview changes when a turn finishes (#6043).",
+      "Compare a picked element in Preview (#6045).",
+      "Compare saved variations side by side (#6047).",
+      "Ask about elements in Preview (#6040).",
+      "Undo and Redo on a chat turn that changed files (#6042).",
+      "Flip and compare an agent turn's variations, then keep one (#6044).",
+      "Console moves to design system 0.79 with numbered attachment chips (#6037).",
+      "Plugin views load the hardened 0.79.2 plugin kit (#6050).",
+      "The desktop console can sign in on first launch against a token-protected server (#6049).",
+      "Two flaky Python tests no longer fail unrelated PRs (#6039).",
+      "Preview picks stay attached to the chosen element (#6041).",
+      "A file saved while a pick reloads the Preview still reaches the page (#6046).",
+      "Preview keeps its size after Reload (#6040).",
+      "The fleet guide explains how Engineer edits code and UI (#6051)."
+    ]
+  },
+  {
     "version": "v0.272.0",
     "date": "2026-12-23",
     "changes": [
