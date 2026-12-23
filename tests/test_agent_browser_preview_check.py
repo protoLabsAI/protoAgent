@@ -44,6 +44,8 @@ class Page:
     "hot" (a hot update lands while the turn-end capture waits), "full" (the dev
     server reloads the document itself) or "none" (nothing visible changes).
     ``state`` is page state the operator set (e.g. a list item); a reload loses it.
+    ``arrives`` delays a "hot"/"css" update to that loop time (a slow rebuild);
+    "css" changes only what paints, never the DOM, so no observer sees it.
     """
 
     def __init__(self, file):
@@ -60,6 +62,15 @@ class Page:
         self.mode = "live"
         self.shown = file.read_text() if file.exists() else "red"
         self.state = None
+        self.arrives = None
+        self.watches = 0
+
+    def _land(self):
+        due = self.arrives is None or asyncio.get_running_loop().time() >= self.arrives
+        if due and self.shown != self.file.read_text():
+            self.shown = self.file.read_text()
+            return True
+        return False
 
     async def __aenter__(self):
         return self
@@ -83,9 +94,14 @@ class Page:
             self.loading = True
             return {}
         if method == "Runtime.evaluate":
+            if "readyState" not in params["expression"] and "MutationObserver" in params["expression"]:
+                self.watches += 1  # The post-shot watch: wakes on a DOM change or its poll.
+                await asyncio.sleep(0.02)
+                landed = self.mode in ("hot", "css") and self._land()
+                return {"result": {"value": landed and self.mode == "hot"}}
             if "MutationObserver" in params["expression"]:
                 if self.mode == "hot":
-                    self.shown = self.file.read_text()
+                    self._land()
                 elif self.mode == "full" and self.shown != self.file.read_text():
                     self.loading = True  # The dev server's own reload destroys the context.
                     raise RuntimeError("CDP request failed: Runtime.evaluate")
@@ -95,6 +111,8 @@ class Page:
                 self.hanging.set()
                 await asyncio.Event().wait()
             self.captures.append(self.loader)
+            if self.mode == "css":
+                self._land()
             color = self.file.read_text() if self.mode == "live" else self.shown
             return {"data": _jpeg(color)}
         raise AssertionError(method)
@@ -135,6 +153,9 @@ def app(tmp_path, monkeypatch):
     server.url_seen.set()
     monkeypatch.setattr(pkg.browser_stream, "resolve_page_target", lambda *a, **kw: ("ws://tab", ""))
     stream = pkg.browser_stream.CDPStream
+    # Keep "no visible change" fast; the delayed-rebuild tests restore the real cap.
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 0.3)
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_POLL", 0.05)
     monkeypatch.setattr(pkg.browser_stream, "CDPStream", lambda *a: page)
     tools = {t.name: t for t in [*reg.tools, *build_fs_tools(config)]}
     state = {"session_id": "chat", "messages": [HumanMessage("change color", id="one")]}
@@ -288,7 +309,7 @@ async def test_late_turn_end_capture_is_discarded(app, monkeypatch, race):
     ("live", "blue", [0, 0]),
     ("hot", "blue", [0, 0]),
     ("full", "blue", [0, 1]),
-    ("none", "red", [0, 0]),
+    ("none", "red", None),
 ])
 async def test_turn_end_capture_never_reloads_the_operators_page(app, mode, after, loaders):
     app.page.mode = mode
@@ -297,12 +318,56 @@ async def test_turn_end_capture_never_reloads_the_operators_page(app, mode, afte
     await _finish(app)
     # The automatic capture waits for the dev server; it never reloads or navigates.
     assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
-    assert app.page.captures == loaders
+    if loaders is None:  # Unchanged: retaken until the cap, never a reload.
+        assert app.page.captures[:2] == [0, 0] and set(app.page.captures) == {0}
+    else:
+        assert app.page.captures == loaders
     # "No visible change" is a true result and is still stored.
     assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg(after))
     assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
     if mode != "full":  # Only the dev server's own full reload may drop page state.
         assert app.page.state == "clicked list item"
+
+
+@pytest.mark.parametrize("mode", ["hot", "css"])
+async def test_turn_end_capture_waits_for_a_slow_rebuild(app, monkeypatch, mode):
+    """The rebuild lands 1.5 s after the turn ends: the after shows it, not the old page."""
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 8.0)
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_POLL", 0.5)
+    app.page.mode = "hot"
+    app.page.state = "clicked list item"
+    await app.write()
+    app.page.mode = mode
+    clock = asyncio.get_running_loop()
+    app.page.arrives = clock.time() + 1.5
+    await _finish(app)
+    assert clock.time() >= app.page.arrives
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("blue"))
+    assert app.page.watches >= 1 and app.page.state == "clicked list item"
+    assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
+    assert set(app.page.captures) == {0}
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
+
+
+def test_after_wait_cap_fits_inside_the_capture_limit():
+    # About 8 s of watching, plus a last settle, stays inside the 15 s capture limit.
+    check = pkg.preview_check
+    assert check._AFTER_WAIT == 8.0 and check._AFTER_POLL == 0.5
+    assert check._AFTER_WAIT + check._SETTLE_CAP_MS / 1000 + 1 < check._CHECK_TIMEOUT
+
+
+async def test_unchanged_page_is_stored_at_the_cap(app, monkeypatch):
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 0.8)
+    app.page.mode, app.page.state = "none", "clicked list item"
+    await app.write()
+    clock = asyncio.get_running_loop()
+    started = clock.time()
+    await _finish(app)
+    assert clock.time() - started >= 0.8
+    assert len(app.page.captures) > 3 and app.page.state == "clicked list item"
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("red"))
+    assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
 
 
 async def test_agent_check_still_forces_its_reload(app):

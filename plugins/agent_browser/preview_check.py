@@ -45,6 +45,18 @@ _SETTLE = """(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return true;
 })()"""
+# A settled shot that still equals the before may only mean the rebuild hasn't
+# landed yet (a slow transform, a big bundle). Keep watching, still without a
+# reload: a DOM change or a new document means settle and shoot again, and a
+# fresh shot about every poll catches CSS-only updates (a swapped constructed
+# stylesheet) the observer can't see. Only at the cap is "unchanged" the answer.
+_AFTER_WAIT = 8.0
+_AFTER_POLL = 0.5
+_WATCH = """new Promise(resolve => {
+    const observer = new MutationObserver(() => { observer.disconnect(); clearTimeout(poll); resolve(true); });
+    observer.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+    const poll = setTimeout(() => { observer.disconnect(); resolve(false); }, %d);
+})"""
 
 
 def _check_view(server, tree: dict) -> None:
@@ -110,11 +122,28 @@ async def _settle(cdp, manager, server, loader, view):
         await asyncio.sleep(0.05)
 
 
-async def _snapshot(cfg, manager, server, expected=None, *, reload=True):
+async def _watch(cdp, manager, server, loader, view, seconds):
+    """Wait up to ``seconds`` for a DOM change or a new document. True when one came."""
+    try:
+        changed = (await cdp.call("Runtime.evaluate", expression=_WATCH % max(1, int(seconds * 1000)),
+                                  awaitPromise=True, returnByValue=True))["result"].get("value")
+    except browser_stream.CDPTimeout:
+        raise
+    except RuntimeError:
+        changed = True  # Context destroyed by the dev server's reload.
+    current_loader, current = await _frame(cdp, manager, server)
+    if current != view:
+        raise ValueError("Preview navigated")
+    return bool(changed) or current_loader != loader
+
+
+async def _snapshot(cfg, manager, server, expected=None, *, reload=True, before=None):
     """Attach without starting another screencast or changing the panel's viewport.
 
     ``reload=False`` (the automatic turn-end capture) never reloads or navigates
-    the operator's tab; it waits for the page to settle on its own.
+    the operator's tab; it waits for the page to settle on its own. With the
+    turn's ``before``, a shot equal to it is retaken until the page changes or
+    ``_AFTER_WAIT`` passes.
     """
     session = runtime.shared_session_name()
     guard, owner = runner.guard(session), object()
@@ -135,6 +164,8 @@ async def _snapshot(cfg, manager, server, expected=None, *, reload=True):
             binding = hashlib.sha256(repr(identity).encode()).hexdigest()
             if expected is not None and binding != expected:
                 raise ValueError("Preview changed")
+            clock = asyncio.get_running_loop()
+            deadline = clock.time() + _AFTER_WAIT
             if expected is not None and not reload:
                 loader = await _settle(cdp, manager, server, loader, view)
             elif expected is not None:
@@ -148,14 +179,27 @@ async def _snapshot(cfg, manager, server, expected=None, *, reload=True):
                     loader, current = await _frame(cdp, manager, server)
                     if current != view:
                         raise ValueError("Preview redirected")
-            while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
-                                      returnByValue=True))["result"].get("value"):
-                await asyncio.sleep(0.05)
-            if await _frame(cdp, manager, server) != (loader, view):
-                raise ValueError("Preview navigated")
-            image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85))["data"]
-            if await _frame(cdp, manager, server) != (loader, view):
-                raise ValueError("Invalid Preview capture")
+            async def shoot():
+                while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
+                                          returnByValue=True))["result"].get("value"):
+                    await asyncio.sleep(0.05)
+                if await _frame(cdp, manager, server) != (loader, view):
+                    raise ValueError("Preview navigated")
+                image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85))["data"]
+                if await _frame(cdp, manager, server) != (loader, view):
+                    raise ValueError("Invalid Preview capture")
+                return image
+
+            image = await shoot()
+            if expected is not None and not reload and before:
+                while image == before and (left := deadline - clock.time()) > 0:
+                    if not await _watch(cdp, manager, server, loader, view, min(_AFTER_POLL, left)):
+                        image = await shoot()
+                        if image == before:
+                            continue
+                        # A CSS-only update showed up in the shot. Let it finish too.
+                    loader = await _settle(cdp, manager, server, loader, view)
+                    image = await shoot()
             return binding, image
     finally:
         guard.release(owner)
@@ -251,7 +295,8 @@ def after_capture(cfg, manager, emit):
                 if not current() or not manager.changed_since(server, edit["path"], edit["written"]):
                     return
                 capturing = True
-                _, after = await _snapshot(cfg, manager, server, edit["binding"], reload=False)
+                _, after = await _snapshot(cfg, manager, server, edit["binding"], reload=False,
+                                           before=edit["before"])
                 capturing = False
                 await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
                                         after=after, background_guard=current)
