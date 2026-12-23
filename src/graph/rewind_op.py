@@ -35,9 +35,12 @@ from __future__ import annotations
 
 import logging
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 log = logging.getLogger(__name__)
+
+# Boundary before server-added image notes, in the stripped text of a HumanMessage.
+SUBMITTED_TEXT_LENGTH = "submitted_text_length"
 
 
 def _open_tool_calls(messages: list) -> set[str]:
@@ -141,6 +144,14 @@ def _resolve_end(
         want = str(target_content).strip()
         if want:
             matches = [i for i in range(n) if _content_text(messages[i]) == want]
+            if not matches:
+                # A Preview pick with a screenshot also carries server-generated media IDs.
+                # Only accept the exact stamped submission, never an arbitrary prefix.
+                matches = [
+                    i for i, m in enumerate(messages)
+                    if isinstance(m, HumanMessage) and m.additional_kwargs.get(SUBMITTED_TEXT_LENGTH) == len(want)
+                    and _content_text(m).startswith(want)
+                ]
             if matches:
                 # The client sends WHICH occurrence of this content it clicked — identical
                 # replies can repeat, and picking the last match would silently keep a LATER

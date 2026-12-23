@@ -434,13 +434,18 @@ def register_browse_routes(app) -> None:
         elapsed_ms = int((time.monotonic() - started) * 1000)
         # `slow` tells the console's poll to back off (exponentially, up to ~30 s): a huge
         # repo's stamp must not cost a core per open pane.
-        return {
+        out = {
             "project": project,
             "is_git": tree is not None,
             "stamp": stamp,
             "elapsed_ms": elapsed_ms,
             "slow": elapsed_ms > STAMP_SLOW_MS,
         }
+        if path:
+            # That file's own fingerprint, apart from the rest of the tree: a Preview pick's
+            # exact line goes stale only when ITS file moves, not when any file does.
+            out["file"] = hashlib.sha256(parts[1].encode()).hexdigest()[:24]
+        return out
 
     @app.get("/api/fs/stamp")
     async def _api_fs_stamp(project: str, path: str = ""):

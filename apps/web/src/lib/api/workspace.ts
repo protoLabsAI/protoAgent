@@ -64,6 +64,9 @@ export type FsStamp = {
    *  backs off on `slow` (absent on an older server: treated as fast). */
   elapsed_ms?: number;
   slow?: boolean;
+  /** With `path`: that file's own fingerprint, unmoved by edits elsewhere in the tree
+   *  (absent on an older server). */
+  file?: string;
 };
 
 /** The Workspace Preview's dev server (agent_browser `preview.py`, `DevServer.to_dict`).

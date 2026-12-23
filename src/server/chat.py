@@ -885,6 +885,11 @@ def _vision_human_message(
     from graph.private_sessions import private_kwargs
 
     stamps = {**sent_at_kwargs(), **private_kwargs()}
+    if images and message:
+        # Rewind matches what the client submitted, before media IDs or omission notes.
+        from graph.rewind_op import SUBMITTED_TEXT_LENGTH
+
+        stamps[SUBMITTED_TEXT_LENGTH] = len(message.strip())
     note = "" if incognito else _bridge_attachment_ids(images, session_id)
     if images and getattr(STATE.graph_config, "model_vision", False):
         blocks: list[dict] = [{"type": "text", "text": message}] if message else []

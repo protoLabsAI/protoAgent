@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
 import { SETTLE_MS } from "./PreviewPicks";
-import { resetCodeViewer, setDiffProject } from "./store";
+import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
+import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
 import "./code-pane.css";
 
@@ -594,6 +595,54 @@ it("enters the page only on focus, moves with arrows and toggles a pick with Ent
   expect(host.querySelector(".preview-picks__badge")).toBeNull();
   key("Escape");
   expect(document.activeElement).toBe(button("Pick"));
+});
+
+it("confirms the outlined element after an insert and refuses a detached cursor", async () => {
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => button("Pick").click());
+  const s = stream();
+  act(() => s.overlay.focus());
+  const original = { ...s.cursor, handle: "original" };
+  s.reply({ cursor: original });
+  const press = (key: string) => act(() => {
+    s.overlay.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  press("Enter");
+  expect(s.last("pick")).toMatchObject({ handle: "original" });
+  s.reply({ cursor: { ...original, path: [2] } });
+  expect(badge()?.textContent).toBe("1");
+  s.locate(original.box);
+  press("ArrowLeft");
+  expect(s.last("pick-hover")).toMatchObject({ handle: "original", move: "left" });
+  s.reply({ cursor: { ...original, handle: "inserted" } });
+  press("Enter");
+  s.reply({ t: "pick-error" });
+  expect(host.querySelector(".preview-picks__notice")?.textContent).toContain("Could not pick");
+  expect(host.querySelectorAll(".preview-picks__badge")).toHaveLength(1);
+});
+
+it("turns an exact pick approximate while the Preview is open when its file changes with no fs.changed", async () => {
+  let file = "hero-1";
+  vi.spyOn(api, "fsStamp").mockImplementation(async (project: string) => ({ project, is_git: true, stamp: "tree", file }));
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => button("Pick").click());
+  const s = stream();
+  act(() => s.overlay.focus());
+  s.reply();
+  vi.useFakeTimers();
+  act(() => s.overlay.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  s.reply({ line: 9, line_status: "exact",
+    untrusted: '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n{"file":"src/Hero.tsx"}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---' });
+  const chip = () => [...useCodeViewer.getState().picks.values()].flat()[0]?.chip;
+  await flush();
+  expect(chip()?.meta).toBe("Hero.tsx:9");
+  await act(async () => { await vi.advanceTimersByTimeAsync(STAMP_POLL_MS); });
+  expect(chip()?.meta).toBe("Hero.tsx:9");
+  file = "hero-2"; // two lines added above the element in an outside editor
+  await act(async () => { await vi.advanceTimersByTimeAsync(STAMP_POLL_MS); });
+  expect(chip()).toMatchObject({ meta: "Hero.tsx:~9", status: "Approximate", number: 1 });
 });
 
 it("lets a touch operator move the latest pick without adding a second pick", async () => {
