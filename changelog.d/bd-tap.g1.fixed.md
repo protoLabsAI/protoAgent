@@ -1,1 +1,0 @@
-- **Opening a finished workflow run no longer fetches it twice.** Studio now refreshes history and pending approvals without risking a second request that could replace the timeline or canvas with an error.
