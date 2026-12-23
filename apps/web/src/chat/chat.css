@@ -1745,9 +1745,9 @@
 .pick-detail img { display: block; max-height: 16vh; max-width: 100%; margin-bottom: var(--pl-space-1); }
 .pl-prompt__chip:is(:hover, :focus-within) .pick-detail { display: block; }
 @media (hover: none) {
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  /* Prompt attachments use a plain opener. The design system sizes the remove
+     button and interactive .pl-chip elements, leaving this opener uncovered. */
   .pl-prompt__chip-open:has(.pick-detail) { position: relative; }
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
   .pl-prompt__chip-open:has(.pick-detail)::after {
     content: "";
     position: absolute;

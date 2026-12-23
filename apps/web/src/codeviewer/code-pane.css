@@ -527,38 +527,13 @@
 .preview-tab__frame .pl-frame-card__body .plugin-view--embedded,
 .preview-tab__frame .pl-frame-card__body .plugin-view-body { display: flex; flex-direction: column; height: 100%; }
 
-/* Touch targets: 44×44 on touch devices only — a narrow desktop window keeps the compact
-   size. The tap area grows through an ::after overlay so the layout does not move. Icon
-   buttons already get this from @protolabsai/ui-css touch.css. */
+/* The design system expands the controls. Give their tap areas room in the bar
+   and strip, where horizontal scrolling would also clip them vertically. */
 @media (hover: none) {
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76: the bar and the pill strip
-     scroll sideways (overflow-x: auto), which also clips the ::after overlays vertically, so
-     on touch they let the overlays out; the bar is tall enough to hold them. */
+  .code-pane__bar { min-height: 44px; }
   .code-pane__bar,
   .code-pane__bar .pl-tabs--segmented {
     overflow: visible;
-  }
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .code-pane__bar { min-height: 44px; }
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .code-pane__bar .pl-seg,
-  .preview-tab .pl-btn:not(.pl-btn--icon),
-  .preview-tab .pl-dropselect {
-    position: relative;
-  }
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .code-pane__bar .pl-seg::after,
-  .preview-tab .pl-btn:not(.pl-btn--icon)::after,
-  .preview-tab .pl-dropselect::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    min-width: 44px;
-    min-height: 44px;
-    width: 100%;
-    height: 100%;
   }
 }
 

@@ -12,8 +12,8 @@
       max-width keeps it on screen.
 
    2. Touch floor for the controls the DS touch layer (`styles/touch.css`) doesn't expand,
-      all of which appear only in the desktop shell: the tab strip's tabs and its collapsed
-      select, small text buttons, and the 5px resize handle. Gated on touch AND min-width
+      all of which appear only in the desktop shell: the tab strip's tabs and collapsed
+      select, the SideNav switcher and the 5px resize handle. Gated on touch AND min-width
       768px so a mouse desktop and the phone shell are untouched. Every block here is a
       [DS] gap — retire it when `@protolabsai/ui` grows the equivalent. */
 
@@ -75,14 +75,11 @@
     min-height: 44px;
   }
 
-  /* [DS] Tabs and small text buttons: 44px hit area via an ::after overlay so the tab
-     strip and card footers keep their density (same idiom as the DS touch layer). */
-  .pl-tabbar__tab,
-  .pl-btn--sm:not(.pl-btn--icon) {
+  /* [DS] TabBar tabs use their own class outside the segmented Tabs touch rule. */
+  .pl-tabbar__tab {
     position: relative;
   }
-  .pl-tabbar__tab::after,
-  .pl-btn--sm:not(.pl-btn--icon)::after {
+  .pl-tabbar__tab::after {
     content: "";
     position: absolute;
     top: 50%;
@@ -94,29 +91,9 @@
     height: 100%;
   }
 
-  /* [DS] The Work view (#4955) mounts in the right dock, so its controls join the
-     desktop-shell band and need the same floor. Two the rules above don't reach: the DS
-     SideNav's responsive collapse trigger (`.pl-sidenav__switcher` — a ghost <button>, not
-     the OS <select> that touch.css floors) and the view's md ghost buttons ("This chat",
-     "Back", the Overview's row/lane actions), which the `.pl-btn--sm` rule above skips
-     because they aren't the small variant. Grow the switcher box; overlay the buttons the
-     same density-preserving way. */
+  /* [DS] SideNav collapses to a plain button outside the Button and Select rules. */
   .pl-sidenav__switcher {
     min-height: 44px;
-  }
-  .work-view .pl-btn:not(.pl-btn--icon) {
-    position: relative;
-  }
-  .work-view .pl-btn:not(.pl-btn--icon)::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    min-width: 44px;
-    min-height: 44px;
-    width: 100%;
-    height: 100%;
   }
 
   /* [DS] The 5px resize handle is unhittable with a finger. Widen the HIT area to 24px
