@@ -118,6 +118,61 @@ class _FakeRun:
         return subprocess.CompletedProcess(cmd, rc, b"", b"boom" if rc else b"")
 
 
+# Words that would start or stop a server. Install and uninstall run inside
+# the server that handles the setting, so neither may start a second one nor
+# stop the running one.
+_START_OR_STOP = {"--now", "start", "stop", "restart", "/Run", "/End", "load", "unload", "bootstrap", "bootout", "kickstart", "remove"}
+
+
+def _assert_starts_and_stops_nothing(calls):
+    for call in calls:
+        assert not _START_OR_STOP.intersection(call), f"{call} starts or stops a server"
+
+
+@pytest.fixture
+def macos(monkeypatch, tmp_path, fake_repo):
+    monkeypatch.setattr(autostart.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(autostart.Path, "home", lambda: tmp_path / "home")
+    fake = _FakeRun()
+    monkeypatch.setattr(autostart.subprocess, "run", fake)
+    return fake
+
+
+def test_macos_install_writes_the_plist_and_runs_no_launchctl(macos, tmp_path, fake_repo):
+    """No `launchctl load`: with RunAtLoad it would start a second server now.
+    launchd loads ~/Library/LaunchAgents at the next login."""
+    ok, message = autostart.install_autostart("protoagent", port=7870)
+
+    assert ok is True, message
+    assert "next login" in message and "nothing is started now" in message
+    assert macos.calls == []
+    plist = tmp_path / "home" / "Library" / "LaunchAgents" / "ai.protolabs.protoagent.plist"
+    data = plistlib.loads(plist.read_bytes())
+    assert data["ProgramArguments"][:3] == [sys.executable, "-m", "server"]
+    assert data["KeepAlive"] == {"SuccessfulExit": False}
+    assert data["StandardOutPath"] == str(fake_repo / "logs" / "autostart.out.log")
+
+    # Repeated install: overwritten in place, still no launchctl.
+    ok, _ = autostart.install_autostart("protoagent", port=7871)
+    assert ok is True
+    assert plistlib.loads(plist.read_bytes())["ProgramArguments"][-1] == "7871"
+    assert macos.calls == []
+    assert autostart.autostart_status("protoagent")["installed"] is True
+
+
+def test_macos_uninstall_removes_the_plist_and_runs_no_launchctl(macos, tmp_path):
+    """No `launchctl unload`: it stops a loaded job, which may be this server."""
+    assert autostart.uninstall_autostart("protoagent") == (True, "autostart was not installed")
+    autostart.install_autostart("protoagent")
+
+    ok, message = autostart.uninstall_autostart("protoagent")
+
+    assert ok is True and "uninstalled" in message
+    assert macos.calls == []
+    assert not (tmp_path / "home" / "Library" / "LaunchAgents" / "ai.protolabs.protoagent.plist").exists()
+    assert autostart.autostart_status("protoagent")["installed"] is False
+
+
 @pytest.fixture
 def fake_repo(monkeypatch, tmp_path):
     repo = tmp_path / "repo"
@@ -211,9 +266,11 @@ def test_linux_install_writes_the_unit_and_enables_it(linux, tmp_path, fake_repo
     assert f"append:{fake_repo / 'logs' / 'autostart.out.log'}" in text
     assert linux.calls == [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", "ai.protolabs.protoagent.service"],
+        ["systemctl", "--user", "enable", "ai.protolabs.protoagent.service"],
     ]
+    _assert_starts_and_stops_nothing(linux.calls)
     assert "loginctl enable-linger" in message
+    assert "next login" in message and "nothing is started now" in message
 
     # Repeated install is idempotent: same file, same calls, no error.
     ok, _ = autostart.install_autostart("protoagent", port=7871)
@@ -229,7 +286,7 @@ def test_linux_install_reports_a_missing_user_bus(monkeypatch, linux):
     )
     ok, message = autostart.install_autostart("protoagent")
     assert ok is False
-    assert "enable --now" in message and "boom" in message
+    assert "systemctl --user enable` failed" in message and "boom" in message
 
 
 def test_linux_install_reports_missing_systemctl(monkeypatch, linux):
@@ -252,9 +309,10 @@ def test_linux_uninstall_disables_removes_and_reloads(linux, tmp_path):
 
     assert ok is True, message
     assert linux.calls == [
-        ["systemctl", "--user", "disable", "--now", "ai.protolabs.protoagent.service"],
+        ["systemctl", "--user", "disable", "ai.protolabs.protoagent.service"],
         ["systemctl", "--user", "daemon-reload"],
     ]
+    _assert_starts_and_stops_nothing(linux.calls)
     status = autostart.autostart_status("protoagent")
     assert status["installed"] is False
     assert status["unit_path"].endswith("ai.protolabs.protoagent.service")
@@ -370,7 +428,7 @@ def test_windows_launcher_sets_env_logs_and_runs_the_server_module(tmp_path):
     assert autostart.Path(payload["cwd"]).resolve() == repo.resolve()
 
 
-def test_windows_install_registers_and_starts_the_task(windows, tmp_path):
+def test_windows_install_registers_the_task_without_running_it(windows, tmp_path):
     ok, message = autostart.install_autostart("protoagent", port=7870)
 
     assert ok is True, message
@@ -378,8 +436,9 @@ def test_windows_install_registers_and_starts_the_task(windows, tmp_path):
     xml_path = task_dir / "ai.protolabs.protoagent.xml"
     assert windows.calls == [
         ["schtasks", "/Create", "/TN", "ai.protolabs.protoagent", "/XML", str(xml_path), "/F"],
-        ["schtasks", "/Run", "/TN", "ai.protolabs.protoagent"],
     ]
+    _assert_starts_and_stops_nothing(windows.calls)
+    assert "next login" in message and "nothing is started now" in message
     xml = xml_path.read_bytes()
     assert xml[:2] in (b"\xff\xfe", b"\xfe\xff")  # UTF-16 with BOM for schtasks
     text = xml.decode("utf-16")
@@ -390,7 +449,7 @@ def test_windows_install_registers_and_starts_the_task(windows, tmp_path):
     # Repeated install: /Create /F replaces the definition in place.
     ok, _ = autostart.install_autostart("protoagent", port=7870)
     assert ok is True
-    assert windows.calls[2:] == windows.calls[:2]
+    assert windows.calls[1:] == windows.calls[:1]
     assert windows.tasks == {"ai.protolabs.protoagent"}
     status = autostart.autostart_status("protoagent")
     assert status["installed"] is True and status["task_name"] == "ai.protolabs.protoagent"
@@ -418,7 +477,7 @@ def test_windows_install_reports_create_failure(monkeypatch, windows):
     assert ok is False and "schtasks /Create failed" in message
 
 
-def test_windows_uninstall_ends_and_deletes_the_task(windows, tmp_path):
+def test_windows_uninstall_deletes_the_task_without_ending_it(windows, tmp_path):
     assert autostart.autostart_status("protoagent")["installed"] is False
     assert autostart.uninstall_autostart("protoagent") == (True, "autostart was not installed")
     assert windows.calls == [["schtasks", "/Query", "/TN", "ai.protolabs.protoagent"]] * 2
@@ -430,9 +489,9 @@ def test_windows_uninstall_ends_and_deletes_the_task(windows, tmp_path):
     assert ok is True, message
     assert windows.calls == [
         ["schtasks", "/Query", "/TN", "ai.protolabs.protoagent"],
-        ["schtasks", "/End", "/TN", "ai.protolabs.protoagent"],
         ["schtasks", "/Delete", "/TN", "ai.protolabs.protoagent", "/F"],
     ]
+    _assert_starts_and_stops_nothing(windows.calls)
     assert not list((tmp_path / "local" / "protoAgent" / "autostart").iterdir())
     assert autostart.autostart_status("protoagent")["installed"] is False
 
@@ -585,5 +644,9 @@ def test_uninstall_still_removes_an_old_install_when_refused(marker, any_os, mon
 
     ok, message = autostart.uninstall_autostart("protoagent")
     assert ok is True and "uninstalled" in message
-    assert any(call[0] == _PLATFORMS[system][0] for call in fake.calls)
+    if system == "Darwin":
+        assert fake.calls == []  # the plist is just removed; no launchctl
+    else:
+        assert any(call[0] == _PLATFORMS[system][0] for call in fake.calls)
+    _assert_starts_and_stops_nothing(fake.calls)
     assert autostart.autostart_status("protoagent")["installed"] is False

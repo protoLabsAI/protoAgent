@@ -2,8 +2,9 @@
 
 Hooks the server into the OS so it launches on user login:
 
-- macOS — a per-user LaunchAgent plist (``launchctl load``).
-- Linux — a systemd *user* unit (``systemctl --user enable --now``).
+- macOS — a per-user LaunchAgent plist in ``~/Library/LaunchAgents``,
+  which launchd loads at the next login.
+- Linux — a systemd *user* unit (``systemctl --user enable``).
   A user unit starts at login; ``loginctl enable-linger <user>`` is
   needed for it to start at boot before anyone logs in.
 - Windows — a Task Scheduler task with a logon trigger, registered
@@ -26,6 +27,15 @@ Design notes:
 - Install is idempotent: ``install_autostart`` overwrites any
   prior plist / unit / task so the same artifact always reflects
   current state, no stale entries piling up.
+
+- Neither install nor uninstall starts or stops a server. They run
+  INSIDE the server that handles the setting: install registers for
+  the NEXT login only (starting a job now would launch a second server
+  that can't bind the port and is retried forever), and uninstall
+  removes the registration without stopping the job (``systemctl
+  disable --now``, ``schtasks /End`` and ``launchctl unload`` would all
+  kill the very server doing the uninstall when it was started by the
+  OS artifact).
 """
 
 from __future__ import annotations
@@ -274,11 +284,14 @@ def _macos_plist_path(agent_name: str) -> Path:
 
 
 def _install_macos_launchagent(agent_name: str, port: int) -> tuple[bool, str]:
-    """Write the plist and ``launchctl load`` it.
+    """Write the plist into ``~/Library/LaunchAgents``; run no ``launchctl``.
 
-    Unload-then-load (rather than a bootstrap-replace dance) is the
-    simplest idempotent recipe that works across macOS versions. A
-    missing label on unload is a no-op.
+    launchd loads every plist in that directory at login, so the job
+    starts at the NEXT login. No ``launchctl load`` now: with
+    ``RunAtLoad`` it would start a second server beside the one handling
+    this request. No ``launchctl unload`` of a prior incarnation either:
+    unloading a loaded job stops it, and that job may be this server.
+    Overwriting the file is idempotent; launchd reads it at next login.
     """
     python = sys.executable
     server_pkg = REPO_ROOT / "server" / "__init__.py"
@@ -300,43 +313,31 @@ def _install_macos_launchagent(agent_name: str, port: int) -> tuple[bool, str]:
         stderr_log=str(log_dir / "autostart.err.log"),
     )
 
-    plist_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        plist_path.write_text(plist, encoding="utf-8")
+    except OSError as e:
+        return False, f"failed to write {plist_path}: {e}"
 
-    # Unload any prior incarnation first — silently ok if absent.
-    subprocess.run(
-        ["launchctl", "unload", str(plist_path)],
-        capture_output=True,
-        check=False,
+    return True, (
+        f"installed • {plist_path.name} • runs `{shlex.quote(python)} -m server` "
+        f"{_NEXT_LOGIN}"
     )
-
-    plist_path.write_text(plist, encoding="utf-8")
-
-    result = subprocess.run(
-        ["launchctl", "load", str(plist_path)],
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        err = (
-            result.stderr.decode("utf-8", errors="replace")
-            or result.stdout.decode("utf-8", errors="replace")
-            or f"launchctl load exit={result.returncode}"
-        )
-        return False, f"plist written but launchctl load failed: {err.strip()}"
-
-    return True, f"installed • {plist_path.name} • runs `{shlex.quote(python)} -m server` on login"
 
 
 def _uninstall_macos_launchagent(agent_name: str) -> tuple[bool, str]:
+    """Remove the plist; run no ``launchctl``.
+
+    ``launchctl unload`` (and ``bootout``/``remove``) stops a loaded job —
+    launchd sends it SIGTERM — and when this server was started at login
+    by the job, that kills the server handling this request. Deleting the
+    file is enough: launchd only reads ``~/Library/LaunchAgents`` at login,
+    so nothing starts at the next login. Until then a job loaded at this
+    login stays loaded, so launchd still restarts a crash this session.
+    """
     plist_path = _macos_plist_path(agent_name)
     if not plist_path.exists():
         return True, "autostart was not installed"
-
-    subprocess.run(
-        ["launchctl", "unload", str(plist_path)],
-        capture_output=True,
-        check=False,
-    )
 
     try:
         plist_path.unlink()
@@ -418,6 +419,8 @@ def _render_launchagent_plist(
 # Shared helpers (Linux + Windows)
 # ---------------------------------------------------------------------------
 
+
+_NEXT_LOGIN = "at your next login (nothing is started now)"
 
 _LINGER_NOTE = (
     "the unit starts when you log in; run `loginctl enable-linger $USER` "
@@ -532,12 +535,14 @@ WantedBy=default.target
 
 
 def _install_linux_systemd_unit(agent_name: str, port: int) -> tuple[bool, str]:
-    """Write the unit, ``daemon-reload``, then ``enable --now`` it.
+    """Write the unit, ``daemon-reload``, then ``enable`` it (no ``--now``).
 
-    Idempotent: the unit file is overwritten and ``enable --now`` is a
-    no-op for an already-enabled, already-running unit. A running
-    instance keeps its old command line until its next start — we do not
-    restart it, because the caller is often that very process.
+    ``enable`` only links the unit into ``default.target.wants`` so it
+    starts at the next login; nothing is started now (a second server
+    could not bind the port and ``Restart=on-failure`` would retry it
+    forever). Idempotent: the unit file is overwritten and ``enable`` is
+    a no-op for an already-enabled unit. A running instance is never
+    restarted — the caller is often that very process.
     """
     python = sys.executable
     server_pkg = REPO_ROOT / "server" / "__init__.py"
@@ -564,12 +569,12 @@ def _install_linux_systemd_unit(agent_name: str, port: int) -> tuple[bool, str]:
     rc, out = _run(["systemctl", "--user", "daemon-reload"])
     if rc != 0:
         return False, f"unit written but `systemctl --user daemon-reload` failed: {out or f'exit={rc}'}"
-    rc, out = _run(["systemctl", "--user", "enable", "--now", unit_name])
+    rc, out = _run(["systemctl", "--user", "enable", unit_name])
     if rc != 0:
-        return False, f"unit written but `systemctl --user enable --now` failed: {out or f'exit={rc}'}"
+        return False, f"unit written but `systemctl --user enable` failed: {out or f'exit={rc}'}"
 
     return True, (
-        f"installed • {unit_name} • runs `{shlex.quote(python)} -m server` on login • {_LINGER_NOTE}"
+        f"installed • {unit_name} • runs `{shlex.quote(python)} -m server` {_NEXT_LOGIN} • {_LINGER_NOTE}"
     )
 
 
@@ -580,7 +585,8 @@ def _uninstall_linux_systemd_unit(agent_name: str) -> tuple[bool, str]:
         return True, "autostart was not installed"
 
     # Best effort: a missing user bus must not strand the unit file.
-    _run(["systemctl", "--user", "disable", "--now", unit_name])
+    # No --now: that stops the unit, which may be this very server.
+    _run(["systemctl", "--user", "disable", unit_name])
     try:
         unit_path.unlink()
     except OSError as e:
@@ -767,12 +773,13 @@ def _render_windows_task_xml(
 
 
 def _install_windows_task(agent_name: str, port: int) -> tuple[bool, str]:
-    """Write the launcher + XML, ``schtasks /Create /XML … /F``, then ``/Run``.
+    """Write the launcher + XML and ``schtasks /Create /XML … /F``; no ``/Run``.
 
-    ``/F`` replaces any prior definition, so a repeated install is
-    idempotent; ``/Run`` is a no-op while an instance is already running
-    (``IgnoreNew``). The XML is written UTF-16 with a BOM — the encoding
-    ``schtasks /XML`` reliably accepts.
+    The logon trigger starts the task at the next sign-in; nothing is
+    started now (a second server could not bind the port). ``/F``
+    replaces any prior definition, so a repeated install is idempotent.
+    The XML is written UTF-16 with a BOM — the encoding ``schtasks /XML``
+    reliably accepts.
     """
     python = sys.executable
     server_pkg = REPO_ROOT / "server" / "__init__.py"
@@ -808,11 +815,7 @@ def _install_windows_task(agent_name: str, port: int) -> tuple[bool, str]:
     if rc != 0:
         return False, f"schtasks /Create failed: {out or f'exit={rc}'}"
 
-    message = f"installed • task {task_name} • runs `{shlex.quote(python)} -m server` on login"
-    rc, out = _run(["schtasks", "/Run", "/TN", task_name])
-    if rc != 0:
-        message += f" • not started now (schtasks /Run: {out or f'exit={rc}'})"
-    return True, message
+    return True, f"installed • task {task_name} • runs `{shlex.quote(python)} -m server` {_NEXT_LOGIN}"
 
 
 def _uninstall_windows_task(agent_name: str) -> tuple[bool, str]:
@@ -832,9 +835,8 @@ def _uninstall_windows_task(agent_name: str) -> tuple[bool, str]:
         return True, "autostart was not installed"
 
     # "present" or "unknown": try the removal either way — an unknown query
-    # result must not be mistaken for "nothing installed". Stop a running
-    # instance first (no-op when it isn't running).
-    _run(["schtasks", "/End", "/TN", task_name])
+    # result must not be mistaken for "nothing installed". No /End: that
+    # kills a running instance — possibly this server, before /Delete runs.
     rc, out = _run(["schtasks", "/Delete", "/TN", task_name, "/F"])
     if rc != 0:
         if state == "unknown":
