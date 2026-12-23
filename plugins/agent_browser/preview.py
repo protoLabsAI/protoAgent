@@ -122,6 +122,11 @@ STATIC = "static"
 STATIC_COMMAND = DevCommand(STATIC, ("serve", "."), "index.html", "http://127.0.0.1/")
 
 
+class NoPreviewCommand(ValueError):
+    """The project has neither a usable dev script nor a root index.html: nothing to run.
+    The console's Start card shows "No dev script or index.html" and an Ask Engineer button."""
+
+
 def _has_index(root) -> bool:
     """The project root holds a regular ``index.html`` (not a link out of the folder)."""
     index = Path(root) / "index.html"
@@ -203,7 +208,7 @@ def _console_command(project: str) -> tuple[Path, DevCommand, str, dict[str, str
     except (OSError, ValueError, RuntimeError) as exc:
         cmd, note = None, "cannot read the project's package.json"
         if not _has_index(proj.root):
-            raise ValueError(note) from exc
+            raise NoPreviewCommand(note) from exc
     if cmd is None and _has_index(proj.root):
         # A plain HTML folder. The approval binds the folder: the project, its root, the
         # presence of index.html and whatever package.json held (a dev script added since
@@ -212,7 +217,7 @@ def _console_command(project: str) -> tuple[Path, DevCommand, str, dict[str, str
                                   + b"\0index.html\0" + (raw if raw is not None else b"\0no-package")).hexdigest()
         return proj.root, STATIC_COMMAND, revision, {}
     if cmd is None:
-        raise ValueError(note)
+        raise NoPreviewCommand(note)
     # A project switch or a reconfigured root invalidates even a byte-identical package.
     revision = hashlib.sha256(project.encode() + b"\0" + os.fsencode(proj.root) + b"\0" + raw).hexdigest()
     return proj.root, cmd, revision, _lifecycle_scripts(data)

@@ -150,6 +150,20 @@ def test_a_vite_project_with_an_index_html_still_runs_its_dev_script(rig):
     assert (shown["framework"], shown["command"]) == ("vite", "npm run dev")
 
 
+def test_neither_a_dev_script_nor_an_index_html_is_a_coded_404(rig):
+    # The Start card shows "No dev script or index.html" + Ask Engineer on this code; other
+    # 404s (an unknown project) keep a plain message.
+    client, root, mgr, spawned = rig
+    (root / "index.html").unlink()
+    response = client.get(BASE + "/command")
+    assert response.status_code == 404
+    assert response.json()["detail"] == {"code": "no_preview_command", "reason": "the project has no package.json"}
+    (root / "package.json").write_text('{"scripts":{"build":"tsc"}}')
+    assert client.get(BASE + "/command").json()["detail"]["code"] == "no_preview_command"
+    mgr.bind_project("gone")
+    assert client.get(BASE + "/command").json()["detail"] == "unknown or missing project 'gone'"
+
+
 # ── security ─────────────────────────────────────────────────────────────────
 
 

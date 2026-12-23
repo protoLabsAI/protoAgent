@@ -6,7 +6,7 @@
 //
 // States: not started (Empty + "Start dev server" — or "Serve this folder" for a plain HTML
 // folder with no dev script — pressing it is the operator's OK, posted with the command and
-// package.json revision the card showed), loading (Spinner + last log
+// package.json revision the card showed; with neither, "Ask Engineer" and no Start), loading (Spinner + last log
 // line, Skeleton over the frame; the address is "not confirmed" until the server prints it),
 // running (address · Reload · size · Pick, and a device frame), failed (error Alert with the
 // last 6 log lines, "Ask Engineer to fix" and "Retry"). Retry echoes the package.json revision
@@ -308,6 +308,20 @@ export default function PreviewTab({ project }: { project: string }) {
 /** The command's framework for a plain HTML folder the plugin serves itself (no dev script). */
 const STATIC_FRAMEWORK = "static";
 
+/** The `/preview/command` 404 code for a project with nothing to run: no usable dev script
+ *  and no index.html at its root. */
+const NO_COMMAND_CODE = "no_preview_command";
+
+/** Open the chat with `draft` in the composer (closing the Code modal first, if Preview is
+ *  showing in it); `failed` runs when the chat can't take the draft. */
+function draftToEngineer(draft: string, failed: () => void) {
+  const compose = () => onChatReady(() => { if (!prefillChatDraft(draft)) failed(); }, navigate, failed);
+  if (useUI.getState().surfaceModal?.viewId === "code") {
+    useUI.getState().closeSurfaceModal();
+    requestAnimationFrame(compose);
+  } else compose();
+}
+
 /** The scripts `<pm> run dev` runs, in the order it runs them. */
 const LIFECYCLE = ["predev", "dev", "postdev"] as const;
 
@@ -319,6 +333,7 @@ function NotStarted({ project, approved, refused }: {
   refused: boolean;
 }) {
   const qc = useQueryClient();
+  const toast = useToast();
   const cmdQ = useQuery({
     queryKey: commandKey(project),
     queryFn: () => api.previewCommand(),
@@ -369,6 +384,31 @@ function NotStarted({ project, approved, refused }: {
       </div>
     );
   }
+  if (cmdQ.error instanceof ApiError && cmdQ.error.code === NO_COMMAND_CODE) {
+    // Nothing to run: no usable dev script and no index.html. No Start button — ask the
+    // Engineer to add one instead.
+    const reason = errorText(cmdQ.error);
+    const ask = () => draftToEngineer(
+      `Preview can't start ${project}: it has no dev script or index.html (${reason}). `
+        + "Please add a Vite or Next.js dev script, or an index.html at the project root.\n\n",
+      () => toast({ tone: "error", title: "Could not open chat", message: "Preview still shows the project." }),
+    );
+    return (
+      <div className="preview-tab__start" data-testid="preview-no-command">
+        <Empty
+          icon={<MonitorPlay size={22} />}
+          title={`Preview ${project}`}
+          description={<span className="preview-tab__command-line">No dev script or index.html in {project}</span>}
+          action={
+            <Button size="sm" onClick={ask}>
+              <MessageSquarePlus size={14} aria-hidden />
+              Ask Engineer
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
   if (cmdQ.error || !cmdQ.data) {
     return (
       <Empty icon={<MonitorPlay size={22} />} title={project} description={errorText(cmdQ.error)} />
@@ -382,7 +422,7 @@ function NotStarted({ project, approved, refused }: {
     <div className="preview-tab__start" data-testid="preview-not-started">
       <Empty
         icon={<MonitorPlay size={22} />}
-        title={project}
+        title={isStatic ? `Preview ${project}` : project}
         description={
           <>
             {isStatic ? (
@@ -394,7 +434,9 @@ function NotStarted({ project, approved, refused }: {
                 Runs <code data-testid="preview-command">{cmd.command}</code> from package.json
               </span>
             )}
-            <span className="preview-tab__consent">Pressing Start is your OK to run the project.</span>
+            <span className="preview-tab__consent">
+              {isStatic ? "Pressing Serve this folder is your OK." : "Pressing Start is your OK to run the project."}
+            </span>
           </>
         }
         action={
@@ -405,7 +447,15 @@ function NotStarted({ project, approved, refused }: {
           </Button>
         }
       />
-      {rows.length ? (
+      {isStatic ? (
+        <details className="preview-tab__runs" data-testid="preview-what-runs" open={expanded}
+          onToggle={(e) => setExpanded(e.currentTarget.open)}>
+          <summary>What runs</summary>
+          <p className="preview-tab__consent" data-testid="preview-static-runs">
+            Built-in static server · {project}/ · loopback only
+          </p>
+        </details>
+      ) : rows.length ? (
         <details className="preview-tab__runs" data-testid="preview-what-runs" open={expanded}
           onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <summary>What runs</summary>
@@ -452,12 +502,7 @@ function Failed({ project, server }: { project: string; server: PreviewServer })
   function askToFix() {
     const fence = "`".repeat(Math.max(3, ...lines.map((l) => (l.match(/`+/g) ?? []).reduce((n, r) => Math.max(n, r.length + 1), 0))));
     const draft = `The ${project} dev server (\`${server.command}\`) stopped${server.exit_code != null ? ` with exit code ${server.exit_code}` : ""}. Last output:\n${fence}\n${lines.join("\n")}\n${fence}\n\nPlease fix it.\n\n`;
-    const failed = () => toast({ tone: "error", title: "Could not open chat", message: "The server log is still in Preview." });
-    const compose = () => onChatReady(() => { if (!prefillChatDraft(draft)) failed(); }, navigate, failed);
-    if (useUI.getState().surfaceModal?.viewId === "code") {
-      useUI.getState().closeSurfaceModal();
-      requestAnimationFrame(compose);
-    } else compose();
+    draftToEngineer(draft, () => toast({ tone: "error", title: "Could not open chat", message: "The server log is still in Preview." }));
   }
 
   async function retry() {
