@@ -354,7 +354,7 @@ export function RunCanvas({ runId }: { runId: string }) {
   useEffect(() => {
     if (status === "done" || status === "failed" || status === "cancelled") {
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRunHistory });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRuns, exact: true });
     }
   }, [status, queryClient]);
 

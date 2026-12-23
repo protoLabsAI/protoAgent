@@ -329,11 +329,12 @@ export function RunTimeline({ runId, onClose }: { runId: string; onClose: () => 
   }, [active]);
 
   // A terminal transition refreshes history + the Pending Gates queue once.
+  // The queue key also prefixes run records. Only a gate action needs to refresh those.
   const status = record?.status;
   useEffect(() => {
     if (status === "done" || status === "failed" || status === "cancelled") {
       void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRunHistory });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRuns });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workflowRuns, exact: true });
     }
   }, [status, queryClient]);
 
