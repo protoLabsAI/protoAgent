@@ -432,6 +432,22 @@ async def _design_match(tag, styles):
     return None
 
 
+def _hmr_socket(framework: str, url: str, protocols: str) -> bool:
+    """Is this WebSocket the dev server's HMR client? Vite's client opens it with the
+    ``vite-hmr`` subprotocol (on any host/port ``server.hmr`` names); Next.js (webpack
+    and Turbopack) connects to ``/_next/webpack-hmr``."""
+    if framework == "vite":
+        return "vite-hmr" in (p.strip() for p in protocols.split(","))
+    if framework == "next":
+        return urlsplit(url).path.endswith("/_next/webpack-hmr")
+    return False
+
+
+# After the HMR socket opens, how long a write that landed just before it may take to
+# reach the bus (``fs.changed``) before the change counter is compared.
+_HMR_SETTLE_S = 0.05
+
+
 class Picker:
     """One per CDP connection. The full script URL (including Vite's ?t=)
     identifies a compilation. Never collapse hot updates onto the old URL."""
@@ -446,6 +462,11 @@ class Picker:
         self._generation = 0
         self._fetch_maps = False
         self._fetches: set[asyncio.Task] = set()
+        # Set while a pick's own reload watches for the page's HMR client (the framework).
+        self._hmr_framework = ""
+        self._hmr = asyncio.Event()
+        self._sockets: dict[str, str] = {}
+        self._reloads_sent = 0
 
     def _event(self, method, params):
         if method == "Page.frameNavigated" and not params["frame"].get("parentId"):
@@ -454,8 +475,20 @@ class Picker:
             self._generation += 1
             self._loaded.clear()
             self._fetches.clear()  # an in-flight fetch drops its result on the generation check
+            self._hmr.clear()      # only the new document's socket counts
+            self._sockets.clear()
         elif method == "Page.loadEventFired":
             self._loaded.set()
+        elif method == "Network.webSocketCreated":
+            if self._hmr_framework and len(self._sockets) < 64:
+                self._sockets[str(params.get("requestId"))] = str(params.get("url", ""))[:2048]
+        elif method == "Network.webSocketHandshakeResponseReceived":
+            url = self._sockets.pop(str(params.get("requestId")), None)
+            response = params.get("response") or {}
+            headers = {str(k).lower(): str(v) for k, v in (response.get("headers") or {}).items()}
+            if (url is not None and self._hmr_framework and response.get("status") == 101
+                    and _hmr_socket(self._hmr_framework, url, headers.get("sec-websocket-protocol", ""))):
+                self._hmr.set()
         elif method == "Debugger.scriptParsed":
             url = params.get("url", "")
             data = params.get("sourceMapURL", "")
@@ -522,6 +555,53 @@ class Picker:
         except Exception:
             await self.disable()
             raise
+
+    async def _reload(self, hmr: bool):
+        """Reload and wait for the load event (5 s, raising as before), then for the page's
+        HMR client to connect within the same 5 s. A timeout on that second wait is not
+        a failure: a page without HMR still loaded."""
+        loop = asyncio.get_running_loop()
+        self._loaded.clear()
+        self._hmr.clear()
+        self._sockets.clear()
+        deadline = loop.time() + 5
+        await self.cdp.call("Page.reload", ignoreCache=True)
+        self._reloads_sent += 1
+        await asyncio.wait_for(self._loaded.wait(), 5)
+        if hmr:
+            try:
+                await asyncio.wait_for(self._hmr.wait(), max(0.0, deadline - loop.time()))
+            except TimeoutError:
+                return
+            await asyncio.sleep(_HMR_SETTLE_S)
+
+    async def _reload_fresh(self, server) -> None:
+        """Reload, and reload ONCE more if a project write was reported between the first
+        reload and the page's HMR client connecting: a dev server does not replay a change
+        it saw while no client was listening (measured on Vite), so the page would keep
+        the old code. Never more than two reloads; ``_reloads_sent`` counts them."""
+        framework = server.command.framework
+        version = server.change_version
+        hmr = False
+        if framework in ("vite", "next"):
+            try:
+                await self.cdp.call("Network.enable")
+                hmr = True
+            except RuntimeError:
+                pass  # without the signal: wait for the load event only, as before
+        self._hmr_framework = framework if hmr else ""
+        try:
+            await self._reload(hmr)
+            if server.change_version != version:
+                await self._reload(False)
+        finally:
+            self._hmr_framework = ""
+            self._sockets.clear()
+            if hmr:
+                try:
+                    await self.cdp.call("Network.disable")
+                except RuntimeError:
+                    pass
 
     async def _inspect(self, x, y, *, path=None, move=None, handle=None):
         cdp = self.cdp
@@ -624,11 +704,13 @@ class Picker:
         if location and location[2] == "approximate":
             # Last resort. Keep the original crop and don't substitute a different
             # element if the layout or page state changes across a reload.
+            sent = self._reloads_sent
             try:
-                self._loaded.clear()
-                await self.cdp.call("Page.reload", ignoreCache=True)
-                reloaded = True
-                await asyncio.wait_for(self._loaded.wait(), 5)
+                try:
+                    await self._reload_fresh(server)
+                finally:
+                    reloads = self._reloads_sent - sent
+                    reloaded = reloads > 0
                 # Chrome may reset scroll on reload. Allow React to paint before
                 # restoring the original viewport, then hit-test it just once.
                 sx, sy = map(float, scroll)
@@ -642,7 +724,7 @@ class Picker:
                 # same element even when that state changes its visible text.
                 same_id = (server.command.framework == "next"
                            and element.get("uniqueId") and retry.get("uniqueId"))
-                if (self._generation == generation + 1
+                if (self._generation == generation + reloads
                         and all(element[k] == retry[k] for k in ("tag", "identity"))
                         and (element["text"] == retry["text"] or same_id)):
                     # Carry the verified replacement's handle into the new page.
@@ -650,7 +732,7 @@ class Picker:
                     element["path"] = retry.get("path", [])
                     fresh = await self._location(root, await self._resolve(resolver, retry))
                     if (fresh and location[0] in (None, fresh[0]) and fresh[2] != "approximate"
-                            and self._generation == generation + 1):
+                            and self._generation == generation + reloads):
                         location = fresh
             except (RuntimeError, TimeoutError, KeyError, ValueError):
                 pass

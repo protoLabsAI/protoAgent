@@ -145,6 +145,7 @@ class Chrome:
         self.reloads = 0
         self.unique_id = False
         self.on_reload = lambda: None
+        self.in_gap = lambda: None   # after the load event, before the HMR socket opens
         self.load()
 
     def __aiter__(self):
@@ -221,6 +222,12 @@ class Chrome:
             self.emit("Page.frameNavigated", frame={"id": "main"})
             self.scripts()
             self.emit("Page.loadEventFired")
+            self.in_gap()
+            # Next's HMR client (webpack and Turbopack) connects to /_next/webpack-hmr.
+            self.emit("Network.webSocketCreated", requestId=f"hmr{self.reloads}",
+                      url="ws://localhost:3000/_next/webpack-hmr?id=abc")
+            self.emit("Network.webSocketHandshakeResponseReceived", requestId=f"hmr{self.reloads}",
+                      response={"status": 101, "headers": {}})
         self.messages.put_nowait(json.dumps({"id": message["id"], "result": result}))
 
 
@@ -307,6 +314,23 @@ async def test_prerender_after_edit_uses_only_once_decoded_module_map(page, sess
     _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)
     page.chrome.on_reload = lambda: setattr(page.chrome, "text", "different")
     assert (await session.pick(20, 15))["line_status"] == "approximate"
+
+
+@pytest.mark.parametrize("target", ["code"])
+async def test_write_before_next_hmr_socket_connects_reloads_once_more(page, session):
+    _edit(page.root / "app/page.tsx", _source("hot-module"), page.chrome)
+    saved = page.root / "app/page.tsx"
+
+    def gap():
+        if page.chrome.reloads == 1:   # a save the first reload's page never saw
+            _edit(saved, _source("hot-module"), page.chrome)
+            page.manager.on_fs_changed({"data": {"project": "app", "paths": ["app/page.tsx"], "source": "agent"}})
+
+    page.chrome.in_gap = gap
+    result = await session.pick(20, 15)
+    assert result["reloaded"] and page.chrome.reloads == 2
+    assert page.chrome.time_origin * 1e6 > os.stat(saved).st_mtime_ns   # the shown page postdates the save
+    assert (result["line"], result["line_status"]) == (26, "exact")
 
 
 @pytest.mark.parametrize("target", ["code"])
