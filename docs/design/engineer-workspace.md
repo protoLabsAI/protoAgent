@@ -83,6 +83,22 @@ explainable (§4.7).
 One primary button: **Start dev server**. Pressing it is the operator's OK to run the project.
 If the script changes (agent or human), this card comes back before the next run.
 
+**Plain HTML folder.** A project with an `index.html` at its root and no usable dev script gets
+the same card and the same approval, worded for the case: title **Preview northwind**, text
+"Serves this folder's files on this computer only. Pressing Serve is your OK.", one primary
+button **Serve this folder**. "What runs" shows `Built-in static server · northwind/ · loopback
+only`. If both a dev script and `index.html` exist, the dev script wins and the card is the
+usual one. With neither, the card says "No dev script or index.html in northwind" with
+**Ask Engineer** and no Start button.
+
+The built-in server binds to loopback only and serves that project folder only: no path outside
+it, no symlink that leads out, no dotfiles, and nothing the file tools treat as secret. A refused
+request answers 404, like a missing file, and the reason goes to the Terminal log, not the page.
+The page reloads when a file in the folder changes. Source lines are unknown for now, so picks
+use the existing "Source unknown" chip, and text edit refuses with "Couldn't match this text to
+exactly one place in the code." Everything else in Preview (Reload, sizes, Pick, area pick,
+before/after, Undo) works as for a dev server.
+
 **What runs:** a disclosure under the command lists every script the package manager runs for
 it, by name and full text: `predev` (when present), `dev`, `postdev` (when present). It is
 closed by default. When something changed since the last approval (a Retry refused because
@@ -143,6 +159,7 @@ inside its own box.
 ### 4.6 The turn result (chat)
 A turn that changed files ends with one result block: before/after of the picked element (side by
 side, or a toggle at 360px), the files changed (each opens in Diff), and **Undo**.
+For an area pick (§4.10) both pictures crop to that area, at the same page position and size.
 Older turns show **Undo to here**, which asks first (`ConfirmDialog`) because it also undoes
 later turns. An undone turn shows an `undone` `Badge`, body text in `--pl-color-fg-muted` at full
 opacity and a dashed border, with **Redo** at full strength until the next message. (No opacity
@@ -178,6 +195,47 @@ scrolls the element into view. **Compare** opens the versions as a grid of frame
 selected uses an accent border, focus the standard ring, so the two never look the same.
 **Use this** sends a normal message (keep this one, remove the others) with its own Undo; it is
 hidden on "Original". The row wraps so Send never leaves the column.
+
+### 4.10 Area pick
+
+For "this part of the page" when no single element fits. Pick's visual language, no new component.
+
+**Gesture.** With Pick on, press and drag on the Preview to draw a rectangle; release makes ONE
+numbered pick for that area. A movement under 4 CSS pixels (console space) is a click and picks
+an element as today. While dragging, the rectangle is the hover style (accent dash on a
+`--pl-color-bg` ring) with a live size tag (`Area · 320×180`); after release it is the picked
+style (solid accent outline) with its numbered badge at the top-left, like an element pick.
+Esc during a drag cancels it and leaves picks unchanged. Clicking an area's badge drops that pick.
+The rectangle is stored in page coordinates, so it scrolls with the page; it is clamped to the
+visible page. Drawing is suspended while the text editor is open. A drag never starts text
+editing, and a double-click is still text edit (§4.9).
+
+**What the pick carries.** A picture of the area taken at release; the smallest element that
+contains the whole area, with its source line when known; and the main elements inside it, capped
+at 8 (largest first, then "+3 more"). All of it is page content, marked untrusted like every pick.
+
+**Chip.** Reads like the others: `2 Area · Hero.tsx:12` (the line is the containing element's),
+`2 Area · source unknown`, or `2 Area · Hero.tsx:~12` when approximate. Activating it opens Code
+at that line, as for elements. Its hover or focus detail shows the area picture and "Inside Hero
+section: Heading, Paragraph, Button +2". Screen readers hear "Pick 2, area inside Hero section,
+Hero.tsx line 12. Opens in Code." In sent messages it appears as the chip showed it (§4.5).
+
+**Touch.** A drag on touch scrolls, so the touch hint bar adds a choice, **Element · Area**
+(the existing segmented control). In Area, one finger draws and two fingers scroll; the hint reads
+"Drag to mark an area · Tap its number to drop · Done to stop". The choice stays until changed
+or Pick ends. Parent, Child and Edit text are disabled for an area pick; draw again to change it.
+All controls keep 44px targets.
+
+**Keyboard.** No separate gesture: Up (parent) already selects a containing element, which covers
+the same need. The keyboard hint does not mention areas.
+
+**Announcements.** Release: "Pick 2, area inside Hero section." Cancel: "Area cancelled."
+Drop: "Pick 2 dropped."
+
+**Acceptance.** A drag under 4px picks an element; a drag makes one pick and one badge; Esc
+mid-drag adds nothing; badge click drops; chip, detail and sent-message text as above; cropped
+before/after; touch Area mode draws while two fingers scroll; plain HTML folder areas read
+"source unknown". At 360px, about 700px and full width, light and dark.
 
 ## 5. Design-system mapping
 
