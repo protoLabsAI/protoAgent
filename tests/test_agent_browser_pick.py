@@ -59,6 +59,7 @@ class Chrome:
         self.capture_error = None
         self.on_reload = lambda: None
         self.in_gap = lambda: None   # after the load event, before the HMR socket opens
+        self.after_hmr = lambda: None  # just after the HMR socket opens
         self.hmr = "vite-hmr"
         self.calls = []
         self.located = []
@@ -118,6 +119,7 @@ class Chrome:
             self.emit("Network.webSocketCreated", requestId=f"hmr{self.reloads}", url="ws://localhost:5173/?token=t")
             self.emit("Network.webSocketHandshakeResponseReceived", requestId=f"hmr{self.reloads}",
                       response={"status": 101, "headers": {"Sec-WebSocket-Protocol": self.hmr}})
+            self.after_hmr()
         elif cmd == "Input.dispatchMouseEvent":
             self.clicks.append(params["type"])
         self.messages.put_nowait(json.dumps({"id": message["id"], "result": result}))
@@ -308,7 +310,9 @@ async def test_editor_save_reaches_vite_page_without_fs_changed(page, session, w
     if when == "100ms_before":
         save()
         stamp = page.path.stat().st_mtime_ns
-        monkeypatch.setattr(time, "time_ns", lambda: stamp + 100_000_000)
+        real, start = time.time_ns, time.time_ns()
+        # The mark is taken 100 ms after the save; the wall clock still advances.
+        monkeypatch.setattr(time, "time_ns", lambda: stamp + 100_000_000 + real() - start)
     else:
         page.chrome.in_gap = lambda: page.chrome.reloads == 1 and save()
     await session.pick(20, 15)
@@ -335,6 +339,39 @@ async def test_save_in_another_vite_module_only_retries_on_same_page(page, sessi
     page.chrome.in_gap = gap
     await session.pick(20, 15)
     assert page.chrome.reloads == (1 if navigated else 2)
+
+
+@pytest.mark.platform_sensitive
+async def test_retry_waits_for_dev_server_to_serve_a_write_just_after_hmr_connect(page, session):
+    """Real console trace: the write lands ~15 ms after the HMR socket opened and the retry
+    went out ~37 ms later, before Vite invalidated the module, so it loaded the old code."""
+    _gap_reload(page, 0)
+    cached = page.path.read_text()
+    newest = cached.replace("first", "updated")
+    written = []
+
+    def reload():
+        # The fake dev server keeps serving the OLD module until 150 ms after the write.
+        fresh = written and time.monotonic() - written[0] >= 0.15
+        page.chrome.loaded = page.path.read_text() if fresh else cached
+
+    def write():
+        if page.chrome.reloads == 1:
+            page.path.write_text(newest)
+            written.append(time.monotonic())
+
+    page.chrome.on_reload, page.chrome.after_hmr = reload, write
+    await session.pick(20, 15)
+    assert (page.chrome.reloads, page.chrome.loaded) == (2, newest)
+
+
+async def test_pick_without_recent_write_never_polls_before_returning(page, session, monkeypatch):
+    _gap_reload(page, 0)
+    checks = []
+    real = pick._recent_source
+    monkeypatch.setattr(pick, "_recent_source", lambda *a: checks.append(a) or real(*a))
+    await session.pick(20, 15)
+    assert page.chrome.reloads == 1 and len(checks) == 1   # one decision, no settle polling
 
 
 async def test_unrecognized_hmr_socket_waits_out_the_bound_then_keeps_the_pick(page, session, monkeypatch):

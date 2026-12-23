@@ -457,6 +457,11 @@ def _hmr_socket(framework: str, url: str, protocols: str) -> bool:
 # A save can precede Page.reload while the dev server still serves its old module.
 _RELOAD_LOOKBACK_NS = 300_000_000
 _HMR_SETTLE_S = 0.05
+# Vite's watcher invalidates a module some time after the write: a retry sent sooner is
+# served the old code and its HMR socket opens too late for the update.
+_WRITE_SETTLE_NS = 300_000_000
+_SETTLE_POLL_S = 0.05
+_SETTLE_CAP_S = 2.0
 
 
 def _recent_source(root: Path, paths: Iterable[str | None], since_ns: int) -> bool:
@@ -640,10 +645,17 @@ class Picker:
             else:
                 urls = previous + tuple(self._vite_scripts)
                 paths = (unquote(urlsplit(url).path).lstrip("/") for url in urls)
-            changed = await asyncio.to_thread(_recent_source, root, chain([picked], paths), since_ns)
-            if ((changed or server.change_version != version) and self._generation == generation + 1
-                    and self.manager.server is server and server.running()):
-                await self._reload(False)
+            tracked = tuple(chain([picked], paths))
+            changed = await asyncio.to_thread(_recent_source, root, tracked, since_ns)
+
+            def current():
+                return (self._generation == generation + 1
+                        and self.manager.server is server and server.running())
+
+            if (changed or server.change_version != version) and current():
+                await self._settle_writes(root, tracked)
+                if current():  # the pick or page may have moved on while waiting
+                    await self._reload(False)
         finally:
             self._hmr_framework = ""
             self._sockets.clear()
@@ -652,6 +664,18 @@ class Picker:
                     await self.cdp.call("Network.disable")
                 except RuntimeError:
                     pass
+
+    async def _settle_writes(self, root: Path, tracked: tuple) -> None:
+        """Before the retry, wait until no tracked file is younger than the dev server's
+        watcher needs (polled, capped at ~2 s from the decision). Only called on the retry
+        path, so a pick with no recent write never waits here."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _SETTLE_CAP_S
+        while await asyncio.to_thread(_recent_source, root, tracked, time.time_ns() - _WRITE_SETTLE_NS):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(_SETTLE_POLL_S, remaining))
 
     async def _inspect(self, x, y, *, path=None, move=None, handle=None):
         cdp = self.cdp
