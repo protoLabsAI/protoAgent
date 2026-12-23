@@ -1,1 +1,1 @@
-- **Keep chat images as workspace files.** Ask the agent to save all or selected photos from a message, then rename, move, copy or reuse the originals in a managed project.
+- **Keep chat images as workspace files.** Save selected originals on request and reuse them in later chats. Find eBay Merchant in Discover to monitor deals and prepare unpublished US Seller Hub drafts, or add photos to Inventory from chat.

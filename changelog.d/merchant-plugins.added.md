@@ -1,1 +1,0 @@
-- **Find eBay Merchant in Discover.** Install it to monitor deals, compare prices and create unpublished US Seller Hub drafts. Inventory also supports saving photos from chat and choosing stock images.
