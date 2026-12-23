@@ -3,6 +3,7 @@ import "./code-pane.css";
 import { File as PierreFile, PatchDiff, useVirtualizer, Virtualizer } from "@pierre/diffs/react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@protolabsai/ui/overlays";
+import { Alert } from "@protolabsai/ui/data";
 import { Tabs } from "@protolabsai/ui/navigation";
 import { Button, Empty } from "@protolabsai/ui/primitives";
 import { DropdownSelect } from "@protolabsai/ui/forms";
@@ -359,6 +360,9 @@ function FileView({ current, seq, recent }: { current: CodeRef; seq: number; rec
           ) : null}
         </div>
       </div>
+      {current.approximate ? (
+        <Alert status="info">Approximate: {current.path.split("/").pop()} changed since you picked this.</Alert>
+      ) : null}
       {current.note ? (
         <div className="code-pane__note" data-testid="code-pane-note">
           {current.note}

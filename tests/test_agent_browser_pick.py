@@ -264,13 +264,24 @@ def test_react_19_inspection_reads_host_and_owner_debug_stacks():
     if not node:
         pytest.skip("node not on PATH")
     script = """
-    const innerWidth = 300, innerHeight = 200;
+    const innerWidth = 300, innerHeight = 200, window = {scrollX: 0, scrollY: 0};
     const getComputedStyle = () => ({getPropertyValue: () => 'red'});
     const el = {nodeType: 1, localName: 'a', getAttribute: () => null,
       getBoundingClientRect: () => ({top: 10, left: 5, bottom: 30, right: 100}),
       __reactFiber$test: {_debugStack: {stack: 'library'},
         _debugOwner: {type: function Link(){}, _debugStack: {stack: 'project'}}}};
-    """ + f"console.log(JSON.stringify(({pick._INSPECT}).call(el, ['color'])))"
+    const hidden = {getClientRects: () => []};
+    const parent = {children: [hidden, el], firstElementChild: hidden, scrollIntoView() {}};
+    const document = {documentElement: parent};
+    Object.assign(el, {parentElement: parent, getClientRects: () => [{}], scrollIntoView() {}});
+    hidden.nextElementSibling = el;
+    """ + f"""
+    const inspected = ({pick._INSPECT}).call(el, ['color']);
+    const navigate = {pick._NAVIGATE};
+    if (navigate([], 'child') !== el || navigate(inspected.path, 'parent') !== parent)
+      throw Error('cursor did not round-trip');
+    console.log(JSON.stringify(inspected));
+    """
     data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
     assert data["owners"] == [{"tag": "a", "stack": "library"}, {"tag": "Link", "stack": "project"}]
 
@@ -310,6 +321,10 @@ def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
     client = TestClient(app)
     ticket = client.post("/stream-ticket").json()["ticket"]
     with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
+        ws.send_json({"t": "pick-hover", "x": 20, "y": 15, "request": 7})
+        hover = ws.receive_json()
+        assert hover["request"] == 7 and hover["cursor"]["rect"] == [10, 10, 50, 30]
+        assert hover["cursor"]["tag"] == "a"
         for enabled in (True, False):
             ws.send_json({"t": "pick-mode", "enabled": enabled})
             for action in ("down", "up"):

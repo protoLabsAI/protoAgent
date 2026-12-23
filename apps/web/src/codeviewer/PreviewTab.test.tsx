@@ -20,7 +20,7 @@ vi.mock("@protolabsai/ui/overlays", () => ({
 vi.mock("../app/PluginView", () => ({
   PluginView: ({ view, onEscape }: { view: { path: string }; onEscape?: () => void }) => {
     mocks.streamEscape = onEscape;
-    return <div data-testid="preview-stream" data-path={view.path} />;
+    return <iframe title="Preview" src={view.path} data-testid="preview-stream" data-path={view.path} />;
   },
 }));
 vi.mock("../app/chatSlashPalette", () => ({ onChatReady: (act: () => void) => act() }));
@@ -132,14 +132,14 @@ describe("Code pane bar", () => {
     await flush();
     expect(modes[2].getAttribute("aria-pressed")).toBe("true");
     expect(tab()).not.toBeNull();
-    expect(bind).toHaveBeenLastCalledWith("app");
+    expect(bind).toHaveBeenLastCalledWith("app", expect.any(AbortSignal));
     expect(host.textContent).toContain("pnpm run dev");
 
     // Switching project switches the preview (and binds the plugin session to it).
     expect(nav).not.toHaveBeenCalled();
     await act(async () => setDiffProject("web"));
     await flush();
-    expect(bind).toHaveBeenLastCalledWith("web");
+    expect(bind).toHaveBeenLastCalledWith("web", expect.any(AbortSignal));
     expect(tab().dataset.phase).toBe("idle");
   });
 });
@@ -524,6 +524,74 @@ describe("showing the dev server in the shared browser", () => {
   });
 });
 
+function stream() {
+  const iframe = host.querySelector("iframe")!;
+  const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+  const overlay = host.querySelector<HTMLElement>(".preview-picks__overlay")!;
+  const cursor = { path: [1], tag: "button", component: "HeroCta", size: [148, 40], child: false, box: [.1, .2, .4, .5] };
+  function reply(overrides = {}, origin = new URL(iframe.src).origin) {
+    const request = post.mock.calls[post.mock.calls.length - 1][0] as { request: number; t: string };
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: iframe.contentWindow, origin,
+        data: { type: "preview-pick-reply", reply: { ...request, cursor, line: null,
+          untrusted: '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n{"file":null}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---',
+          ...overrides } },
+      }));
+    });
+  }
+  return { overlay, post, reply, cursor };
+}
+
+it("enters the page only on focus, moves with arrows and toggles a pick with Enter or Space", async () => {
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => { button("Pick").focus(); button("Pick").click(); });
+  const { overlay, post, reply } = stream();
+  expect(document.activeElement).toBe(button("Pick"));
+  act(() => overlay.focus());
+  reply({}, "https://other.example");
+  expect(host.querySelector(".preview-picks__outline")).toBeNull();
+  reply();
+  expect(overlay.textContent).toContain("button · HeroCta · 148×40");
+  const key = (key: string) => act(() => {
+    overlay.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  for (const [arrow, move] of Object.entries({ ArrowUp: "parent", ArrowDown: "child", ArrowLeft: "left", ArrowRight: "right" })) {
+    key(arrow);
+    expect(post.mock.calls[post.mock.calls.length - 1][0]).toMatchObject({ path: [1], move });
+    reply();
+  }
+  key("Enter");
+  reply({ reloaded: true });
+  expect(host.querySelector(".preview-picks__badge")?.textContent).toBe("1");
+  expect(host.querySelector(".preview-picks__notice")?.textContent).toBe("Preview reloaded to find the current line.");
+  key(" ");
+  reply();
+  expect(host.querySelector(".preview-picks__badge")).toBeNull();
+  key("Escape");
+  expect(document.activeElement).toBe(button("Pick"));
+});
+
+it("lets a touch operator move the latest pick without adding a second pick", async () => {
+  mocks.mobile = true;
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => button("Pick").click());
+  expect(host.textContent).toContain("Tap to pick · Tap a pick again to drop · Done to stop");
+  const { overlay, reply, cursor } = stream();
+  act(() => overlay.click());
+  reply();
+  expect(host.textContent).toContain("Picked: Button");
+  expect(button("Child").disabled).toBe(true);
+  act(() => button("Parent").click());
+  reply({ cursor: { ...cursor, path: [], child: true, tag: "main" } });
+  expect(button("Parent").disabled).toBe(true);
+  expect(host.textContent).toContain("Picked: Main");
+  expect(host.querySelectorAll(".preview-picks__badge")).toHaveLength(1);
+  expect(hasButton("Back to message")).toBe(true);
+});
+
 describe("session recovery", () => {
   async function advance(ms: number) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -547,9 +615,28 @@ describe("session recovery", () => {
     await act(async () => release());
     await flush();
     expect(phaseWhileWaiting).toBe("binding");
-    expect(session.bind.mock.calls).toEqual([["app"], ["web"]]);
+    expect(session.bind.mock.calls.map(([project]) => project)).toEqual(["app", "web"]);
     expect((await api.previewState()).project).toBe("web");
     expect(tab().dataset.phase).toBe("idle");
+  });
+
+  it("aborts a stuck bind, frees a later project and retries a still-current timeout", async () => {
+    vi.useFakeTimers();
+    const { bind } = fakeSession(stateOf(server()));
+    const stuck = () => new Promise<PreviewState>(() => {});
+    bind.mockImplementationOnce(stuck).mockImplementation(async project => stateOf(server(), project));
+    await render(<PreviewTab key="app" project="app" />);
+    await render(<PreviewTab key="web" project="web" />);
+    await advance(15_000);
+    expect(bind.mock.calls[0][1]?.aborted).toBe(true);
+    expect(bind.mock.calls[1][0]).toBe("web");
+    expect(tab().dataset.phase).toBe("running");
+
+    bind.mockImplementationOnce(stuck);
+    await render(<PreviewTab key="app" project="app" />);
+    await advance(16_000);
+    expect(bind.mock.calls.slice(2).map(([name]) => name)).toEqual(["app", "app"]);
+    expect(tab().dataset.phase).toBe("running");
   });
 
   it("binds again if a poll finds a different project", async () => {
@@ -559,7 +646,7 @@ describe("session recovery", () => {
     session.set(stateOf(server({ url: "http://localhost:4200/" }), "other"));
     await act(async () => { await client.invalidateQueries(); });
     await flush();
-    expect(session.bind.mock.calls).toEqual([["app"], ["app"]]);
+    expect(session.bind.mock.calls.map(([project]) => project)).toEqual(["app", "app"]);
     expect(tab().dataset.phase).toBe("idle");
     expect(session.nav).toHaveBeenCalledTimes(1);
   });
@@ -582,6 +669,30 @@ describe("session recovery", () => {
     expect(tab().dataset.phase).toBe("idle");
   });
 
+  it("keeps Pick and its page through isolated misses, then reports two consecutive failures", async () => {
+    vi.useFakeTimers();
+    const live = stateOf(server());
+    fakeSession(live);
+    const miss = new ApiError(503, "offline");
+    vi.mocked(api.previewState).mockRejectedValueOnce(miss).mockResolvedValueOnce(live)
+      .mockRejectedValueOnce(miss).mockRejectedValueOnce(miss);
+    await render(<PreviewTab project="app" />);
+    act(() => button("Pick").click());
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    const page = host.querySelector("iframe");
+    for (const ms of [5_000, 1_000, 5_000]) {
+      await advance(ms);
+      expect(host.querySelector("iframe")).toBe(page);
+      expect(button("Pick").getAttribute("aria-pressed")).toBe("true");
+      expect(host.querySelector(".preview-picks__badge")?.textContent).toBe("1");
+    }
+    await advance(1_000);
+    expect(host.textContent).toContain("Preview isn’t available");
+    expect(host.querySelector("iframe")).toBeNull();
+  });
+
   it("backs off after a network error and a 500 and resumes the live preview", async () => {
     vi.useFakeTimers();
     const session = fakeSession(stateOf(server()));
@@ -590,7 +701,7 @@ describe("session recovery", () => {
       .mockRejectedValueOnce(new ApiError(500, "restarting"));
     await render(<PreviewTab project="app" />);
     await advance(5_000);
-    expect(host.textContent).toContain("offline");
+    expect(tab().dataset.phase).toBe("running");
     expect(host.textContent).not.toContain("needs the Browser plugin");
     await advance(1_000);
     expect(host.textContent).toContain("restarting");

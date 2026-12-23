@@ -7,6 +7,7 @@ import { chatStore, registerGoalKickoff } from "./chat-store";
 import { ChatSessionSlot } from "./ChatSessionSlot";
 import { ChatTranscript } from "./ChatTranscript";
 import { quoteEntry, replyContext, replyToHomeEntry } from "./homeReply";
+import { togglePick } from "./pickAttachments";
 import { loadDraftContext } from "./scratchState";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,13 +16,16 @@ const view = vi.hoisted(() => ({
   composer: null as ComponentProps<typeof PromptInput> | null,
   transcript: null as ComponentProps<typeof ChatTranscript> | null,
 }));
-vi.mock("@protolabsai/ui/ai", async (original) => ({
-  ...await original<typeof import("@protolabsai/ui/ai")>(),
-  PromptInput: (props: ComponentProps<typeof PromptInput>) => {
-    view.composer = props;
-    return <textarea readOnly value={props.value} />;
-  },
-}));
+vi.mock("@protolabsai/ui/ai", async (original) => {
+  const ui = await original<typeof import("@protolabsai/ui/ai")>();
+  return {
+    ...ui,
+    PromptInput: (props: ComponentProps<typeof PromptInput>) => {
+      view.composer = props;
+      return <ui.PromptInput {...props} />;
+    },
+  };
+});
 vi.mock("./ChatTranscript", () => ({
   ChatTranscript: (props: ComponentProps<typeof ChatTranscript>) => {
     view.transcript = props;
@@ -205,4 +209,54 @@ it.each([
     expect(resume).not.toHaveBeenCalled();
   }
   expect(getTask).toHaveBeenCalledTimes(["http-error", "api-error", "no-task", "post-park"].includes(state) ? 0 : 1);
+});
+
+it("keeps draft text, hands focus along the attachment row, and sends a pick alone", async () => {
+  const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
+    callbacks?.onDone?.();
+  });
+  function pick(index: number, file: string | null) {
+    togglePick(sessionId, "app", "run", {
+      cursor: { path: [index], tag: "button", component: "HeroCta", child: false, size: [148, 40], box: [0, 0, 1, 1] },
+      untrusted: `--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n${JSON.stringify({ file, text: "untrusted copy" })}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---`,
+      line: index === 2 ? 9 : 42, line_status: index === 2 ? "approximate" : "exact",
+    });
+  }
+  await act(async () => {
+    view.composer!.onChange!("shorten 1");
+    pick(1, "src/Hero.tsx");
+    pick(2, "src/Hero.tsx");
+    pick(3, null);
+  });
+  const field = host.querySelector("textarea")!;
+  expect(field.value).toBe("shorten 1");
+  const open = host.querySelector<HTMLButtonElement>(".pl-prompt__chip-open")!;
+  expect(open.getAttribute("aria-label")).toBe("Pick 1, Button, Hero.tsx line 42. Opens in Code.");
+  expect(host.querySelector(".pl-prompt__chip--info")?.textContent).toContain("Hero.tsx:~9");
+  const unknown = host.querySelector(".pl-prompt__chip--warning")!;
+  expect(unknown.textContent).toContain("Source unknown. Engineer will search for it.");
+  expect(unknown.querySelectorAll("button")).toHaveLength(1);
+
+  const removes = host.querySelectorAll<HTMLButtonElement>(".pl-prompt__chip-remove");
+  const key = (key: string) => act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  act(() => open.focus());
+  key("Delete");
+  expect(document.activeElement).toBe(removes[1]);
+  act(() => removes[2].focus());
+  key("Backspace");
+  expect(document.activeElement).toBe(removes[1]);
+  key("Delete");
+  expect(document.activeElement).toBe(field);
+
+  await act(async () => { view.composer!.onChange!(""); pick(1, "src/Hero.tsx"); });
+  const submit = host.querySelector<HTMLButtonElement>(".pl-prompt__send")!;
+  expect(submit.disabled).toBe(false);
+  await act(async () => submit.click());
+  expect(stream.mock.calls[0][0]).toContain("untrusted page content:");
+  expect(stream.mock.calls[0][0]).toContain("untrusted copy");
+  expect(stream.mock.calls[0][3]?.display).not.toContain("untrusted copy");
+  expect(host.querySelector(".pl-prompt__chip")).toBeNull();
+  expect(submit.disabled).toBe(true);
 });

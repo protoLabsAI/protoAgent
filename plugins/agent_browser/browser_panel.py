@@ -282,11 +282,15 @@ def build_panel_data_router(cfg: dict | None):
                         click = picking and kind == "mouse" and msg.get("button", "left") == "left"
                         if click and msg.get("action") == "up":
                             continue
-                        if kind == "pick" or (click and msg.get("action") == "down"):
+                        if kind in ("pick", "pick-hover") or (click and msg.get("action") == "down"):
                             try:
-                                reply = await picker.pick(float(msg["x"]), float(msg["y"]))
+                                action = picker.inspect if kind == "pick-hover" else picker.pick
+                                reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
+                                                     path=msg.get("path"), move=msg.get("move"))
                             except Exception:  # Bad point, detached node or expired Preview. Keep driving.
                                 reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
+                            if type(msg.get("request")) is int:
+                                reply["request"] = msg["request"]
                             await picks.put(reply)
                             pending.set()
                             continue
@@ -570,9 +574,9 @@ async function connect(){
     const ticket=(await r.json()).ticket;
     ws=new WebSocket(wsUrl(ticket));
     ws.binaryType="arraybuffer";
-    ws.onopen=()=>{ connected=true; setStatus("ok",live()); sendResize(); setTimeout(sendResize,500); };
+    ws.onopen=()=>{ connected=true; if(EMBED) pickReply({t:"ready"}); setStatus("ok",live()); sendResize(); setTimeout(sendResize,500); };
     ws.onmessage=onMsg;
-    ws.onclose=()=>{ connected=false; setStatus("err","offline"); scheduleRetry(); };
+    ws.onclose=()=>{ if(EMBED) pickReply({t:"offline"}); connected=false; setStatus("err","offline"); scheduleRetry(); };
     ws.onerror=()=>{ try{ ws.close(); }catch(_){} };
   }catch(_){ setStatus("err","offline"); scheduleRetry(); }
 }
@@ -582,6 +586,7 @@ async function onMsg(ev){
     let m; try{ m=JSON.parse(ev.data); }catch(_){ return; }
     if(m.t==="meta"){ if(m.w) devW=m.w; if(m.h) devH=m.h; setStatus("ok",live()); }
     else if(m.t==="nav"){ applyNav(m); }
+    else if(EMBED && ["pick","pick-hover","pick-error"].includes(m.t)){ pickReply(m); }
     else if(m.t==="error"){ setStatus("err","no page"); showStart(m.msg); }
     return;
   }
@@ -602,6 +607,32 @@ function pos(e){ const r=cv.getBoundingClientRect();
   const s=Math.min(r.width/bw, r.height/bh);                // contain scale
   const dw=bw*s, dh=bh*s, ox=(r.width-dw)/2, oy=(r.height-dh)/2;
   return { x:(e.clientX-r.left-ox)/dw*devW, y:(e.clientY-r.top-oy)/dh*devH }; }
+// Private channel for the embedded Preview. The host overlay works in fractions
+// of the frame; use the same canvas transform as ordinary input in both directions.
+let previewOrigin=null;
+function pickReply(reply){
+  if(!previewOrigin) return;
+  if(reply.cursor){
+    const c=reply.cursor, [w,h]=c.viewport;
+    const scale=Math.min(cv.clientWidth/w,cv.clientHeight/h);
+    c.box=c.rect.map((v,i)=>{
+      const size=i%2 ? h : w, extent=i%2 ? cv.clientHeight : cv.clientWidth;
+      return .5+(v-size/2)*scale/extent;
+    });
+  }
+  parent.postMessage({type:"preview-pick-reply",reply},previewOrigin);
+}
+if(EMBED) window.addEventListener("message",e=>{
+  if(e.source!==parent || parent===window) return;
+  if(e.data?.type==="protoagent:init") previewOrigin=e.origin;
+  if(e.origin!==previewOrigin || e.data?.type!=="preview-pick") return;
+  const {t,x,y,path,move,request}=e.data;
+  if(t!=="pick" && t!=="pick-hover") return;
+  if(!connected){ pickReply({t:"pick-error",request}); return; }
+  const r=cv.getBoundingClientRect();
+  const point=path ? {} : pos({clientX:r.left+x*r.width,clientY:r.top+y*r.height});
+  send({t,request,...point,path,move});
+});
 const BTN={0:"left",1:"middle",2:"right"};
 cv.addEventListener("mousedown",(e)=>{ e.preventDefault(); cv.focus(); const p=pos(e);
   send({t:"mouse",action:"down",x:p.x,y:p.y,button:BTN[e.button]||"left",clickCount:e.detail||1,buttons:e.buttons,...mods(e)}); });
