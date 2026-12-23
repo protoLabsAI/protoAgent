@@ -59,18 +59,91 @@ def _launchd_path() -> str:
     return ":".join(dict.fromkeys(dirs))
 
 
+def _systemd_path() -> str:
+    """The PATH the systemd user unit sets: the FHS system dirs (what the
+    user manager's own default PATH holds, sbin included) plus the per-user
+    tool dirs a login shell would add — `~/.local/bin`, `~/.cargo/bin` — and
+    Linuxbrew. A user service inherits no shell profile, so without these
+    the board and coder delegates fail "not on PATH". No macOS dirs
+    (``/opt/homebrew``); that set is :func:`_launchd_path`'s."""
+    home = os.path.expanduser("~")
+    dirs = [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+        f"{home}/.local/bin",
+        f"{home}/.cargo/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+    ]
+    return ":".join(dict.fromkeys(dirs))
+
+
+# Where the user turns on "launch the desktop app at sign-in" instead.
+_LOGIN_ITEMS = {
+    "Darwin": "System Settings > General > Login Items",
+    "Windows": "Settings > Apps > Startup",
+    "Linux": "your desktop's autostart (startup applications) settings",
+}
+
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def _autostart_blocked_reason() -> str:
+    """Why OS autostart must not be installed for THIS server, or ``""``.
+
+    Something else already starts the server in two cases, and an OS
+    artifact running ``sys.executable -m server`` on top of it would start a
+    second server on the same port (or crash-loop under KeepAlive /
+    Restart=on-failure):
+
+    - a fleet member — the hub's supervisor starts it
+      (``PROTOAGENT_FLEET_MEMBER=1``, graph/fleet/supervisor.py);
+    - the desktop app's sidecar — the app spawns its bundled, PyInstaller-
+      frozen server (``PROTOAGENT_PARENT_PID`` set, ``sys.frozen``).
+
+    Fleet members are checked first: they inherit ``PROTOAGENT_PARENT_PID``
+    too. Reads the env directly — infra must not import graph.config_load.
+    """
+    if os.environ.get("PROTOAGENT_FLEET_MEMBER", "").strip().lower() in _TRUTHY:
+        return (
+            "this agent is a fleet member — the hub starts it (fleet.autostart), "
+            "so OS autostart is not used"
+        )
+    if os.environ.get("PROTOAGENT_PARENT_PID", "").strip() or getattr(sys, "frozen", False):
+        where = _LOGIN_ITEMS.get(platform.system(), "your operating system's login items")
+        return (
+            "this server is started by the protoAgent desktop app — to start it when you "
+            f"sign in, add the protoAgent app in {where}"
+        )
+    return ""
+
+
+def _platform_supported() -> tuple[bool, str]:
+    """Is this OS one we have an autostart mechanism for?"""
+    system = platform.system()
+    if system in ("Darwin", "Linux", "Windows"):
+        return True, ""
+    return False, f"autostart not implemented for platform {system!r}"
+
+
 def autostart_supported() -> tuple[bool, str]:
     """Is this platform a supported autostart target?
 
     Returns ``(True, "")`` on supported platforms, ``(False, reason)``
     otherwise. Wizard / drawer check this before offering the toggle.
+    Also ``(False, reason)`` when something else already starts this server
+    (desktop app, fleet hub) — see :func:`_autostart_blocked_reason`.
     """
-    system = platform.system()
-    if system == "Darwin":
-        return True, ""
-    if system in ("Linux", "Windows"):
-        return True, ""
-    return False, f"autostart not implemented for platform {system!r}"
+    ok, reason = _platform_supported()
+    if not ok:
+        return False, reason
+    blocked = _autostart_blocked_reason()
+    if blocked:
+        return False, blocked
+    return True, ""
 
 
 def install_autostart(agent_name: str = "protoagent", port: int = 7870) -> tuple[bool, str]:
@@ -79,6 +152,8 @@ def install_autostart(agent_name: str = "protoagent", port: int = 7870) -> tuple
     Returns ``(ok, message)``. On success, ``message`` is a short
     human-readable note the UI can display; on failure it's the
     actual error (permission denied, launchctl exit code, etc).
+    Refused — nothing written, no OS tool run — where something else
+    already starts this server (desktop app, fleet hub).
     """
     ok, reason = autostart_supported()
     if not ok:
@@ -96,9 +171,10 @@ def install_autostart(agent_name: str = "protoagent", port: int = 7870) -> tuple
 
 def uninstall_autostart(agent_name: str = "protoagent") -> tuple[bool, str]:
     """Remove the OS autostart artifact. Safe to call when nothing
-    is installed — returns success in that case.
+    is installed — returns success in that case. Works even where install
+    is refused (desktop app, fleet member) so an old install can be removed.
     """
-    ok, reason = autostart_supported()
+    ok, reason = _platform_supported()
     if not ok:
         return False, reason
 
@@ -116,12 +192,19 @@ def autostart_status(agent_name: str = "protoagent") -> dict:
     """Report current on-disk state for diagnostics.
 
     The UI uses this to render accurate "autostart is currently
-    on/off" without having to remember what it last wrote.
+    on/off" without having to remember what it last wrote. Where install
+    is refused (desktop app, fleet member) it still reports the on-disk
+    state, with ``supported: False`` and the ``reason``.
     """
-    ok, reason = autostart_supported()
+    ok, reason = _platform_supported()
     if not ok:
         return {"supported": False, "installed": False, "reason": reason}
+    blocked = _autostart_blocked_reason()
+    extra = {"supported": False, "reason": blocked} if blocked else {}
+    return {**_platform_status(agent_name), **extra}
 
+
+def _platform_status(agent_name: str) -> dict:
     system = platform.system()
     if system == "Darwin":
         plist = _macos_plist_path(agent_name)
@@ -143,14 +226,18 @@ def autostart_status(agent_name: str = "protoagent") -> dict:
             "note": _LINGER_NOTE,
         }
     if system == "Windows":
-        task = _macos_label(agent_name)
-        return {
+        task = _autostart_label(agent_name)
+        state, out = _windows_task_state(task)
+        status = {
             "supported": True,
-            "installed": _windows_task_exists(task),
+            "installed": state == "present",
             "task_name": task,
             "python": sys.executable,
             "server_package": str(REPO_ROOT / "server"),
         }
+        if state == "unknown":
+            status["error"] = f"could not query the task: {out}"
+        return status
     return {"supported": False, "installed": False, "reason": "unreachable"}
 
 
@@ -162,15 +249,18 @@ def autostart_status(agent_name: str = "protoagent") -> dict:
 _SAFE_LABEL_RE = re.compile(r"[^a-z0-9_.-]+")
 
 
-def _macos_label(agent_name: str) -> str:
-    """Plist label — namespaced so it doesn't collide with system labels.
+def _autostart_label(agent_name: str) -> str:
+    """The artifact name on every platform — the LaunchAgent label, the systemd
+    unit's basename and the Task Scheduler task name. Namespaced so it doesn't
+    collide with system labels.
 
     Sanitizes the input: only ``[a-z0-9_.-]`` survive. Leading / trailing
     dots and hyphens are stripped so the resulting filename can't be
     a hidden file or look like a path-segment. Path-traversal
     characters like ``/`` and ``..`` are filtered here rather than at
     the filesystem layer so ``install_autostart(agent_name="../../x")``
-    can't escape ``~/Library/LaunchAgents/``.
+    can't escape ``~/Library/LaunchAgents/`` (or the systemd user unit dir,
+    or the Windows autostart dir).
     """
     sanitized = _SAFE_LABEL_RE.sub("-", agent_name.lower()).strip("-.")
     if not sanitized:
@@ -180,7 +270,7 @@ def _macos_label(agent_name: str) -> str:
 
 def _macos_plist_path(agent_name: str) -> Path:
     home = Path.home()
-    return home / "Library" / "LaunchAgents" / f"{_macos_label(agent_name)}.plist"
+    return home / "Library" / "LaunchAgents" / f"{_autostart_label(agent_name)}.plist"
 
 
 def _install_macos_launchagent(agent_name: str, port: int) -> tuple[bool, str]:
@@ -195,7 +285,7 @@ def _install_macos_launchagent(agent_name: str, port: int) -> tuple[bool, str]:
     if not server_pkg.exists():
         return False, f"server package not found at {server_pkg}"
 
-    label = _macos_label(agent_name)
+    label = _autostart_label(agent_name)
     plist_path = _macos_plist_path(agent_name)
     log_dir = REPO_ROOT / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -365,7 +455,7 @@ def _log_paths() -> tuple[str, str]:
 
 
 def _linux_unit_name(agent_name: str) -> str:
-    return f"{_macos_label(agent_name)}.service"
+    return f"{_autostart_label(agent_name)}.service"
 
 
 def _linux_unit_path(agent_name: str) -> Path:
@@ -428,7 +518,7 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory={_systemd_escape(working_dir)}
 Environment={q("AGENT_NAME=" + agent_name)}
-Environment={q("PATH=" + _launchd_path())}
+Environment={q("PATH=" + _systemd_path())}
 Environment={q("PYTHONPATH=" + working_dir)}
 ExecStart={exec_start}
 Restart=on-failure
@@ -512,11 +602,11 @@ def _windows_autostart_dir() -> Path:
 
 
 def _windows_launcher_path(agent_name: str) -> Path:
-    return _windows_autostart_dir() / f"{_macos_label(agent_name)}.py"
+    return _windows_autostart_dir() / f"{_autostart_label(agent_name)}.py"
 
 
 def _windows_xml_path(agent_name: str) -> Path:
-    return _windows_autostart_dir() / f"{_macos_label(agent_name)}.xml"
+    return _windows_autostart_dir() / f"{_autostart_label(agent_name)}.xml"
 
 
 def _windows_python(python: str) -> str:
@@ -535,9 +625,27 @@ def _windows_user() -> str:
     return f"{domain}\\{user}" if domain and user else user
 
 
-def _windows_task_exists(task_name: str) -> bool:
-    rc, _ = _run(["schtasks", "/Query", "/TN", task_name])
-    return rc == 0
+# What `schtasks` prints for a task that isn't registered ("ERROR: The system
+# cannot find the file specified." / "...does not exist..."). English only:
+# a localized message is treated as unknown, never as "not installed".
+_SCHTASKS_NOT_FOUND_RE = re.compile(r"cannot find|does not exist", re.IGNORECASE)
+
+
+def _windows_task_state(task_name: str) -> tuple[str, str]:
+    """``("present" | "absent" | "unknown", output)`` for the task.
+
+    ``schtasks /Query`` exits 1 both for a missing task and for real errors
+    (access denied, Task Scheduler service down), and exit 127 means
+    ``schtasks`` itself is missing. Only a recognised not-found message is
+    "absent"; anything else is "unknown", so uninstall never reports success
+    for a task it could not see.
+    """
+    rc, out = _run(["schtasks", "/Query", "/TN", task_name])
+    if rc == 0:
+        return "present", out
+    if rc != 127 and _SCHTASKS_NOT_FOUND_RE.search(out or ""):
+        return "absent", out
+    return "unknown", out or f"exit={rc}"
 
 
 def _render_windows_launcher(
@@ -671,7 +779,7 @@ def _install_windows_task(agent_name: str, port: int) -> tuple[bool, str]:
     if not server_pkg.exists():
         return False, f"server package not found at {server_pkg}"
 
-    task_name = _macos_label(agent_name)
+    task_name = _autostart_label(agent_name)
     launcher_path = _windows_launcher_path(agent_name)
     xml_path = _windows_xml_path(agent_name)
     stdout_log, stderr_log = _log_paths()
@@ -708,7 +816,7 @@ def _install_windows_task(agent_name: str, port: int) -> tuple[bool, str]:
 
 
 def _uninstall_windows_task(agent_name: str) -> tuple[bool, str]:
-    task_name = _macos_label(agent_name)
+    task_name = _autostart_label(agent_name)
     leftovers = (_windows_launcher_path(agent_name), _windows_xml_path(agent_name))
 
     def _remove_leftovers() -> None:
@@ -718,14 +826,22 @@ def _uninstall_windows_task(agent_name: str) -> tuple[bool, str]:
             except OSError:
                 pass  # best effort: the task itself is already gone
 
-    if not _windows_task_exists(task_name):
+    state, query_out = _windows_task_state(task_name)
+    if state == "absent":
         _remove_leftovers()
         return True, "autostart was not installed"
 
-    # Stop a running instance first (no-op when it isn't running).
+    # "present" or "unknown": try the removal either way — an unknown query
+    # result must not be mistaken for "nothing installed". Stop a running
+    # instance first (no-op when it isn't running).
     _run(["schtasks", "/End", "/TN", task_name])
     rc, out = _run(["schtasks", "/Delete", "/TN", task_name, "/F"])
     if rc != 0:
+        if state == "unknown":
+            return False, (
+                f"could not confirm the task is removed: schtasks /Query: {query_out}; "
+                f"schtasks /Delete: {out or f'exit={rc}'}"
+            )
         return False, f"schtasks /Delete failed: {out or f'exit={rc}'}"
     _remove_leftovers()
     return True, f"uninstalled • removed task {task_name}"

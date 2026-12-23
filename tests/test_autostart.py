@@ -23,6 +23,15 @@ import pytest
 from infra import autostart
 
 
+@pytest.fixture(autouse=True)
+def _not_desktop_or_fleet(monkeypatch):
+    """Run as a plain source-checkout server: no desktop-app / fleet markers
+    leaking in from the shell that runs the suite."""
+    monkeypatch.delenv("PROTOAGENT_PARENT_PID", raising=False)
+    monkeypatch.delenv("PROTOAGENT_FLEET_MEMBER", raising=False)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+
+
 def _render(**overrides) -> bytes:
     kwargs = dict(
         label="ai.protolabs.protoagent",
@@ -165,8 +174,17 @@ def test_systemd_unit_mirrors_the_plist():
         python="/p", port=1, working_dir="/repo", agent_name="protoagent", stdout_log="/o", stderr_log="/e"
     )
     assert 'Environment="AGENT_NAME=protoagent"' in text
-    assert f'Environment="PATH={autostart._launchd_path()}"' in text
+    assert f'Environment="PATH={autostart._systemd_path()}"' in text
     assert 'Environment="PYTHONPATH=/repo"' in text
+
+
+def test_systemd_unit_path_is_linux_flavored_not_launchd():
+    path = autostart._systemd_path().split(":")
+    assert "/opt/homebrew/bin" not in path  # launchd/macOS-only dir
+    for d in ("/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"):
+        assert d in path
+    assert any(d.endswith("/.local/bin") for d in path)
+    assert any(d.endswith("/.cargo/bin") for d in path)
 
 
 def test_systemd_unit_escapes_hostile_agent_names():
@@ -253,6 +271,8 @@ class _FakeSchtasks(_FakeRun):
         self.tasks: set[str] = set()
         super().__init__(self._answer)
 
+    NOT_FOUND = b"ERROR: The system cannot find the file specified."
+
     def _answer(self, cmd):
         verb, name = cmd[1], cmd[3]
         if verb == "/Create":
@@ -266,7 +286,7 @@ class _FakeSchtasks(_FakeRun):
     def __call__(self, cmd, **_kwargs):
         self.calls.append(list(cmd))
         rc = self._answer(cmd)
-        return subprocess.CompletedProcess(cmd, rc, b"", b"")
+        return subprocess.CompletedProcess(cmd, rc, b"", self.NOT_FOUND if rc else b"")
 
 
 @pytest.fixture
@@ -424,3 +444,145 @@ def test_macos_status_reports_installed_and_not_installed(monkeypatch, tmp_path)
     plist.parent.mkdir(parents=True)
     plist.write_text("")
     assert autostart.autostart_status("protoagent")["installed"] is True
+
+
+def test_windows_uninstall_does_not_report_success_when_query_errors(monkeypatch, windows, tmp_path):
+    """A /Query failure that isn't "task not found" (access denied, service
+    down) must not be read as "not installed": uninstall still tries the
+    delete, and reports failure if that fails too."""
+
+    def _rule(cmd):
+        return 1 if cmd[1] in ("/Query", "/Delete") else 0
+
+    class _Denied(_FakeRun):
+        def __call__(self, cmd, **_kw):
+            self.calls.append(list(cmd))
+            rc = _rule(cmd)
+            return subprocess.CompletedProcess(cmd, rc, b"", b"ERROR: Access is denied." if rc else b"")
+
+    fake = _Denied()
+    monkeypatch.setattr(autostart.subprocess, "run", fake)
+    ok, message = autostart.uninstall_autostart("protoagent")
+    assert ok is False
+    assert "Access is denied" in message
+    assert ["schtasks", "/Delete", "/TN", "ai.protolabs.protoagent", "/F"] in fake.calls
+
+    status = autostart.autostart_status("protoagent")
+    assert status["installed"] is False and "Access is denied" in status["error"]
+
+
+def test_windows_uninstall_deletes_when_query_errors_but_delete_works(monkeypatch, windows):
+    class _QueryBroken(_FakeRun):
+        def __call__(self, cmd, **_kw):
+            self.calls.append(list(cmd))
+            rc = 1 if cmd[1] == "/Query" else 0
+            return subprocess.CompletedProcess(cmd, rc, b"", b"ERROR: service unavailable" if rc else b"")
+
+    fake = _QueryBroken()
+    monkeypatch.setattr(autostart.subprocess, "run", fake)
+    ok, message = autostart.uninstall_autostart("protoagent")
+    assert ok is True and "uninstalled" in message
+    assert fake.calls[-1] == ["schtasks", "/Delete", "/TN", "ai.protolabs.protoagent", "/F"]
+
+
+def test_windows_missing_schtasks_is_unknown_not_absent(monkeypatch, windows):
+    def _missing(cmd, **_kw):
+        raise FileNotFoundError(2, "No such file or directory", "schtasks")
+
+    monkeypatch.setattr(autostart.subprocess, "run", _missing)
+    ok, _ = autostart.uninstall_autostart("protoagent")
+    assert ok is False
+
+
+# -- Refusal where something else starts the server -----------------------
+
+_PLATFORMS = {
+    "Darwin": ("launchctl", "System Settings > General > Login Items"),
+    "Linux": ("systemctl", "autostart"),
+    "Windows": ("schtasks", "Settings > Apps > Startup"),
+}
+
+
+@pytest.fixture(params=sorted(_PLATFORMS))
+def any_os(request, monkeypatch, tmp_path, fake_repo):
+    system = request.param
+    monkeypatch.setattr(autostart.platform, "system", lambda: system)
+    monkeypatch.setattr(autostart.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    fake = _FakeSchtasks() if system == "Windows" else _FakeRun()
+    monkeypatch.setattr(autostart.subprocess, "run", fake)
+    return system, fake
+
+
+def _artifact_files(tmp_path):
+    return [p for p in tmp_path.rglob("*") if p.is_file() and "repo" not in p.parts]
+
+
+_DESKTOP_MARKERS = [
+    pytest.param({"env": {"PROTOAGENT_PARENT_PID": "4242"}}, id="parent-pid"),
+    pytest.param({"frozen": True}, id="frozen"),
+    pytest.param({"env": {"PROTOAGENT_PARENT_PID": "4242"}, "frozen": True}, id="both"),
+]
+
+
+@pytest.mark.parametrize("markers", _DESKTOP_MARKERS)
+def test_install_refused_inside_the_desktop_app(markers, any_os, monkeypatch, tmp_path):
+    system, fake = any_os
+    for k, v in markers.get("env", {}).items():
+        monkeypatch.setenv(k, v)
+    if markers.get("frozen"):
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    ok, message = autostart.install_autostart("protoagent", port=7870)
+
+    assert ok is False
+    assert "desktop app" in message and _PLATFORMS[system][1] in message
+    assert fake.calls == []  # no launchctl / systemctl / schtasks
+    assert _artifact_files(tmp_path) == []  # no plist / unit / task files
+    assert autostart.autostart_supported() == (False, message)
+    status = autostart.autostart_status("protoagent")
+    assert status["supported"] is False and status["reason"] == message
+
+
+@pytest.mark.parametrize("flag", ["1", "true"])
+def test_install_refused_for_a_fleet_member(flag, any_os, monkeypatch, tmp_path):
+    system, fake = any_os
+    monkeypatch.setenv("PROTOAGENT_FLEET_MEMBER", flag)
+    monkeypatch.setenv("PROTOAGENT_PARENT_PID", "4242")  # members inherit it too
+
+    ok, message = autostart.install_autostart("protoagent", port=7870)
+
+    assert ok is False
+    assert "fleet member" in message and "hub starts it" in message and "fleet.autostart" in message
+    assert fake.calls == []
+    assert _artifact_files(tmp_path) == []
+    assert autostart.autostart_supported() == (False, message)
+
+
+def test_fleet_member_flag_off_is_not_a_member(monkeypatch):
+    monkeypatch.setattr(autostart.platform, "system", lambda: "Linux")
+    monkeypatch.setenv("PROTOAGENT_FLEET_MEMBER", "0")
+    assert autostart.autostart_supported() == (True, "")
+
+
+@pytest.mark.parametrize("marker", ["desktop", "fleet"])
+def test_uninstall_still_removes_an_old_install_when_refused(marker, any_os, monkeypatch, tmp_path):
+    system, fake = any_os
+    ok, message = autostart.install_autostart("protoagent", port=7870)
+    assert ok is True, message
+    assert autostart.autostart_status("protoagent")["installed"] is True
+
+    if marker == "desktop":
+        monkeypatch.setenv("PROTOAGENT_PARENT_PID", "4242")
+    else:
+        monkeypatch.setenv("PROTOAGENT_FLEET_MEMBER", "1")
+    fake.calls.clear()
+
+    status = autostart.autostart_status("protoagent")
+    assert status["supported"] is False and status["installed"] is True
+
+    ok, message = autostart.uninstall_autostart("protoagent")
+    assert ok is True and "uninstalled" in message
+    assert any(call[0] == _PLATFORMS[system][0] for call in fake.calls)
+    assert autostart.autostart_status("protoagent")["installed"] is False
