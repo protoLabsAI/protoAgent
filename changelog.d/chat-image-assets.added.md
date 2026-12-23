@@ -1,0 +1,1 @@
+- **Keep chat images as workspace files.** Ask the agent to save all or selected photos from a message, then rename, move, copy or reuse the originals in a managed project.
