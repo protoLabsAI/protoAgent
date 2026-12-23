@@ -610,12 +610,15 @@ function Running({ project, state, phase, layout }: {
     setPick(!picking);
   }
 
+  /** Esc during an area drag cancels the area and keeps Pick on (§4.10). */
+  const cancelArea = useRef<() => boolean>(() => false);
   useEffect(() => {
     if (!picking) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (cancelArea.current()) return;
       if (stageRef.current?.contains(document.activeElement)) pickButton.current?.focus();
       setPick(false);
     }
@@ -646,6 +649,7 @@ function Running({ project, state, phase, layout }: {
   const fullSize = useUI((s) => s.surfaceModal?.viewId === "code");
   const chatHidden = isMobile || fullSize;
   const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, isMobile);
+  cancelArea.current = picks.cancelArea;
   // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
   const movedRef = useRef(picks.moved);
   movedRef.current = picks.moved;

@@ -1,8 +1,11 @@
+import { Tabs } from "@protolabsai/ui/navigation";
 import { Button } from "@protolabsai/ui/primitives";
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 
 import { chatStore } from "../chat/chat-store";
-import { togglePick, useDraftPicks, type DraftPick, type PickCursor, type PickReply } from "../chat/pickAttachments";
+import {
+  areaBox, removePicks, togglePick, useDraftPicks, type Box, type DraftPick, type PickCursor, type PickReply,
+} from "../chat/pickAttachments";
 import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
 import type { PickLocator } from "../chat/turnPicks";
 
@@ -11,9 +14,10 @@ type CursorTarget = ({ handle: string } | { path: PickCursor["path"] }) & { move
 type Target = Point | CursorTarget
   | (Point & { dx: number; dy: number })
   | { picks: Array<{ key: string; reveal?: boolean; page?: string } & Pick<PickCursor, "handle" | "path" | "tag">> };
-type Kind = "pick" | "pick-hover" | "pick-scroll" | "pick-locate";
-type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number };
-type Box = [number, number, number, number];
+type AreaTarget = { x: number; y: number; w: number; h: number };
+type Kind = "pick" | "pick-area" | "pick-hover" | "pick-scroll" | "pick-locate";
+/** `area`: the rectangle a "pick-area" asked for, as fractions of the stream. */
+type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number; area?: Box };
 /** Badge positions, valid only for the epoch they were measured in. */
 type Measured = { epoch: number; boxes: Record<string, Box | null> };
 const arrows: Record<string, string> = {
@@ -43,12 +47,17 @@ export const SETTLE_MS = 150;
 const LOCATE_GAP_MS = 120;
 const LOCATE_LOST_MS = 2_000;
 const DRAG_SLOP_PX = 8;
+/** A press that moves less than this (console CSS px) is a click, not an area (§4.10). */
+export const AREA_MIN_PX = 4;
+/** A pick, or an area pick that becomes one: both make a numbered pick in this chat. */
+const picksSomething = (t: Kind) => t === "pick" || t === "pick-area";
 /** After a variation flip, measurements scroll the turn's pick into view for this long:
  *  the rewritten files reach the page a little later (HMR), and the element may move. */
 export const REVEAL_MS = 2_000;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
 
-export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean) {
+/** `editing`: the text editor is open (§4.9), so no area is drawn (set by the text edit card). */
+export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean, editing = false) {
   const sessionId = useSyncExternalStore(chatStore.subscribe, currentSession);
   const picks = useDraftPicks(sessionId);
   // An edit nothing reports (an outside editor, a terminal, run_command) still turns an
@@ -85,6 +94,15 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   /** Until when locates ask the page to scroll `revealTarget` into view (0 = no reveal). */
   const revealUntil = useRef(0);
   const revealTarget = useRef<PickLocator | null>(null);
+  /** The press that may become an area; `drawing` once it moved AREA_MIN_PX. */
+  const area = useRef<{ id: number; x: number; y: number; drawing: boolean } | null>(null);
+  /** The rectangle being drawn, as fractions of the overlay. */
+  const [drawn, setDrawn] = useState<Box | null>(null);
+  /** Touch: Element (tap picks, a drag scrolls) or Area (one finger draws, two scroll). */
+  const [touchMode, setTouchMode] = useState<"element" | "area">("element");
+  const touches = useRef(new Set<number>());
+  /** Page CSS px per stream fraction, from the last element measured (for the size tag). */
+  const scale = useRef<[number, number] | null>(null);
 
   useEffect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -101,21 +119,23 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     setCursor(undefined);
   }
 
-  function send(t: Kind, target: Target, replace?: DraftPick) {
+  function send(t: Kind, target: Target | AreaTarget, replace?: DraftPick) {
     const iframe = frame.current?.querySelector("iframe");
     if (!iframe?.contentWindow) {
-      if (t === "pick") setNotice("Preview is still opening.");
+      if (picksSomething(t)) setNotice("Preview is still opening.");
       return false;
     }
     const request = ++sequence.current;
     if (t === "pick-hover") hover.current = request;
-    else if (t === "pick") {
+    else if (picksSomething(t)) {
       clearHover();
       setNotice("");
     }
     if (t !== "pick-scroll") {
-      const id = currentSession() ?? (t === "pick" ? chatStore.createSession().id : null);
-      pending.current.set(request, { t, sessionId: id, replace, epoch: epochRef.current });
+      const id = currentSession() ?? (picksSomething(t) ? chatStore.createSession().id : null);
+      const asked = t === "pick-area" && "w" in target
+        ? { area: [target.x, target.y, target.x + target.w, target.y + target.h] as Box } : {};
+      pending.current.set(request, { t, sessionId: id, replace, epoch: epochRef.current, ...asked });
     }
     iframe.contentWindow.postMessage({ type: "preview-pick", t, request, ...target }, new URL(iframe.src).origin);
     return true;
@@ -176,6 +196,29 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     moved();
   }
 
+  /** Remember how many page CSS px one stream fraction is, so the size tag reads page px
+   *  even in a scaled device frame. */
+  function noteScale(c: PickCursor | undefined) {
+    const w = c ? c.box[2] - c.box[0] : 0, h = c ? c.box[3] - c.box[1] : 0;
+    if (c?.size && w > 0 && h > 0 && c.size[0] > 0 && c.size[1] > 0) scale.current = [c.size[0] / w, c.size[1] / h];
+  }
+
+  /** A variation flip revealing an area pick: its containing element is in view now, so
+   *  scroll the rest of the way to the rectangle itself, once, then stop revealing. */
+  function revealArea(boxes: Record<string, Box | null>) {
+    const target = Date.now() < revealUntil.current ? revealTarget.current : null;
+    const container = target?.area && boxes[target.key];
+    if (!target?.area || !container) return;
+    const [l, t, r, b] = areaBox(target.area, container);
+    const off = (lo: number, hi: number) => lo < 0 ? lo : hi > 1 ? Math.min(hi - 1, lo) : 0;
+    const iframe = frame.current?.querySelector("iframe")?.getBoundingClientRect();
+    const dx = off(l, r) * (iframe?.width ?? 0), dy = off(t, b) * (iframe?.height ?? 0);
+    if (!dx && !dy) return;
+    revealUntil.current = 0;
+    send("pick-scroll", { ...center, dx, dy });
+    moved();
+  }
+
   function scroll(at: Point, dx: number, dy: number) {
     if (!dx && !dy) return;
     revealUntil.current = 0;   // the operator scrolls: never pull the page back
@@ -211,8 +254,19 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     setLatest(undefined);
     lastPoint.current = null;
     drag.current = null;
+    area.current = null;
+    touches.current.clear();
+    setDrawn(null);
     if (picking) setNotice("");
   }, [picking, sessionId, run]);
+  // The touch choice stays until changed or Pick ends (§4.10).
+  useEffect(() => { if (!picking) setTouchMode("element"); }, [picking]);
+  // The text editor opened mid-drag: drop the rectangle, add nothing.
+  useEffect(() => {
+    if (!editing) return;
+    area.current = null;
+    setDrawn(null);
+  }, [editing]);
 
   useEffect(() => {
     const requests = pending.current;
@@ -234,7 +288,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         moved();
         // Never let a lost hover block the next connection. Keyboard users
         // may have tabbed in while the panel was still connecting.
-        if (reply.t === "offline" && [...requests.values()].some(r => r.t === "pick")) {
+        if (reply.t === "offline" && [...requests.values()].some(r => picksSomething(r.t))) {
           setNotice("Preview disconnected before the pick arrived.");
         }
         if (reply.t === "offline") requests.clear();
@@ -249,13 +303,17 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       if (req.t === "pick-locate") {
         locateDone();
         // Measured before a later scroll or reload: the trailing settle measures again.
-        if (req.epoch === epochRef.current) setMeasured({ epoch: req.epoch, boxes: reply.boxes ?? {} });
+        if (req.epoch === epochRef.current) {
+          setMeasured({ epoch: req.epoch, boxes: reply.boxes ?? {} });
+          revealArea(reply.boxes ?? {});
+        }
         return;
       }
       if (req.t === "pick-hover") {
         if (hover.current !== reply.request) return;
         hover.current = 0;
         setCursor(reply.cursor);
+        noteScale(reply.cursor);
         if (queuedPoint.current) {
           send("pick-hover", queuedPoint.current);
           queuedPoint.current = null;
@@ -267,12 +325,15 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         moved();
       }
       if (reply.t !== "pick" || !req.sessionId) {
-        setNotice("Could not pick this Preview element.");
+        setNotice(req.t === "pick-area" ? "Could not pick this Preview area." : "Could not pick this Preview element.");
         return;
       }
       if (!chatStore.getSnapshot().sessions.some(s => s.id === req.sessionId)) return;
+      // An area pick keeps the rectangle that was drawn; anything else is an element pick.
+      const isArea = req.t === "pick-area" && reply.kind === "area";
+      const answer: PickReply = isArea ? { ...reply, area: req.area } : { ...reply, kind: undefined };
       try {
-        const picked = togglePick(req.sessionId, project, run, reply, req.replace);
+        const picked = togglePick(req.sessionId, project, run, answer, req.replace);
         notePickBaseline(picked);
         // The reply measured the element just now, unless the page reloaded since.
         if (picked && !reply.reloaded && req.epoch === epochRef.current) {
@@ -283,8 +344,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         }
         if (page.current && currentSession() === req.sessionId) {
           setLatest(picked);
-          setCursor(reply.cursor);
+          // An area shows as its rectangle, never as its containing element's outline.
+          if (!isArea) setCursor(reply.cursor);
         }
+        if (picked?.area) setNotice(`Pick ${picked.chip.number}, ${picked.chip.label!.split(", ")[1]}.`);
       } catch {
         if (!reply.reloaded) setNotice("Could not read this Preview pick.");
       }
@@ -296,18 +359,89 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     };
   }, [project, run]);
 
+  /** Where a pointer is, as fractions of the overlay, clamped to the visible page. */
+  function at(x: number, y: number): Point {
+    const r = page.current!.getBoundingClientRect();
+    return { x: clamp((x - r.left) / (r.width || 1)), y: clamp((y - r.top) / (r.height || 1)) };
+  }
+
+  function startArea(e: PointerEvent<HTMLDivElement>) {
+    area.current = null;
+    if (editing || e.button !== 0 || !page.current) return;   // §4.9: no drawing while editing text
+    area.current = { id: e.pointerId, x: e.clientX, y: e.clientY, drawing: false };
+  }
+
+  /** True while this pointer draws an area (so it neither hovers nor scrolls). */
+  function moveArea(e: PointerEvent<HTMLDivElement>) {
+    const a = area.current;
+    if (!a || a.id !== e.pointerId || editing || !page.current) return false;
+    if (!a.drawing) {
+      if (Math.max(Math.abs(e.clientX - a.x), Math.abs(e.clientY - a.y)) < AREA_MIN_PX) return false;
+      a.drawing = true;
+      dragged.current = true;   // the click that ends this press never picks an element
+      lastPoint.current = null;
+      clearHover();
+      try { page.current.setPointerCapture?.(e.pointerId); } catch { /* not capturable: still drawn */ }
+    }
+    const p = at(a.x, a.y), q = at(e.clientX, e.clientY);
+    setDrawn([Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)]);
+    return true;
+  }
+
+  function endArea(e: PointerEvent<HTMLDivElement>, cancel = false) {
+    const a = area.current;
+    if (!a || a.id !== e.pointerId) return;
+    area.current = null;
+    setDrawn(null);
+    if (!a.drawing || cancel || editing) return;
+    const p = at(a.x, a.y), q = at(e.clientX, e.clientY);
+    const x = Math.min(p.x, q.x), y = Math.min(p.y, q.y);
+    send("pick-area", { x, y, w: Math.max(p.x, q.x) - x, h: Math.max(p.y, q.y) - y });
+  }
+
+  /** Esc during a drag: no area, picks unchanged. False when no area is being drawn. */
+  function cancelArea() {
+    if (!area.current?.drawing) return false;
+    area.current = null;
+    setDrawn(null);
+    setNotice("Area cancelled.");
+    return true;
+  }
+
+  function drop(p: DraftPick) {
+    if (!sessionId) return;
+    removePicks(sessionId, [p]);
+    if (latest?.chip.id === p.chip.id) setLatest(undefined);
+    setNotice(`Pick ${p.chip.number} dropped.`);
+  }
+
+  /** The live size tag, in page CSS px when an element measurement gives the scale. */
+  function areaSize([l, t, r, b]: Box) {
+    const el = page.current?.getBoundingClientRect();
+    const [sx, sy] = scale.current ?? [el?.width ?? 0, el?.height ?? 0];
+    return `Area · ${Math.round((r - l) * sx)}×${Math.round((b - t) * sy)}`;
+  }
+
   const last = latest && picks.find(p => p.chip.id === latest.chip.id);
   const hint = picking && (
     <div className="preview-picks__hint">
+      {touch && (
+        // A drag on touch scrolls: Area makes one finger draw instead (§4.10).
+        <Tabs variant="segmented" active={touchMode} ariaLabel="Pick"
+          onSelect={m => setTouchMode(m === "area" ? "area" : "element")}
+          items={[{ id: "element", label: "Element" }, { id: "area", label: "Area" }]} />
+      )}
       {touch ? last ? (
         <>
           <span>Picked: {last.chip.name}</span>
-          <Button size="sm" disabled={!last.cursor.path.length}
+          {/* An area has no parent or child: draw again to change it. */}
+          <Button size="sm" disabled={!!last.area || !last.cursor.path.length}
             onClick={() => send("pick", cursorTarget(last.cursor, "parent"), last)}>Parent</Button>
-          <Button size="sm" disabled={!last.cursor.child}
+          <Button size="sm" disabled={!!last.area || !last.cursor.child}
             onClick={() => send("pick", cursorTarget(last.cursor, "child"), last)}>Child</Button>
         </>
-      ) : "Tap to pick · Tap a pick again to drop · Done to stop"
+      ) : touchMode === "area" ? <span>Drag to mark an area · Tap its number to drop · Done to stop</span>
+        : "Tap to pick · Tap a pick again to drop · Done to stop"
         : "Click to pick or drop · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
     </div>
   );
@@ -324,7 +458,9 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     scroll(point(e), dx, dy);
   }
 
-  function endDrag(e: PointerEvent<HTMLDivElement>) {
+  function endDrag(e: PointerEvent<HTMLDivElement>, cancel = false) {
+    touches.current.delete(e.pointerId);
+    endArea(e, cancel);
     if (drag.current?.id === e.pointerId) drag.current = null;
   }
 
@@ -336,11 +472,32 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           aria-label="Pick an element. Arrow keys move, Enter or Space picks, Escape stops."
           onFocus={() => { if (!cursor) send("pick-hover", center); }}
           onPointerDown={e => {
-            if (e.pointerType !== "touch") return;
+            if (e.pointerType !== "touch") {
+              dragged.current = false;
+              startArea(e);
+              return;
+            }
+            touches.current.add(e.pointerId);
+            if (touchMode === "area") {
+              // One finger draws; a second finger turns the gesture into a scroll.
+              if (touches.current.size === 1) {
+                dragged.current = false;
+                startArea(e);
+                return;
+              }
+              if (area.current) {
+                area.current = null;
+                setDrawn(null);
+              }
+              dragged.current = true;
+              drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+              return;
+            }
             drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
             dragged.current = false;
           }}
           onPointerMove={e => {
+            if (moveArea(e)) return;
             if (e.pointerType === "touch") {
               touchDrag(e);
               return;
@@ -350,8 +507,8 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
             if (hover.current) queuedPoint.current = point(e);
             else send("pick-hover", point(e));
           }}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          onPointerUp={e => endDrag(e)}
+          onPointerCancel={e => endDrag(e, true)}
           onPointerLeave={e => {
             if (e.pointerType !== "touch") {
               lastPoint.current = null;
@@ -359,7 +516,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
             }
           }}
           onClick={e => {
-            // A touch drag scrolls the page; it never picks.
+            // A touch drag scrolls the page and an area drag picks an area: neither picks an element.
             if (dragged.current) {
               dragged.current = false;
               return;
@@ -375,7 +532,19 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
               send("pick-hover", cursor ? cursorTarget(cursor, arrows[e.key]) : center);
             }
           }}>
-          {cursor && (
+          {drawn && (
+            <>
+              <span className="preview-picks__outline" style={{
+                left: percent(drawn[0]), top: percent(drawn[1]),
+                width: percent(drawn[2] - drawn[0]), height: percent(drawn[3] - drawn[1]),
+              }} />
+              <span className="preview-picks__tag" aria-hidden style={{
+                left: `clamp(0px, ${percent(drawn[0])}, 100% - 16rem)`,
+                top: `clamp(0px, ${percent(drawn[1])} - 26px, 100% - 26px)`,
+              }}>{areaSize(drawn)}</span>
+            </>
+          )}
+          {cursor && !drawn && (
             <>
               <span className="preview-picks__outline" style={{
                 left: percent(cursor.box[0]), top: percent(cursor.box[1]),
@@ -391,8 +560,23 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       )}
       {runPicks.map(p => {
         // Only where the element was measured since the last move; off screen or gone hides it.
-        const box = shown[p.chip.id];
+        const measuredBox = shown[p.chip.id];
+        const box = measuredBox && p.area ? areaBox(p.area, measuredBox) : measuredBox;
         if (!box || box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) return null;
+        if (p.area) {
+          // The rectangle, clamped to the visible page, with a badge that drops it (§4.10).
+          const [l, t, r, b] = box.map(clamp);
+          return (
+            <span key={p.chip.id}>
+              <span className="preview-picks__area" aria-hidden style={{
+                left: percent(l), top: percent(t), width: percent(r - l), height: percent(b - t),
+              }} />
+              <button type="button" tabIndex={-1} className="pl-prompt__chip-num preview-picks__badge preview-picks__badge--area"
+                aria-label={`Drop pick ${p.chip.number}`} onClick={() => drop(p)}
+                style={{ left: percent(l), top: percent(t) }}>{p.chip.number}</button>
+            </span>
+          );
+        }
         return (
           <span key={p.chip.id} aria-hidden className="pl-prompt__chip-num preview-picks__badge"
             style={{ left: percent(clamp(box[0])), top: percent(clamp(box[1])) }}>{p.chip.number}</span>
@@ -400,5 +584,5 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, count: picks.length, moved, reveal };
+  return { frame, overlay, hint, notice, count: picks.length, moved, reveal, cancelArea };
 }

@@ -421,6 +421,12 @@ Text edit in Preview is now in scope; see §4.9.
 - **Turn result (before/after, changed files, Undo, Redo, Undo to here):** a block on the
   assistant turn inside the existing message view (`ChatMessageView.tsx`).
 - **Preview tab:** the existing Code pane bar in `apps/web/src/codeviewer/` (`CodePane.tsx`).
+- **Area pick (§4.10):** the drag, its rectangle and its badge live in the Preview's pick overlay
+  (`apps/web/src/codeviewer/PreviewPicks.tsx`), which sends the stream's `pick-area` message; the
+  touch **Element · Area** choice sits in the same overlay's hint bar. The chip, detail line and
+  sent-message text come from `apps/web/src/chat/pickAttachments.ts`, and the turn's locator
+  (`turnPicks.ts`) carries the rectangle so a variation flip reveals the area, not only its
+  containing element.
 - The "Existing protoAgent chat" badge in the preview is a label for reviewers. Do not build it.
 
 ### 9.2 What the interface needs from the backend

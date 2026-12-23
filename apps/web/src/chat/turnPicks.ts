@@ -1,4 +1,4 @@
-import type { DraftPick, PickCursor } from "./pickAttachments";
+import type { Box, DraftPick, PickCursor } from "./pickAttachments";
 
 // Which element was this turn about? The Preview picks a message was sent with, kept per turn.
 //
@@ -20,6 +20,9 @@ export type PickLocator = {
   tag: string;
   /** Path and query of the Preview page it was picked on; absent from an older server. */
   page?: string;
+  /** An area pick (§4.10): the rectangle relative to the element above, so a reveal brings
+   *  the rectangle into view rather than only its containing element. */
+  area?: Box;
 };
 
 /** Enough for a long session; the oldest turns drop first. */
@@ -34,6 +37,7 @@ export function pickLocator(pick: DraftPick): PickLocator {
     ...(pick.project ? { project: pick.project } : {}),
     ...(handle ? { handle } : {}),
     ...(page ? { page } : {}),
+    ...(pick.area ? { area: pick.area } : {}),
   };
 }
 
