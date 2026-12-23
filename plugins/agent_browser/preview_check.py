@@ -165,7 +165,7 @@ async def _clip(cdp, manager, target):
 async def _snapshot(cfg, manager, server, edit=None, *, reload=True, nonce=None):
     """Attach without starting another screencast or changing the panel's viewport.
 
-    ``reload=False`` (the automatic turn-end capture) never reloads or navigates
+    ``reload=False`` (automatic turn-end and variation captures) never reloads or navigates
     the operator's tab; it waits for the page to settle on its own. With the
     turn's baseline, a shot equal to it is retaken until the page changes or
     ``_AFTER_WAIT`` passes.
@@ -256,20 +256,32 @@ async def _snapshot(cfg, manager, server, edit=None, *, reload=True, nonce=None)
         guard.release(owner)
 
 
+def _capture_server(manager, project, root):
+    server = manager.server
+    if (not server or server.project != project or Path(server.root) != root
+            or not server.url_seen.is_set() or not server.running() or server.capture_unavailable):
+        return None
+    from graph.plugins.host import HOST
+    from tools.fs_tools import code_pane_enabled
+
+    return server if HOST.config and code_pane_enabled(HOST.config()) else None
+
+
+def _sync_capture(run):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return run()
+    # A direct sync invoke from an async caller cannot nest asyncio.run.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(run).result()
+
+
 def before_capture(cfg, manager):
     """Sync agent file tools run in a worker. Don't start a browser or server for a write."""
     def capture(project, root, nonce=None):
-        server = manager.server
-        if (not server or server.project != project or Path(server.root) != root
-                or not server.url_seen.is_set() or not server.running()):
-            return None
-        if server.capture_unavailable:
-            # A capture already timed out on this server. Don't make every edit wait.
-            return None
-        from graph.plugins.host import HOST
-        from tools.fs_tools import code_pane_enabled
-
-        if not HOST.config or not code_pane_enabled(HOST.config()):
+        server = _capture_server(manager, project, root)
+        if not server:
             return None
 
         def run():
@@ -281,13 +293,36 @@ def before_capture(cfg, manager):
                 server.capture_unavailable = True
                 raise
 
+        return _sync_capture(run)
+
+    return capture
+
+
+def variant_capture(cfg, manager):
+    def capture(project, root, edit):
+        """Sync: return an untrusted base64 JPEG for this journal edit, or None."""
+        from tools.fs_tools import live_project_registry
+
+        server = _capture_server(manager, project, root)
+        if not server:
+            return None
+        version = server.change_version
+        if not manager.changed_since(server, edit["path"], edit["written"]):
+            return None
+
+        def run():
+            shot = _snapshot(cfg, manager, server, edit, reload=False)
+            return asyncio.run(asyncio.wait_for(shot, timeout=_CHECK_TIMEOUT))
+
         try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return run()
-        # A direct sync invoke from an async caller cannot nest asyncio.run.
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(run).result()
+            _, page, crop = _sync_capture(run)
+        except (TimeoutError, browser_stream.CDPTimeout):
+            server.capture_unavailable = True
+            return None
+        if (_capture_server(manager, project, root) is server and server.change_version == version
+                and live_project_registry(create=False).resolve(project) == root):
+            return crop or page
+        return None
 
     return capture
 
