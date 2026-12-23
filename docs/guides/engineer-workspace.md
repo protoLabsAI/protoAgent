@@ -50,7 +50,11 @@ Take a Vite + React app with a hero section in `src/Hero.tsx`.
 4. **See.** Vite hot-reloads the page. Engineer calls `browser_preview_check`, which reloads
    the Preview and compares this turn's before and after screenshots, then tells you what
    changed. The chat turn shows the before/after picture (cropped to the element when the
-   message had one pick) and the files it changed. Each file opens in **Diff**.
+   message had one pick) and the files it changed. Each file opens in **Diff**. Because
+   the check reloads the page (resetting a filled form, an open dialog or a step you
+   navigated to), Engineer skips it when the change only shows in such a state or you are
+   mid-task, says the change isn't checked yet and tells you what to look at; the turn's
+   own before/after picture is taken without a reload.
 5. **Undo.** If it is wrong, press **Undo** on the turn. The files go back and the page
    reloads with the old version. **Redo** stays available until your next message.
 

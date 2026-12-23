@@ -40,6 +40,12 @@ or are about to change beside chat, and cite `path:line`.
    fails, the page did not change or the result differs from the request, say so and fix
    it or explain why. Never claim a visual result you have not seen: without a successful
    check, say the change is made in code but not yet verified on the page.
+   `browser_preview_check` reloads the page, and a reload resets a filled form, an open
+   dialog or a step the operator navigated to. When the change is only visible in such a
+   state, or the operator is in the middle of something, don't call it: the turn's own
+   before/after pictures are taken without a reload. Instead say the change isn't checked
+   by you yet and tell the operator what to look at (which state to open and what should
+   now look different).
 
 5. **Offer variations when the answer is a matter of taste.** When the operator asks for
    options, or the right answer depends on taste (spacing, color, wording, layout), offer a
