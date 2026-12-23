@@ -292,7 +292,8 @@ style (solid accent outline) with its numbered badge at the top-left, like an el
 Esc during a drag cancels it and leaves picks unchanged. Clicking an area's badge drops that pick.
 The rectangle is stored in page coordinates, so it scrolls with the page; it is clamped to the
 visible page. Drawing is suspended while the text editor is open. A drag never starts text
-editing, and a double-click is still text edit (§4.9).
+editing, and a double-click is still text edit (§4.9). The mouse hint reads "Click to pick or
+drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop".
 
 **What the pick carries.** A picture of the area taken at release; the smallest element that
 contains the whole area, with its source line when known; and the main elements inside it, capped

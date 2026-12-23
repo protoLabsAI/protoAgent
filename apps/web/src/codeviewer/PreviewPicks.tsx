@@ -67,6 +67,9 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const [cursor, setCursor] = useState<PickCursor>();
   const [latest, setLatest] = useState<DraftPick>();
   const [notice, setNotice] = useState("");
+  // Screen reader only (§4.10 announcements): the visible notice line is for problems, so
+  // a pick, drop or cancel never pushes the page down.
+  const [live, setLive] = useState("");
   const [coarse, setCoarse] = useState(false);
   // Pointer type, not pane width: a mouse in a narrow pane still gets the Click hint.
   const touch = mobile || coarse;
@@ -130,6 +133,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     else if (picksSomething(t)) {
       clearHover();
       setNotice("");
+      setLive("");
     }
     if (t !== "pick-scroll") {
       const id = currentSession() ?? (picksSomething(t) ? chatStore.createSession().id : null);
@@ -258,6 +262,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     touches.current.clear();
     setDrawn(null);
     if (picking) setNotice("");
+    setLive("");
   }, [picking, sessionId, run]);
   // The touch choice stays until changed or Pick ends (§4.10).
   useEffect(() => { if (!picking) setTouchMode("element"); }, [picking]);
@@ -347,7 +352,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           // An area shows as its rectangle, never as its containing element's outline.
           if (!isArea) setCursor(reply.cursor);
         }
-        if (picked?.area) setNotice(`Pick ${picked.chip.number}, ${picked.chip.label!.split(", ")[1]}.`);
+        if (picked?.area) setLive(`Pick ${picked.chip.number}, ${picked.chip.label!.split(", ")[1]}.`);
       } catch {
         if (!reply.reloaded) setNotice("Could not read this Preview pick.");
       }
@@ -404,7 +409,8 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     if (!area.current?.drawing) return false;
     area.current = null;
     setDrawn(null);
-    setNotice("Area cancelled.");
+    setNotice("");
+    setLive("Area cancelled.");
     return true;
   }
 
@@ -412,7 +418,8 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     if (!sessionId) return;
     removePicks(sessionId, [p]);
     if (latest?.chip.id === p.chip.id) setLatest(undefined);
-    setNotice(`Pick ${p.chip.number} dropped.`);
+    setNotice("");
+    setLive(`Pick ${p.chip.number} dropped.`);
   }
 
   /** The live size tag, in page CSS px when an element measurement gives the scale. */
@@ -442,7 +449,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         </>
       ) : touchMode === "area" ? <span>Drag to mark an area · Tap its number to drop · Done to stop</span>
         : "Tap to pick · Tap a pick again to drop · Done to stop"
-        : "Click to pick or drop · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
+        : "Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
     </div>
   );
 
@@ -584,5 +591,5 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, count: picks.length, moved, reveal, cancelArea };
+  return { frame, overlay, hint, notice, live, count: picks.length, moved, reveal, cancelArea };
 }

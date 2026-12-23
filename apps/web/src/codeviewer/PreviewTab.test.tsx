@@ -837,7 +837,7 @@ describe("pointer type, not pane width, picks the touch controls", () => {
     await render(<PreviewTab project="app" />);
     expect(tab().dataset.layout).toBe("phone");
     act(() => button("Pick").click());
-    expect(host.textContent).toContain("Click to pick or drop");
+    expect(host.textContent).toContain("Click to pick or drop · Drag to mark an area · Tab into page");
     expect(host.textContent).not.toContain("Tap to pick");
     const { overlay, reply } = stream();
     act(() => overlay.click());
@@ -1378,7 +1378,18 @@ describe("area pick (§4.10)", () => {
     return { ...s, pointer, count, answer, drag };
   }
   const areaRect = () => host.querySelector<HTMLElement>(".preview-picks__area");
+  // §4.10 announcements are screen reader only: the visually hidden live region, never the
+  // visible notice line (that line is for problems).
+  const live = () => host.querySelector("[data-testid=preview-picks-live]")?.textContent;
   const notice = () => host.querySelector(".preview-picks__notice")?.textContent;
+  /** What sits above the Preview frame: a new visible line there pushes the page down. */
+  const aboveFrame = () => {
+    const out: string[] = [];
+    for (let el = host.querySelector(".preview-tab__stage")?.previousElementSibling; el; el = el.previousElementSibling) {
+      out.push(el.className);
+    }
+    return out;
+  };
   const draft = () => [...useCodeViewer.getState().picks.values()].flat();
 
   it("a drag sends one pick-area with the rect and shows one numbered area pick; a short one is a click", async () => {
@@ -1409,7 +1420,8 @@ describe("area pick (§4.10)", () => {
     expect(badge()?.style.left).toBe("10%");
     // The area shows as its rectangle, not as its container's hover outline.
     expect(host.querySelector(".preview-picks__outline")).toBeNull();
-    expect(notice()).toBe("Pick 1, area inside Hero section.");
+    expect(live()).toBe("Pick 1, area inside Hero section.");
+    expect(notice()).toBeUndefined();
     expect(draft().map((p) => [p.chip.number, p.chip.name, p.chip.meta])).toEqual([[1, "Area", "Hero.tsx:12"]]);
 
     // Under 4 px of movement is a click: today's element pick.
@@ -1421,6 +1433,26 @@ describe("area pick (§4.10)", () => {
     expect(s.count("pick-area")).toBe(1);
   });
 
+  it("the frame's top does not move after a drag or a drop: announcements stay hidden", async () => {
+    fakeSession(stateOf(server()));
+    await render(<PreviewTab project="app" />);
+    act(() => button("Pick").click());
+    const s = setup();
+    const before = aboveFrame();
+    expect(before).not.toContain("preview-picks__notice");
+    s.drag();
+    s.answer();
+    expect(live()).toBe("Pick 1, area inside Hero section.");
+    expect(aboveFrame()).toEqual(before);
+    act(() => host.querySelector<HTMLButtonElement>("button.preview-picks__badge")!.click());
+    expect(live()).toBe("Pick 1 dropped.");
+    expect(aboveFrame()).toEqual(before);
+    // A problem still shows as the visible line.
+    s.drag();
+    s.reply({ t: "pick-error" });
+    expect(notice()).toBe("Could not pick this Preview area.");
+  });
+
   it("Esc mid-drag sends nothing, announces Area cancelled and keeps Pick on", async () => {
     fakeSession(stateOf(server()));
     await render(<PreviewTab project="app" />);
@@ -1429,7 +1461,8 @@ describe("area pick (§4.10)", () => {
     s.pointer("pointerdown", 40, 30);
     s.pointer("pointermove", 140, 90);
     act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(notice()).toBe("Area cancelled.");
+    expect(live()).toBe("Area cancelled.");
+    expect(notice()).toBeUndefined();
     expect(host.querySelector(".preview-picks__tag")).toBeNull();
     s.pointer("pointerup", 140, 90);
     act(() => s.overlay.click());
@@ -1496,7 +1529,8 @@ describe("area pick (§4.10)", () => {
     const areaBadge = host.querySelector<HTMLButtonElement>("button.preview-picks__badge")!;
     expect(areaBadge.getAttribute("aria-label")).toBe("Drop pick 1");
     act(() => areaBadge.click());
-    expect(notice()).toBe("Pick 1 dropped.");
+    expect(live()).toBe("Pick 1 dropped.");
+    expect(notice()).toBeUndefined();
     expect(areaRect()).toBeNull();
     expect(draft().map((p) => p.chip.number)).toEqual([2]);
     // The element pick still drops by clicking its element again.

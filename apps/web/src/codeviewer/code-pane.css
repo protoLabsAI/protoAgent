@@ -580,6 +580,24 @@
 .preview-picks__hint { min-height: 2.5rem; }
 .preview-picks__back { justify-content: space-between; }
 .preview-picks__hint span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Element · Area on touch (§4.10): a 44px tap area without moving the layout. The pills'
+   tap overlay sits outside the 34px strip, so the strip must not clip it; the overlay is
+   local because the design system adds its own only under hover: none. */
+@media (hover: none), (pointer: coarse) {
+  .preview-picks__hint .pl-tabs--segmented { overflow: visible; }
+  .preview-picks__hint .pl-seg { position: relative; }
+  .preview-picks__hint .pl-seg::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    min-width: 44px;
+    min-height: 44px;
+    width: 100%;
+    height: 100%;
+  }
+}
 /* An area pick (§4.10): the picked style, a solid accent outline on a background ring. */
 .preview-picks__area {
   position: absolute;
