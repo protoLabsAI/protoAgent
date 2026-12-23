@@ -297,7 +297,8 @@ def build_panel_data_router(cfg: dict | None):
                             try:
                                 action = picker.inspect if kind == "pick-hover" else picker.pick
                                 reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
-                                                     path=msg.get("path"), move=msg.get("move"))
+                                                     path=msg.get("path"), move=msg.get("move"),
+                                                     handle=msg.get("handle"))
                             except Exception:  # Bad point, detached node or expired Preview. Keep driving.
                                 reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
                             if type(msg.get("request")) is int:
@@ -643,12 +644,12 @@ if(EMBED) window.addEventListener("message",e=>{
   if(e.source!==parent || parent===window) return;
   if(e.data?.type==="protoagent:init") previewOrigin=e.origin;
   if(e.origin!==previewOrigin || e.data?.type!=="preview-pick") return;
-  const {t,x,y,path,move,request,dx,dy,picks}=e.data;
+  const {t,x,y,path,handle,move,request,dx,dy,picks}=e.data;
   if(!["pick","pick-hover","pick-scroll","pick-locate"].includes(t)) return;
   if(!connected){ if(t!=="pick-scroll") pickReply({t:"pick-error",request}); return; }
   if(t==="pick-locate"){ send({t,request,picks}); return; }
   const r=cv.getBoundingClientRect();
-  const point=path ? {} : pos({clientX:r.left+x*r.width,clientY:r.top+y*r.height});
+  const point=path || handle ? {} : pos({clientX:r.left+x*r.width,clientY:r.top+y*r.height});
   if(t==="pick-scroll"){
     // The host overlay covers the canvas while picking: scroll the page as the
     // canvas wheel would, in page CSS px (a scaled device frame moves more).
@@ -657,7 +658,7 @@ if(EMBED) window.addEventListener("message",e=>{
     send({t:"wheel",...point,dx:(+dx||0)*f,dy:(+dy||0)*f});
     return;
   }
-  send({t,request,...point,path,move});
+  send({t,request,...point,path,handle,move});
 });
 const BTN={0:"left",1:"middle",2:"right"};
 cv.addEventListener("mousedown",(e)=>{ e.preventDefault(); cv.focus(); const p=pos(e);

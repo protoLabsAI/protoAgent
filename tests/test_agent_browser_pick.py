@@ -90,7 +90,7 @@ class Chrome:
         elif cmd == "DOM.resolveNode":
             result = {"object": {"objectId": str(params["backendNodeId"])}}
         elif cmd == "Runtime.callFunctionOn":
-            value = {"identity": ["link"], "tag": "a", "text": self.text if params["objectId"] == "1" else "other",
+            value = {"identity": ["link"], "tag": "a", "handle": f"page-{self.reloads}", "text": self.text if params["objectId"] == "1" else "other",
                      "styles": {"color": "rgb(1, 2, 3)", "margin": "x" * 500, "other": "ignore"},
                      "rect": [10, 10, 50, 30], "owners": self.owners}
             result = {"result": {"value": value}}
@@ -236,6 +236,8 @@ async def test_uncertain_location_reloads_once_then_requires_both_checks_and_sam
     page.chrome.on_reload = reload
     result = await session.pick(20, 15)
     assert result["reloaded"] and page.chrome.reloads == 1
+    if reload_case == "fresh":
+        assert (result["original_handle"], result["cursor"]["handle"]) == ("page-0", "page-1")
     assert result["line_status"] == ("exact" if reload_case == "fresh" else "approximate")
 
 
@@ -261,6 +263,49 @@ async def test_pick_numbering_keeps_preview_lock_off_event_loop(page, session, m
     monkeypatch.setattr(page.manager, "number_pick", checked_number_pick)
     result = await session.pick(20, 15)
     assert result["number"] == 1
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("case", ["insert", "shadow"])
+def test_keyboard_pick_keeps_outlined_element(case):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = """
+    const innerWidth = 300, innerHeight = 200, window = {}, location = {origin: 'http://localhost'};
+    const getComputedStyle = () => ({});
+    const make = name => ({name, nodeType: 1, localName: 'button', children: [], isConnected: true,
+      getAttribute: () => null, getClientRects: () => [{}], scrollIntoView() {},
+      getBoundingClientRect: () => ({top: 5, left: 5, bottom: 25, right: 45, width: 40, height: 20})});
+    const host = make('host'), target = make('target'), sibling = make('inserted');
+    const document = {documentElement: host};
+    const shadow = """ + json.dumps(case == "shadow") + """;
+    if (shadow) {
+      host.shadowRoot = {host, children: [target], firstElementChild: target};
+      target.parentNode = host.shadowRoot;
+    } else {
+      host.children = [target];
+      target.parentElement = host;
+    }
+    const inspect = """ + pick._INSPECT + """;
+    const navigate = """ + pick._NAVIGATE + """;
+    const locate = """ + pick._LOCATE + """;
+    const cursor = inspect.call(target, []);
+    host.children.unshift(sibling);
+    sibling.parentElement = host;
+    target.previousElementSibling = shadow ? null : sibling;
+    const confirm = move => navigate(cursor.path, move, cursor.handle)?.name ?? null;
+    const result = [confirm(), confirm(shadow ? 'parent' : 'left')];
+    result.push(inspect.call(target, []).handle === cursor.handle,
+                inspect.call(sibling, []).handle !== cursor.handle);
+    const boxes = () => locate([{...cursor, key: 'badge'}])[3].badge;
+    result.push(boxes());
+    target.isConnected = false;
+    result.push(confirm(), boxes());
+    console.log(JSON.stringify(result));
+    """
+    result = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
+    assert result == ["target", "host" if case == "shadow" else "inserted", True, True, [5, 5, 45, 25], None, None]
 
 
 @pytest.mark.platform_sensitive

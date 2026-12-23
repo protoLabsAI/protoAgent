@@ -1,11 +1,12 @@
 import type { PromptAttachment } from "@protolabsai/ui/ai";
 
-import { useCodeViewer, type CodeRef } from "../codeviewer/store";
+import { tidyPath, useCodeViewer, type CodeRef } from "../codeviewer/store";
 import { messageId } from "./messageId";
 import type { PendingAttachment } from "./useAttachments";
 
 export type PickCursor = {
-  path: number[];
+  handle?: string;
+  path: (number | "shadow")[];
   child: boolean;
   tag: string;
   component: string;
@@ -22,10 +23,12 @@ export type PickReply = {
   line_status?: "exact" | "remapped" | "approximate";
   approximate?: boolean;
   reloaded?: boolean;
+  original_handle?: string;
 };
 
 export type DraftPick = {
   run: string;
+  reply: PickReply;
   cursor: PickCursor;
   chip: PromptAttachment;
   attachment: PendingAttachment;
@@ -42,7 +45,7 @@ export function useDraftPicks(sessionId: string | null) {
 
 // Keep the browser's nonce boundaries intact on the wire. Parse only the
 // presentation fields, and never use page strings as attachment filenames.
-export function pickAttachment(reply: PickReply, project: string, run: string, number: number): DraftPick {
+export function pickAttachment(reply: PickReply, project: string, run: string, number: number, id = messageId()): DraftPick {
   const { cursor, untrusted, line, screenshot } = reply;
   const data = JSON.parse(untrusted.slice(untrusted.indexOf("\n") + 1, untrusted.lastIndexOf("\n")));
   const path = typeof data.file === "string" ? data.file : "";
@@ -50,7 +53,6 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   const known = !!file && line !== null && Number.isSafeInteger(line) && line > 0;
   const approximate = reply.approximate || reply.line_status === "approximate";
   const name = cursor.tag.charAt(0).toUpperCase() + cursor.tag.slice(1);
-  const id = messageId();
   const meta = known ? `${file}:${approximate ? "~" : ""}${line}` : undefined;
   const location = known ? `${file} ${approximate ? "approximately " : ""}line ${line}. Opens in Code.` : UNKNOWN;
   const chip: PromptAttachment = {
@@ -74,7 +76,24 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
     ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
   };
   const design = typeof data.design_system === "string" ? data.design_system : "";
-  return { run, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
+  return { run, reply, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
+}
+
+/** Downgrade the original location without changing the pick number or badge key. */
+export function invalidatePickLines(project: string, paths: string[]) {
+  const changed = new Set(paths.map(tidyPath));
+  const { picks } = useCodeViewer.getState();
+  let next: Map<string, DraftPick[]> | undefined;
+  const affected = (p: DraftPick) => p.source?.project === project && !p.source.approximate
+    && (!changed.size || changed.has(tidyPath(p.source.path)));
+  for (const [sessionId, items] of picks) {
+    if (!items.some(affected)) continue;
+    next ??= new Map(picks);
+    next.set(sessionId, items.map(p => affected(p)
+      ? pickAttachment({ ...p.reply, line_status: "approximate" }, project, p.run, p.chip.number!, p.chip.id)
+      : p));
+  }
+  if (next) useCodeViewer.setState({ picks: next });
 }
 
 function update(sessionId: string, change: (items: DraftPick[]) => DraftPick[]) {
@@ -88,7 +107,9 @@ function update(sessionId: string, change: (items: DraftPick[]) => DraftPick[]) 
 }
 
 export function removePicks(sessionId: string, removed: DraftPick[]) {
-  if (removed.length) update(sessionId, items => items.filter(p => !removed.includes(p)));
+  if (!removed.length) return;
+  const ids = new Set(removed.map(p => p.chip.id));
+  update(sessionId, items => items.filter(p => !ids.has(p.chip.id)));
 }
 
 /** Numbers belong to this draft. Removing one must not change any other
@@ -96,13 +117,20 @@ export function removePicks(sessionId: string, removed: DraftPick[]) {
 export function togglePick(sessionId: string, project: string, run: string, reply: PickReply, replace?: DraftPick) {
   let picked: DraftPick | undefined;
   update(sessionId, items => {
-    if (replace && !items.includes(replace)) return items;
-    const same = items.find(p => p.run === run && p.cursor.path.join(".") === reply.cursor.path.join("."));
+    const original = replace && items.find(p => p.chip.id === replace.chip.id);
+    if (replace && !original) return items;
+    // A source-verification reload can give the clicked node a new badge handle.
+    const clicked = reply.original_handle ?? reply.cursor.handle;
+    const same = items.find(p => p.run === run && (
+      p.cursor.handle || clicked
+        ? p.cursor.handle === clicked
+        : p.cursor.path.join(".") === reply.cursor.path.join(".") // older Preview panels
+    ));
     if (same && !replace) return items.filter(p => p !== same);
     const number = replace?.chip.number ?? Math.max(0, ...items.map(p => p.chip.number!)) + 1;
     picked = pickAttachment(reply, project, run, number);
     if (!replace) return [...items, picked];
-    return items.filter(p => p !== same || p === replace).map(p => p === replace ? picked! : p);
+    return items.filter(p => p !== same || p === original).map(p => p === original ? picked! : p);
   });
   return picked;
 }

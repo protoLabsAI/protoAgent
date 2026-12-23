@@ -29,12 +29,17 @@ _STYLES = ("color", "background-color", "font-family", "font-size", "font-weight
 
 # Move in the DOM, not by hit-testing the midpoint of a neighbouring
 # rectangle (it may be entirely covered by a child). Skip unrendered siblings.
-_NAVIGATE = """function(path, move) {
-  const el = path.reduce((e, i) => e?.children[i], document.documentElement);
+_NAVIGATE = """function(path, move, handle) {
+  const el = handle
+    ? window[Symbol.for('protoagent.previewElements')]?.refs.get(handle)?.deref()
+    : path.reduce((e, i) => i === 'shadow' ? e?.shadowRoot : e?.children[i], document.documentElement);
+  if (handle && (!el?.isConnected || (el.ownerDocument && el.ownerDocument !== document))) return null;
   if (!move || !el) return el;
   const step = {parent: 'parentElement', child: 'firstElementChild',
                 left: 'previousElementSibling', right: 'nextElementSibling'}[move];
   let next = el[step];
+  if (move === 'parent' && !next) next = el.parentNode?.host;
+  if (move === 'child' && el.shadowRoot) next = el.shadowRoot.firstElementChild;
   while (next && move !== 'parent' && !next.getClientRects().length)
     next = move === 'left' ? next.previousElementSibling : next.nextElementSibling;
   if (!next) return el;
@@ -59,14 +64,35 @@ _INSPECT = """function(properties) {
   }
   const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
       .map(name => el.getAttribute(name)?.slice(0, 256));
-  const uniqueId = !!el.id && el.id === identity[0] &&
+  const uniqueId = !!el.id && el.id === identity[0] && el.getRootNode() === el.ownerDocument &&
       el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1;
-  // DOM paths let the operator select a container even when its entire
-  // surface is covered by children. Never retain remote object handles.
+  // Page-local identity survives reordering, without pinning DOM nodes or CDP objects.
+  const key = Symbol.for('protoagent.previewElements');
+  if (!window[key]) {
+    const refs = new Map();
+    const page = crypto.getRandomValues(new Uint32Array(4)).join('-') + ':';
+    window[key] = {page, refs, ids: new WeakMap(), serial: 0,
+                   cleanup: new FinalizationRegistry(id => refs.delete(id))};
+  }
+  const reg = window[key];
+  let handle = reg.ids.get(el);
+  if (!handle) {
+    handle = reg.page + ++reg.serial;
+    reg.ids.set(el, handle);
+    reg.refs.set(handle, new WeakRef(el));
+    reg.cleanup.register(el, handle);
+  }
+  // Only reload recovery and legacy clients need a path. Cross open shadow roots
+  // explicitly so their indexes are never interpreted as light DOM children.
   const path = [];
-  for (let n = el; n.parentElement; n = n.parentElement)
-    path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
-  return {tag: el.localName, path, child: Array.from(el.children || []).some(c => c.getClientRects().length),
+  for (let n = el; n.parentElement || n.parentNode?.host;) {
+    const parent = n.parentElement || n.parentNode;
+    path.unshift(Array.prototype.indexOf.call(parent.children, n));
+    if (!n.parentElement) path.unshift('shadow');
+    n = n.parentElement || parent.host;
+  }
+  return {tag: el.localName, handle, path,
+          child: Array.from((el.shadowRoot || el).children || []).some(c => c.getClientRects().length),
           scroll: [window.scrollX, window.scrollY],
           size: [Math.round(rect.width), Math.round(rect.height)], text: (el.textContent || '').slice(0, 512),
           identity, uniqueId, styles, owners,
@@ -84,10 +110,12 @@ _LOCATE = """function(items) {
   const key = Symbol.for('protoagent.previewPicks');
   const reg = window[key] || (window[key] = new Map());
   const out = {};
-  for (const {key: id, path, tag} of items) {
-    let el = reg.get(id)?.deref();
-    if (!reg.has(id)) {
-      const found = path.reduce((e, i) => e?.children[i], document.documentElement);
+  const elements = window[Symbol.for('protoagent.previewElements')];
+  for (const {key: id, path, tag, handle} of items) {
+    const current = handle && elements && handle.startsWith(elements.page);
+    let el = current ? elements.refs.get(handle)?.deref() : reg.get(id)?.deref();
+    if (!current && !reg.has(id)) {
+      const found = path.reduce((e, i) => i === 'shadow' ? e?.shadowRoot : e?.children[i], document.documentElement);
       if (found && found.localName === tag) { reg.set(id, new WeakRef(found)); el = found; }
     }
     if (!el || !el.isConnected) { out[id] = null; continue; }
@@ -99,6 +127,15 @@ _LOCATE = """function(items) {
 }"""
 
 
+def _valid_path(path) -> bool:
+    return (isinstance(path, list) and len(path) <= 256
+            and all(i == "shadow" or (type(i) is int and 0 <= i < 1_000_000) for i in path))
+
+
+def _valid_handle(handle) -> bool:
+    return handle is None or (isinstance(handle, str) and 0 < len(handle) <= 64)
+
+
 def _locate_items(items) -> list[dict]:
     if not isinstance(items, list) or len(items) > 64:
         raise ValueError
@@ -108,10 +145,9 @@ def _locate_items(items) -> list[dict]:
             raise ValueError
         key, path, tag = item.get("key"), item.get("path"), item.get("tag")
         if not (isinstance(key, str) and 0 < len(key) <= 64 and isinstance(tag, str) and len(tag) <= 100
-                and isinstance(path, list) and len(path) <= 256
-                and all(type(i) is int and 0 <= i < 1_000_000 for i in path)):
+                and _valid_path(path) and _valid_handle(item.get("handle"))):
             raise ValueError
-        clean.append({"key": key, "path": path, "tag": tag})
+        clean.append({"key": key, "path": path, "tag": tag, "handle": item.get("handle")})
     return clean
 
 
@@ -471,28 +507,30 @@ class Picker:
             await self.disable()
             raise
 
-    async def _inspect(self, x, y, *, path=None, move=None):
+    async def _inspect(self, x, y, *, path=None, move=None, handle=None):
         cdp = self.cdp
         state = await cdp.call("Runtime.evaluate", returnByValue=True,
                                expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
         origin, sx, sy, w, h = state["result"]["value"]
         if origin != self._origin:
             raise ValueError
-        if path is None:
+        if path is None and handle is None:
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError
             node = await cdp.call("DOM.getNodeForLocation", x=math.floor(x + sx), y=math.floor(y + sy))
             obj = await cdp.call("DOM.resolveNode", backendNodeId=node["backendNodeId"])
             oid = obj["object"]["objectId"]
         else:
-            if not isinstance(path, list) or len(path) > 256 or not all(
-                    type(i) is int and 0 <= i < 1_000_000 for i in path):
+            if not _valid_handle(handle) or (handle is None and not _valid_path(path)):
                 raise ValueError
             if move not in (None, "parent", "child", "left", "right"):
                 raise ValueError
-            expr = f"({_NAVIGATE})({json.dumps(path)}, {json.dumps(move)})"
+            args = [path if handle is None else None, move, handle]
+            expr = f"({_NAVIGATE})(...{json.dumps(args)})"
             obj = await cdp.call("Runtime.evaluate", expression=expr)
-            oid = obj["result"]["objectId"]
+            oid = obj["result"].get("objectId")
+            if not oid:
+                raise ValueError
         try:
             result = await cdp.call("Runtime.callFunctionOn", objectId=oid, functionDeclaration=_INSPECT,
                                     arguments=[{"value": _STYLES}], returnByValue=True)
@@ -517,7 +555,7 @@ class Picker:
     @staticmethod
     def _cursor(element, viewport):
         owners = element.get("owners", [])
-        return {"path": element.get("path", []), "child": element.get("child", False),
+        return {"handle": element.get("handle"), "path": element.get("path", []), "child": element.get("child", False),
                 "rect": element["rect"], "viewport": viewport, "size": element.get("size"),
                 "tag": element["tag"][:100],
                 "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
@@ -537,19 +575,19 @@ class Picker:
             rects = {}
         return {"t": "pick-locate", "rects": rects, "viewport": [w, h]}
 
-    async def inspect(self, x, y, *, path=None, move=None):
+    async def inspect(self, x, y, *, path=None, move=None, handle=None):
         """Hover or move the keyboard cursor without resolving source or reloading."""
         await self.prepare()
-        element, _, viewport = await self._inspect(x, y, path=path, move=move)
+        element, _, viewport = await self._inspect(x, y, path=path, move=move, handle=handle)
         return {"t": "pick-hover", "cursor": self._cursor(element, viewport)}
 
-    async def pick(self, x, y, *, path=None, move=None) -> dict:
+    async def pick(self, x, y, *, path=None, move=None, handle=None) -> dict:
         server = await self.prepare()
         root = Path(server.root).resolve()
         factory = _RESOLVERS.get(server.command.framework)
         resolver = factory(root, self.maps, self._origin) if factory else None
         generation = self._generation
-        element, scroll, viewport = await self._inspect(x, y, path=path, move=move)
+        element, scroll, viewport = await self._inspect(x, y, path=path, move=move, handle=handle)
         tag = element["tag"][:100]
         styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
         screenshot, source, design = await asyncio.gather(
@@ -559,6 +597,7 @@ class Picker:
         location = await self._location(root, source)
         if self._generation != generation or self.manager.server is not server or not server.running():
             raise ValueError
+        original_handle = element.get("handle")
         reloaded = False
         if location is None and getattr(resolver, "ambiguous", False):
             # A hot update reused the chunk URL (Next.js): only a reload can tell
@@ -579,7 +618,7 @@ class Picker:
                     "new Promise(done => requestAnimationFrame(() => {"
                     f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
                     "requestAnimationFrame(() => done(true)); }))"))
-                retry, _, _ = await self._inspect(x, y, path=element.get("path") if path is not None else None)
+                retry, _, _ = await self._inspect(x, y, path=element.get("path") if path is not None or handle else None)
                 # Next Fast Refresh preserves state (e.g. a counter) that reload
                 # resets. A unique, untruncated ID on both pages can anchor the
                 # same element even when that state changes its visible text.
@@ -588,6 +627,9 @@ class Picker:
                 if (self._generation == generation + 1
                         and all(element[k] == retry[k] for k in ("tag", "identity"))
                         and (element["text"] == retry["text"] or same_id)):
+                    # Carry the verified replacement's handle into the new page.
+                    element["handle"] = retry.get("handle")
+                    element["path"] = retry.get("path", [])
                     fresh = await self._location(root, await self._resolve(resolver, retry))
                     if (fresh and location[0] in (None, fresh[0]) and fresh[2] != "approximate"
                             and self._generation == generation + 1):
@@ -603,6 +645,8 @@ class Picker:
         result = {"t": "pick", "number": number, "line": line, "cursor": cursor,
                   "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
                   "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
+        if reloaded and original_handle and cursor["handle"] != original_handle:
+            result["original_handle"] = original_handle  # a second click still drops the pre-reload pick
         if screenshot is None:
             result["screenshot_error"] = "Picture missing: the screenshot could not be taken"
         else:

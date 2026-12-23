@@ -5,8 +5,9 @@ import { chatStore } from "../chat/chat-store";
 import { togglePick, useDraftPicks, type DraftPick, type PickCursor, type PickReply } from "../chat/pickAttachments";
 
 type Point = { x: number; y: number };
-type Target = Point | { path: number[]; move?: string }
-  | (Point & { dx: number; dy: number }) | { picks: { key: string; path: number[]; tag: string }[] };
+type CursorTarget = ({ handle: string } | { path: PickCursor["path"] }) & { move?: string };
+type Target = Point | CursorTarget
+  | (Point & { dx: number; dy: number }) | { picks: Array<{ key: string } & Pick<PickCursor, "handle" | "path" | "tag">> };
 type Kind = "pick" | "pick-hover" | "pick-scroll" | "pick-locate";
 type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number };
 type Box = [number, number, number, number];
@@ -16,6 +17,11 @@ const arrows: Record<string, string> = {
   ArrowUp: "parent", ArrowDown: "child", ArrowLeft: "left", ArrowRight: "right",
 };
 const center = { x: 0.5, y: 0.5 };
+
+function cursorTarget({ handle, path }: PickCursor, move?: string): CursorTarget {
+  // Only older panels without element handles navigate by index.
+  return handle ? { handle, move } : { path, move };
+}
 
 function tag(cursor: PickCursor) {
   return [cursor.tag, cursor.component, cursor.size?.join("×")].filter(Boolean).join(" · ");
@@ -111,7 +117,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       return;
     }
     const sent = send("pick-locate", {
-      picks: picksRef.current.map(p => ({ key: p.chip.id, path: p.cursor.path, tag: p.cursor.tag })),
+      picks: picksRef.current.map(p => ({ key: p.chip.id, handle: p.cursor.handle, path: p.cursor.path, tag: p.cursor.tag })),
     });
     locating.current = sent ? Date.now() : 0;
   }
@@ -257,16 +263,16 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     };
   }, [project, run]);
 
-  const last = latest && picks.includes(latest) ? latest : undefined;
+  const last = latest && picks.find(p => p.chip.id === latest.chip.id);
   const hint = picking && (
     <div className="preview-picks__hint">
       {touch ? last ? (
         <>
           <span>Picked: {last.chip.name}</span>
           <Button size="sm" disabled={!last.cursor.path.length}
-            onClick={() => send("pick", { path: last.cursor.path, move: "parent" }, last)}>Parent</Button>
+            onClick={() => send("pick", cursorTarget(last.cursor, "parent"), last)}>Parent</Button>
           <Button size="sm" disabled={!last.cursor.child}
-            onClick={() => send("pick", { path: last.cursor.path, move: "child" }, last)}>Child</Button>
+            onClick={() => send("pick", cursorTarget(last.cursor, "child"), last)}>Child</Button>
         </>
       ) : "Tap to pick · Tap a pick again to drop · Done to stop"
         : "Click to pick or drop · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
@@ -330,10 +336,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           onKeyDown={e => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
-              if (!e.repeat) send("pick", cursor ? { path: cursor.path } : center);
+              if (!e.repeat) send("pick", cursor ? cursorTarget(cursor) : center);
             } else if (arrows[e.key]) {
               e.preventDefault();
-              send("pick-hover", cursor ? { path: cursor.path, move: arrows[e.key] } : center);
+              send("pick-hover", cursor ? cursorTarget(cursor, arrows[e.key]) : center);
             }
           }}>
           {cursor && (

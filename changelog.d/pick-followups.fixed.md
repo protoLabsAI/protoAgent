@@ -1,0 +1,1 @@
+- **Preview picks stay attached to the chosen element.** Failed sends keep numbered picks for retry, and regenerating an answer reuses their context. Edited source lines show as approximate. Keyboard picks and badges follow the selected element through list changes and open shadow roots. Refs #6040.

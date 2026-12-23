@@ -211,17 +211,47 @@ it.each([
   expect(getTask).toHaveBeenCalledTimes(["http-error", "api-error", "no-task", "post-park"].includes(state) ? 0 : 1);
 });
 
+function pick(index: number, file: string | null) {
+  togglePick(sessionId, "app", "run", {
+    cursor: { path: [index], tag: "button", component: "HeroCta", child: false, size: [148, 40], box: [0, 0, 1, 1] },
+    untrusted: `--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n${JSON.stringify({ file, text: "untrusted copy" })}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---`,
+    line: index === 2 ? 9 : 42, line_status: index === 2 ? "approximate" : "exact",
+  });
+}
+
+it("keeps numbered picks after rejection before a task id", async () => {
+  const stream = vi.spyOn(api, "streamChat").mockRejectedValueOnce(new Error("offline"))
+    .mockImplementation(async (_text, _session, callbacks) => { callbacks?.onDone?.(); });
+  act(() => {
+    for (const n of [1, 2, 3, 2]) pick(n, "src/Hero.tsx");
+  });
+  await send("Compare 1 and 3");
+  expect(view.composer!.attachments?.map(a => a.number)).toEqual([1, 3]);
+  await send("Compare 1 and 3");
+  expect(stream.mock.calls[1][0]).toBe(stream.mock.calls[0][0]);
+  expect(host.querySelector(".pl-prompt__chip")).toBeNull();
+});
+
+it("regenerates with the original fenced pick and keeps the bubble clean", async () => {
+  const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
+    callbacks?.onText?.("Answer", false);
+    callbacks?.onDone?.();
+  });
+  act(() => pick(1, "src/Hero.tsx"));
+  await send("Why?");
+  const original = stream.mock.calls[0][0];
+  expect(original).toContain("untrusted copy");
+  const messages = () => chatStore.getSnapshot().sessions.find(s => s.id === sessionId)!.messages;
+  await act(async () => view.transcript!.actions.onRegenerate!(messages()[messages().length - 1].id!));
+  expect(stream.mock.calls[1][0]).toBe(original);
+  expect(api.rewindChatSession).toHaveBeenCalledWith(sessionId, "", original, 0, true);
+  expect(messages().filter(m => m.role === "user").map(m => m.content)).toEqual(["Why?\n\nAttached: Pick 1"]);
+});
+
 it("keeps draft text, hands focus along the attachment row, and sends a pick alone", async () => {
   const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
     callbacks?.onDone?.();
   });
-  function pick(index: number, file: string | null) {
-    togglePick(sessionId, "app", "run", {
-      cursor: { path: [index], tag: "button", component: "HeroCta", child: false, size: [148, 40], box: [0, 0, 1, 1] },
-      untrusted: `--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n${JSON.stringify({ file, text: "untrusted copy" })}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---`,
-      line: index === 2 ? 9 : 42, line_status: index === 2 ? "approximate" : "exact",
-    });
-  }
   await act(async () => {
     view.composer!.onChange!("shorten 1");
     pick(1, "src/Hero.tsx");

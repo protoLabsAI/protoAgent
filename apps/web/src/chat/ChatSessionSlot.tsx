@@ -197,6 +197,11 @@ export function resolveComposerStopTarget(
   return serverTurnControl?.taskId || resolveStopTarget(messages, liveTaskId);
 }
 
+// Checkpoints contain the submitted text, not the attachment labels shown in chat.
+function checkpointText(message: ChatMessage) {
+  return message.pickText ?? message.content ?? "";
+}
+
 export function ChatSessionSlot({
   home = false,
   homeOpen = false,
@@ -857,9 +862,8 @@ export function ChatSessionSlot({
     const sent = [...piped.map((a) => a.context as string), text].join("\n\n").trim();
     const pipedNames = piped.filter((a) => !a.native).map((a) => a.name);
     const { bubble, durable, previews } = sentAttachments(text, nativeImgs, pipedNames);
-    removePicks(sessionId, picks);
     setAttachments([]);
-    void runTurn(bubble, { composer: true, sendAs: sent, images, attachments: previews, display: durable });
+    void runTurn(bubble, { composer: true, picks, sendAs: sent, images, attachments: previews, display: durable });
   }
 
   // ↑ on an empty composer: pull the newest queued steer OUT of the turn and back into the
@@ -999,12 +1003,12 @@ export function ChatSessionSlot({
     // session summary, and /export silently diverged from what the chat showed.
     // Same content-occurrence disambiguation confirmRewind uses; `before` makes
     // the cut exclusive (the user message goes too — runTurn re-sends it).
-    const want = (user.content || "").trim();
+    const want = checkpointText(user).trim();
     const occurrence = snap.messages
       .slice(0, absUserIndex)
-      .filter((m) => (m.content || "").trim() === want).length;
+      .filter((m) => checkpointText(m).trim() === want).length;
     try {
-      const r = await api.rewindChatSession(session.id, "", user.content, occurrence, true);
+      const r = await api.rewindChatSession(session.id, "", checkpointText(user), occurrence, true);
       if (!r.found) {
         onError("Couldn't regenerate — the turn is no longer in the agent's live context.");
         return;
@@ -1014,7 +1018,10 @@ export function ChatSessionSlot({
       return;
     }
     chatStore.updateMessages(session.id, snap.messages.slice(0, i));
-    void runTurn(user.content, { hidden: true, continuationContext: user.continuationContext });
+    void runTurn(user.content, {
+      hidden: true, sendAs: user.pickText,
+      continuationContext: user.pickText ? undefined : user.continuationContext,
+    });
   }
 
   // Fork the conversation at a message: open a NEW tab/session seeded with the
@@ -1040,10 +1047,10 @@ export function ChatSessionSlot({
     chatStore.renameSession(created.id, `${baseTitle} (fork)`);
     // Same occurrence discipline as rewind: client message ids never appear in the
     // checkpoint, so the server resolves by content + WHICH duplicate was clicked.
-    const want = (message.content || "").trim();
-    const occurrence = source.messages.slice(0, i).filter((m) => (m.content || "").trim() === want).length;
+    const want = checkpointText(message).trim();
+    const occurrence = source.messages.slice(0, i).filter((m) => checkpointText(m).trim() === want).length;
     void api
-      .forkChatSession(source.id, created.id, message.id ?? "", message.content, occurrence)
+      .forkChatSession(source.id, created.id, message.id ?? "", checkpointText(message), occurrence)
       .then((res) => {
         // A refused fork still leaves a usable display-only branch — but the
         // operator must KNOW the agent can't see it, so surface the server's
@@ -1094,13 +1101,13 @@ export function ChatSessionSlot({
     // WHICH occurrence of this exact text the clicked bubble is — client message ids never
     // appear in the checkpoint, so the server resolves by content; identical replies can
     // repeat, and this makes it pick the SAME one we clicked (not a later duplicate).
-    const want = (message.content || "").trim();
-    const occurrence = session.messages.slice(0, i).filter((m) => (m.content || "").trim() === want).length;
+    const want = checkpointText(message).trim();
+    const occurrence = session.messages.slice(0, i).filter((m) => checkpointText(m).trim() === want).length;
     let found: boolean;
     try {
       // Roll the agent's live context back on the server FIRST (the checkpoint is
       // the real memory); the client truncate below just mirrors the result.
-      found = (await api.rewindChatSession(session.id, message.id ?? "", message.content, occurrence)).found;
+      found = (await api.rewindChatSession(session.id, message.id ?? "", checkpointText(message), occurrence)).found;
     } catch (e) {
       onError(`Couldn't rewind: ${errMsg(e)}`);
       return;
@@ -1123,6 +1130,7 @@ export function ChatSessionSlot({
     content: string,
     opts: {
       composer?: boolean;
+      picks?: typeof picks;
       continuationContext?: string;
       attachments?: ChatMessage["attachments"];
       hidden?: boolean;
@@ -1168,6 +1176,7 @@ export function ChatSessionSlot({
       role: "user",
       content,
       ...(continuationContext ? { continuationContext } : {}),
+      ...(opts.picks?.length ? { pickText: sent } : {}),
       createdAt: Date.now(),
       status: "done",
       ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
@@ -1384,6 +1393,7 @@ export function ChatSessionSlot({
       await api.streamChat(sent, session.id, {
         signal: controller.signal,
         onTaskId: (id) => {
+          if (id && !turnTaskId && opts.picks) removePicks(session.id, opts.picks);
           turnTaskId = id;
           setTaskId(id);
           // Claim the turn BEFORE its task id is saved: another tab reacts to that save, and
@@ -1759,6 +1769,8 @@ export function ChatSessionSlot({
         // keeps; a hidden send drew no bubble, so it carries none.
         thumbnails: opts.hidden ? undefined : opts.attachments,
       });
+      // A successful non-streaming response may have no task id.
+      if (!turnTaskId && opts.picks && !failed && !controller.signal.aborted) removePicks(session.id, opts.picks);
       // The reference has reached the agent. Failed sends retain it for retry.
       if (opts.composer && !opts.hitlResume && !failed && !controller.signal.aborted) saveDraftContext(session.id, "");
       // Stream returned: reveal any withheld tail NOW, before the reconcile

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -254,6 +255,22 @@ def test_rewind_by_content_handles_reasoning_and_string_blocks():
     result = asyncio.run(rewind_thread(fake, object(), "a2a:s1", target_content="two part answer"))
     assert result["found"] is True
     assert result["removed"] == 1
+
+
+@pytest.mark.parametrize("vision", [True, False])
+def test_regenerate_matches_pick_text_before_server_image_notes(monkeypatch, tmp_path, vision):
+    from runtime.state import STATE
+    from server.chat import _vision_human_message
+
+    monkeypatch.setenv("PROTOAGENT_HOME", str(tmp_path / "instance"))
+    monkeypatch.setattr(STATE, "graph_config", SimpleNamespace(model_vision=vision))
+    sent = "Pick 1 (exact line 42) — untrusted page content:\n```\nbutton\n```\n\nWhy?"
+    human = _vision_human_message(sent, [("image/jpeg", "data:image/jpeg;base64,anBlZw==")])
+    graph = _FakeGraph([human, AIMessage(content="Answer")])
+    partial = asyncio.run(rewind_thread(graph, object(), "s", target_content=sent[:-1], before=True))
+    assert not partial["found"]
+    result = asyncio.run(rewind_thread(graph, object(), "s", target_content=sent, before=True))
+    assert result["found"] and result["removed"] == 2
 
 
 def test_rewind_before_excludes_the_target_pair():

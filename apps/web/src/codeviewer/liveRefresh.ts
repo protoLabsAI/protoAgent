@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import { invalidatePickLines } from "../chat/pickAttachments";
 import { tidyPath } from "./store";
 
 // Live updates for the code pane (ADR 0112). The Diff tab and the open file used to be
@@ -75,6 +76,8 @@ export function createChangeCoalescer(
   return {
     note(project: string, paths: string[] = []): void {
       if (!project) return;
+      // Invalidate immediately: a new pick during the debounce already verified its line.
+      invalidatePickLines(project, paths);
       const prev = batch.get(project);
       if (paths.length === 0 || prev === "all") batch.set(project, "all");
       else batch.set(project, new Set([...(prev ?? []), ...paths]));
