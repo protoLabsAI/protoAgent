@@ -17,10 +17,16 @@ describe("published plugin kit and org chart bus integration", () => {
     // Evaluate the published no-build module in an isolated iframe-like window. Only
     // remove ESM export keywords; exercise the kit's actual pattern matching/dispatch.
     const frame = new EventTarget() as EventTarget & { parent: { postMessage: (msg: unknown) => void } };
+    // The kit only accepts host messages whose source is window.parent and whose origin is
+    // a console origin (protoContent#715). jsdom's MessageEvent rejects a plain object as
+    // `source`, so pin it on the event instance instead.
+    const hostMessage = (data: unknown, withSource = true) => {
+      const ev = new MessageEvent("message", { data, origin: "http://127.0.0.1:7870" });
+      if (withSource) Object.defineProperty(ev, "source", { value: frame.parent });
+      return ev;
+    };
     const relay = createPluginEventRelay({
-      post: (event) => frame.dispatchEvent(new MessageEvent("message", {
-        data: { type: "protoagent:event", ...event },
-      })),
+      post: (event) => frame.dispatchEvent(hostMessage({ type: "protoagent:event", ...event })),
       replaySince: () => [{ topic: "delegation.started", data: { id: "run" }, seq: 1 }],
     });
     frame.parent = { postMessage: (msg) => {
@@ -49,5 +55,12 @@ describe("published plugin kit and org chart bus integration", () => {
       ["delegation.nested.progress", { id: "nested" }],
     ]);
     expect(setLive.mock.calls).toEqual([["polling"]]);
+
+    // The same frame without a source (not from window.parent) is ignored by the kit.
+    frame.dispatchEvent(hostMessage(
+      { type: "protoagent:event", name: "delegation.progress", topic: "delegation.progress", data: { id: "spoof" }, seq: 6 },
+      false,
+    ));
+    expect(onEvent).toHaveBeenCalledTimes(4);
   });
 });
