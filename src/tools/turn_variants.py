@@ -21,12 +21,13 @@ switch the journal's ``last_revision``/``last_mode`` follow the new variation, s
 turn still restores the pre-turn state and redo/conflict checks stay exact.
 
 Variation bytes live beside the turn's manifest (``variant-<id>-<token>``), so the journal's
-turn-count and byte limits prune them with the turn. Only metadata leaves this module through
-``list_variants``.
+turn-count and byte limits prune them with the turn. ``list_variants`` returns metadata and
+optional untrusted Preview pictures, never the stored source files.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import time
 from contextlib import ExitStack
@@ -203,10 +204,35 @@ def _public(item: dict, active: str | None) -> dict:
     }
 
 
-def list_variants(session: str, turn: str) -> dict:
-    """The turn's variations, oldest first. Metadata only, never file content."""
+def _picture_path(directory: Path, variant: str) -> Path:
+    return directory / f"variant-{turn_undo._safe(variant)}.jpeg.b64"
+
+
+def _valid_picture(image: str | None) -> bool:
+    if not isinstance(image, str) or not 0 < len(image) <= turn_undo._MAX_PREVIEW_CHARS:
+        return False
+    try:
+        data = base64.b64decode(image, validate=True)
+    except ValueError:
+        return False
+    return data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+
+
+def _picture(directory: Path, variant: str) -> str | None:
+    try:
+        with open_regular(_picture_path(directory, variant)) as stream:
+            image = stream.read(turn_undo._MAX_PREVIEW_CHARS + 1).decode("ascii")
+        if _valid_picture(image):
+            return image
+    except (OSError, ValueError):
+        pass  # Missing, pruned or corrupt pictures don't prevent flipping the files.
+    return None
+
+
+def list_variants(session: str, turn: str, *, pictures: bool = True) -> dict:
+    """The turn's variations, oldest first. Original uses the turn's before shot."""
     with turn_undo._LOCK:
-        _, manifest = _load(session, turn)
+        directory, manifest = _load(session, turn)
         state = _state(manifest)
         entries, excluded = _entries(manifest)
         active = state.get("active")
@@ -216,10 +242,16 @@ def list_variants(session: str, turn: str) -> dict:
                 "id": _ORIGINAL, "label": "Original", "at": manifest["at"], "active": active == _ORIGINAL,
                 "paths": sorted(entry["display"] for entry in entries.values()),
             })
-        return {
-            "turn": turn, "active": active, "max": MAX_VARIANTS, "variants": rows,
-            "not_included": excluded,
-        }
+    # Images are immutable and optional. Don't hold the journal lock to decode
+    # up to four large JPEGs; a concurrent keep or prune just leaves a gap.
+    if pictures:
+        for row in rows[1:]:
+            if image := _picture(directory, row["id"]):
+                row["screenshot"] = f"data:image/jpeg;base64,{image}"
+    return {
+        "turn": turn, "active": active, "max": MAX_VARIANTS, "variants": rows,
+        "not_included": excluded,
+    }
 
 
 def _read(target: Path) -> tuple[str | None, str | None, int | None]:
@@ -283,6 +315,7 @@ def save_variant(
             if conflicts := _changed_during(entries):
                 raise VariantConflict(conflicts, during_turn=True)
             state = _state(manifest)
+            previous = state.get("active")
             if len(state["items"]) >= MAX_VARIANTS:
                 raise VariantError(f"A turn holds at most {MAX_VARIANTS} variations.")
             if set(entries) - set(targets):
@@ -327,7 +360,42 @@ def save_variant(
                 for blob in written:
                     blob.unlink(missing_ok=True)
                 raise
-            return _public(item, variant)
+
+    # Commit the files first and release both locks before waiting for the browser.
+    try:
+        _capture_picture((session, turn), registry, manifest, previous)
+    except Exception:
+        log.debug("Variation Preview unavailable")
+    return _public(item, variant)
+
+
+def _capture_picture(key: tuple[str, str], registry: ProjectRegistry, saved: dict, previous: str | None) -> None:
+    from graph.plugin_services import get_service
+
+    capture = get_service("agent_browser.preview_variant")
+    project, _ = turn_undo._paths(saved)
+    baseline = saved.get("previews", {}).get(project)
+    if not capture or not project or not baseline:
+        return
+    edit = turn_undo.preview_for_turn(key, project, registry)
+    if edit["written"] != baseline["written"] or edit["binding"] != baseline["binding"]:
+        return
+    directory = turn_undo._directory(*key, registry)
+    # A slow rebuild may still show the preceding variation. Watch for a change
+    # from that frame, without touching the turn's actual before/after pair.
+    if previous and previous != _ORIGINAL and (prior := _picture(directory, previous)):
+        edit.update(page_before=prior, crop_before=prior)
+    image = capture(project, registry.get(project).root, edit)
+    if not _valid_picture(image):
+        return
+    with turn_undo._LOCK:
+        directory, current = _load(*key)
+        # A later edit, switch, keep or prune invalidates this late response.
+        if current != saved:
+            return
+        if turn_undo._prune(directory.parent.parent, reserve=len(image)) < len(image) or not directory.exists():
+            return
+        atomic_write(_picture_path(directory, saved["variants"]["active"]), image, mode=0o600)
 
 
 def _variant_text(directory: Path, variant: str, token: str, record: dict, at: Path) -> str | None:
@@ -560,6 +628,10 @@ def _publish(steps: list[_Step]) -> None:
 def _discard(directory: Path, state: dict) -> None:
     """Only remove copies once the saved manifest no longer references them."""
     for item in state["items"]:
+        try:
+            _picture_path(directory, item["id"]).unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not remove a variation picture", exc_info=True)
         for token in item["files"]:
             try:
                 _blob(directory, item["id"], token).unlink(missing_ok=True)

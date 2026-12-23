@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import os
+import stat
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from PIL import Image
 
+from graph import plugin_services
 from graph.config import LangGraphConfig
 from infra.paths import instance_paths
 from operator_api.browse_routes import register_browse_routes
@@ -305,6 +311,39 @@ def test_keep_leaves_one_variation_and_undo_restores_the_pre_turn_state(ws, root
     undone = turn_restore.undo("s", ["t"], registry=ws.registry)
     assert undone.ok, undone.conflicts
     assert _files(root, "a", "b", "c") == {"a": b"base\n", "b": None, "c": None}
+
+
+@pytest.mark.parametrize("action", ["keep", "prune", "damaged"])
+def test_private_variation_pictures_follow_the_set(ws, root, monkeypatch, action):
+    data = BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(data, "JPEG")
+    jpeg = base64.b64encode(data.getvalue()).decode()
+    monkeypatch.setattr(plugin_services, "_SERVICES", {
+        "agent_browser.preview_before": lambda project, root: ("binding", jpeg),
+        "agent_browser.preview_variant": lambda project, root, edit: jpeg,
+    })
+    first, _ = _two_variations(ws, root)
+    directory = turn_undo._directory("s", "t")
+    pictures = list(directory.glob("variant-*.jpeg.b64"))
+    assert len(pictures) == 2
+    if os.name != "nt":
+        assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in pictures)
+    if action == "keep":
+        assert turn_variants.keep_variant("s", "t", first, registry=ws.registry).ok
+        assert _files(root, "a", "b", "c") == A
+        assert directory.exists()
+    elif action == "prune":
+        monkeypatch.setattr(turn_undo, "_MAX_TURNS", 1)
+        ws.call("d", "later", turn="other")
+        assert not directory.exists()
+    else:
+        pictures[0].unlink()
+        pictures[1].write_text("invalid JPEG")
+        rows = turn_variants.list_variants("s", "t")["variants"]
+        assert len(rows) == 3 and all("screenshot" not in row for row in rows)
+        assert turn_variants.switch_variant("s", "t", first, registry=ws.registry).ok
+        return
+    assert not any(p.exists() for p in pictures)
 
 
 def test_routes_list_save_switch_keep(ws, root):
