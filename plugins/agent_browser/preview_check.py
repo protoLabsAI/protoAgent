@@ -23,6 +23,28 @@ _PAINT = """(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return true;
 })()"""
+# The turn-end capture must not disturb the operator's page (form input, an open
+# dialog, React state). Let the dev server deliver the change itself (a hot update
+# or its own full reload), then wait for the DOM to stay quiet and paint. A page
+# that never quiets (an animation, a clock) is shot at the cap: it is what shows.
+_SETTLE_QUIET_MS = 500
+_SETTLE_CAP_MS = 3000
+_SETTLE = """(async () => {
+    if (document.readyState !== 'complete') {
+        await new Promise(resolve => addEventListener('load', resolve, {once: true}));
+    }
+    await document.fonts.ready;
+    await new Promise(resolve => {
+        let quiet;
+        const done = () => { observer.disconnect(); clearTimeout(quiet); clearTimeout(cap); resolve(); };
+        const observer = new MutationObserver(() => { clearTimeout(quiet); quiet = setTimeout(done, %d); });
+        observer.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+        quiet = setTimeout(done, %d);
+        const cap = setTimeout(done, %d);
+    });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return true;
+})()"""
 
 
 def _check_view(server, tree: dict) -> None:
@@ -64,8 +86,36 @@ async def _frame(cdp, manager, server):
     return frame["loaderId"], (frame["url"], frame.get("urlFragment", ""))
 
 
-async def _snapshot(cfg, manager, server, expected=None):
-    """Attach without starting another screencast or changing the panel's viewport."""
+async def _settle(cdp, manager, server, loader, view):
+    """Wait, without reloading, for the page to take the change and go quiet.
+
+    A dev server's own full reload replaces the document (a new loader for the
+    same view) and destroys the evaluation context; follow it to the new document.
+    """
+    script = _SETTLE % (_SETTLE_QUIET_MS, _SETTLE_QUIET_MS, _SETTLE_CAP_MS)
+    while True:
+        try:
+            settled = (await cdp.call("Runtime.evaluate", expression=script, awaitPromise=True,
+                                      returnByValue=True))["result"].get("value")
+        except browser_stream.CDPTimeout:
+            raise
+        except RuntimeError:
+            settled = False  # Context destroyed by the dev server's reload.
+        current_loader, current = await _frame(cdp, manager, server)
+        if current != view:
+            raise ValueError("Preview navigated")
+        if settled and current_loader == loader:
+            return loader
+        loader = current_loader
+        await asyncio.sleep(0.05)
+
+
+async def _snapshot(cfg, manager, server, expected=None, *, reload=True):
+    """Attach without starting another screencast or changing the panel's viewport.
+
+    ``reload=False`` (the automatic turn-end capture) never reloads or navigates
+    the operator's tab; it waits for the page to settle on its own.
+    """
     session = runtime.shared_session_name()
     guard, owner = runner.guard(session), object()
     while not guard.try_acquire(owner):
@@ -83,9 +133,11 @@ async def _snapshot(cfg, manager, server, expected=None):
             # another view's pair. Keep the URL (possibly including tokens) off disk.
             identity = (server.started_at, ws, view)
             binding = hashlib.sha256(repr(identity).encode()).hexdigest()
-            if expected is not None:
-                if binding != expected:
-                    raise ValueError("Preview changed")
+            if expected is not None and binding != expected:
+                raise ValueError("Preview changed")
+            if expected is not None and not reload:
+                loader = await _settle(cdp, manager, server, loader, view)
+            elif expected is not None:
                 # fs.changed means a disk write, not a paint. Vite and Next may hot
                 # replace a module without ever emitting load. Force one observable
                 # reload of THIS document, then wait for its replacement to paint.
@@ -199,7 +251,7 @@ def after_capture(cfg, manager, emit):
                 if not current() or not manager.changed_since(server, edit["path"], edit["written"]):
                     return
                 capturing = True
-                _, after = await _snapshot(cfg, manager, server, edit["binding"])
+                _, after = await _snapshot(cfg, manager, server, edit["binding"], reload=False)
                 capturing = False
                 await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
                                         after=after, background_guard=current)
