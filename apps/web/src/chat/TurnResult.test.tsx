@@ -16,6 +16,7 @@ import { setCodePaneEnabled } from "../codeviewer/enabled";
 import { diffQueryKey } from "../codeviewer/liveRefresh";
 import { api, ApiError } from "../lib/api";
 import type { UndoTurn } from "../lib/api";
+import * as events from "../lib/events";
 import type { ChatMessage } from "../lib/types";
 import { ChatTranscript } from "./ChatTranscript";
 import { preloadMarkdown } from "./LazyMarkdown";
@@ -155,6 +156,7 @@ beforeEach(async () => {
   } as never;
   resetTurnUndoStore();
   setCodePaneEnabled(true);
+  vi.spyOn(events, "onTopic").mockReturnValue(() => {});
   openDiff.mockClear();
   onDraft.mockClear();
 });
@@ -473,6 +475,27 @@ describe("TurnResult in the existing message view", () => {
     expect(api.fsUndoPreview).toHaveBeenCalledWith(SESSION, "t1");
     await act(() => vi.waitFor(() => expect(block(1)!.querySelector(".turn-result__shot--before")).not.toBeNull()));
     expect(block(1)!.querySelector(".turn-result__shot--after")).not.toBeNull();
+  });
+
+  it.each(["agent_browser.preview_ready", "resync_required"])("refreshes a pending Preview on %s", async (topic) => {
+    server = [{ ...T1(), preview: true }];
+    serveJournal();
+    const before = "data:image/jpeg;base64,QkVG";
+    vi.mocked(api.fsUndoPreview)
+      .mockResolvedValueOnce({ before, after: null })
+      .mockResolvedValue({ before, after: "data:image/jpeg;base64,QUZU" });
+    await render(turn1);
+    expect(api.fsUndoPreview).toHaveBeenCalledTimes(1);
+    expect(block(1)!.querySelector(".turn-result__pair")).toBeNull();
+    const [, notify] = vi.mocked(events.onTopic).mock.calls.find(([name]) => name === topic)!;
+    if (topic === "resync_required") {
+      await act(async () => notify({}, topic));
+    } else {
+      await act(async () => notify({ session_id: SESSION, task_id: "other" }, topic));
+      expect(api.fsUndoPreview).toHaveBeenCalledTimes(1);
+      await act(async () => notify({ session_id: SESSION, task_id: "task-1" }, topic));
+    }
+    await act(() => vi.waitFor(() => expect(block(1)!.querySelectorAll(".turn-result__shot")).toHaveLength(2)));
   });
 
   it("renders nothing while the code pane is off", async () => {
