@@ -356,6 +356,11 @@ def build_panel_data_router(cfg: dict | None):
             return JSONResponse(preview.MANAGER.console_command(), headers={"Cache-Control": "no-store"})
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except preview.NoPreviewCommand as exc:
+            # Nothing to run (no usable dev script, no index.html): the Start card offers
+            # "Ask Engineer" instead of a Start button.
+            raise HTTPException(status_code=404, detail={"code": "no_preview_command",
+                                                         "reason": str(exc)}) from exc
         except (LookupError, ValueError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

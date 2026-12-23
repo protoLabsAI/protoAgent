@@ -24,8 +24,13 @@ from pathlib import PurePath
 # learn which variables a project wants.
 _ENV_TEMPLATE_SUFFIXES = frozenset({"example", "sample", "template"})
 
+# These names get a plain 404 in the Code pane. Older rules keep their locked
+# placeholder, so clients can still distinguish a denied file from a deleted one.
+_CONCEALED_NAMES = {"secrets.json", "secrets.toml"}
+
 # Exact basenames (lower-cased).
 _EXACT_NAMES = {
+    **dict.fromkeys(_CONCEALED_NAMES, "a secrets file"),
     "secrets.yaml": "a secrets file",
     "secrets.yml": "a secrets file",
     ".netrc": "a credentials file (.netrc)",
@@ -49,6 +54,11 @@ _NAME_GLOBS = (
 def _parts(rel: str | PurePath) -> list[str]:
     text = str(rel).replace("\\", "/")
     return [p for p in text.split("/") if p not in ("", ".")]
+
+
+def is_concealed_path(rel: str | PurePath) -> bool:
+    parts = _parts(rel)
+    return bool(parts) and parts[-1].casefold() in _CONCEALED_NAMES
 
 
 def is_secret_path(rel: str | PurePath) -> str | None:

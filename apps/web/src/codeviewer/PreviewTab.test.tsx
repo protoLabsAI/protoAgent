@@ -194,6 +194,68 @@ describe("not started", () => {
     expect(tab().dataset.phase).toBe("loading");
   });
 
+  it("a plain HTML folder offers Serve this folder, local only, and posts what it showed", async () => {
+    const session = fakeSession(stateOf(null, "site"));
+    vi.spyOn(api, "previewCommand").mockResolvedValue({
+      command: "serve .", cwd: "/w/site", framework: "static", port: null, package_json_revision: "rev-s", scripts: {},
+    });
+    const start = vi.spyOn(api, "previewStart").mockImplementation(async () => {
+      const next = stateOf(server({ framework: "static", command: "serve .", url: "http://127.0.0.1:50123/",
+        package_json_revision: "rev-s", scripts: {} }), "site");
+      session.set(next);
+      return { ok: true, ...next };
+    });
+    await render(<PreviewTab project="site" />);
+
+    const card = host.querySelector("[data-testid=preview-not-started]")!;
+    expect(card.textContent).toContain("Preview site");
+    expect(host.querySelector("[data-testid=preview-static]")?.textContent)
+      .toBe("Serves site as plain files, on this computer only");
+    expect(card.textContent).toContain("Pressing Serve this folder is your OK.");
+    expect(card.textContent).not.toContain("Pressing Start");
+    const runs = card.querySelector("details")!;
+    expect(runs.querySelector("summary")?.textContent).toBe("What runs");
+    await act(async () => runs.querySelector("summary")!.click());
+    expect(runs.open).toBe(true);
+    expect(runs.querySelector("[data-testid=preview-static-runs]")?.textContent?.trim())
+      .toBe("Built-in static server · site/ · loopback only");
+    expect(host.querySelector("[data-testid=preview-command]")).toBeNull();
+    expect(hasButton("Start dev server")).toBe(false);
+
+    await act(async () => button("Serve this folder").click());
+    await flush();
+    expect(start).toHaveBeenCalledWith({ command: "serve .", package_json_revision: "rev-s" });
+    expect(tab().dataset.phase).toBe("running");
+  });
+
+  it("a project with neither a dev script nor index.html offers Ask Engineer and no Start", async () => {
+    fakeSession(stateOf(null, "bare"));
+    vi.spyOn(api, "previewCommand").mockRejectedValue(
+      new ApiError(404, "the project has no package.json", "no_preview_command",
+        { code: "no_preview_command", reason: "the project has no package.json" }));
+    const start = vi.spyOn(api, "previewStart");
+    await render(<PreviewTab project="bare" />);
+
+    const card = host.querySelector("[data-testid=preview-no-command]")!;
+    expect(card.textContent).toContain("Preview bare");
+    expect(card.textContent).toContain("No dev script or index.html in bare");
+    expect(hasButton("Start dev server")).toBe(false);
+    expect(hasButton("Serve this folder")).toBe(false);
+
+    await act(async () => button("Ask Engineer").click());
+    expect(mocks.prefill).toHaveBeenCalledTimes(1);
+    expect(mocks.prefill.mock.calls[0][0]).toContain("Preview can't start bare: it has no dev script or index.html");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("any other command error still shows the plain message, with no Ask Engineer", async () => {
+    fakeSession(stateOf(null, "web"));
+    vi.spyOn(api, "previewCommand").mockRejectedValue(new ApiError(404, "unknown or missing project 'web'"));
+    await render(<PreviewTab project="web" />);
+    expect(host.textContent).toContain("unknown or missing project 'web'");
+    expect(hasButton("Ask Engineer")).toBe(false);
+  });
+
   it("a 409 (script changed) shows the card again with the new command", async () => {
     fakeSession(stateOf(null));
     const command = vi.spyOn(api, "previewCommand")

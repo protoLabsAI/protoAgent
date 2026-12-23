@@ -32,6 +32,8 @@ from tools.fs_secrets import is_secret_path
         ".ssh",
         "config/secrets.yaml",
         "secrets.yml",
+        "config/secrets.json",
+        "SECRETS.TOML",
         "SECRETS.YAML",
         ".netrc",
         ".npmrc",
