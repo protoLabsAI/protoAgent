@@ -95,7 +95,7 @@ _INSPECT = """function(properties) {
           child: Array.from((el.shadowRoot || el).children || []).some(c => c.getClientRects().length),
           scroll: [window.scrollX, window.scrollY],
           size: [Math.round(rect.width), Math.round(rect.height)], text: (el.textContent || '').slice(0, 512),
-          identity, uniqueId, styles, owners,
+          identity, uniqueId, styles, owners, page: `${globalThis.location?.pathname ?? ''}${globalThis.location?.search ?? ''}`.slice(0, 2048),
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
 }"""
@@ -111,7 +111,8 @@ _LOCATE = """function(items) {
   const reg = window[key] || (window[key] = new Map());
   const out = {};
   const elements = window[Symbol.for('protoagent.previewElements')];
-  for (const {key: id, path, tag, handle, reveal} of items) {
+  const here = `${location.pathname ?? ''}${location.search ?? ''}`;
+  for (const {key: id, path, tag, handle, reveal, page} of items) {
     const current = handle && elements && handle.startsWith(elements.page);
     let el = current ? elements.refs.get(handle)?.deref() : reg.get(id)?.deref();
     if (!current && !reg.has(id)) {
@@ -119,9 +120,14 @@ _LOCATE = """function(items) {
       if (found && found.localName === tag) { reg.set(id, new WeakRef(found)); el = found; }
     }
     if (!el || !el.isConnected) { out[id] = null; continue; }
-    // A variation flip asks for its element in view (the only scroll a locate makes).
-    if (reveal) el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
-    const r = el.getBoundingClientRect();
+    // A variation flip asks for its element in view (the only scroll a locate makes), and
+    // only on the page it was picked on: elsewhere the path may name an unrelated element.
+    // An element already wholly in view stays where it is.
+    let r = el.getBoundingClientRect();
+    if (reveal && page === here && (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
+      el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+      r = el.getBoundingClientRect();
+    }
     out[id] = (r.width || r.height) && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
       ? [r.left, r.top, r.right, r.bottom] : null;
   }
@@ -138,6 +144,10 @@ def _valid_handle(handle) -> bool:
     return handle is None or (isinstance(handle, str) and 0 < len(handle) <= 64)
 
 
+def _valid_page(page) -> bool:
+    return page is None or (isinstance(page, str) and len(page) <= 2048)
+
+
 def _locate_items(items) -> list[dict]:
     if not isinstance(items, list) or len(items) > 64:
         raise ValueError
@@ -147,10 +157,10 @@ def _locate_items(items) -> list[dict]:
             raise ValueError
         key, path, tag = item.get("key"), item.get("path"), item.get("tag")
         if not (isinstance(key, str) and 0 < len(key) <= 64 and isinstance(tag, str) and len(tag) <= 100
-                and _valid_path(path) and _valid_handle(item.get("handle"))):
+                and _valid_path(path) and _valid_handle(item.get("handle")) and _valid_page(item.get("page"))):
             raise ValueError
         clean.append({"key": key, "path": path, "tag": tag, "handle": item.get("handle"),
-                      "reveal": item.get("reveal") is True})
+                      "reveal": item.get("reveal") is True, "page": item.get("page")})
     return clean
 
 
@@ -561,6 +571,7 @@ class Picker:
         return {"handle": element.get("handle"), "path": element.get("path", []), "child": element.get("child", False),
                 "rect": element["rect"], "viewport": viewport, "size": element.get("size"),
                 "tag": element["tag"][:100],
+                **({"page": element["page"][:2048]} if isinstance(element.get("page"), str) else {}),
                 "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
 
     async def locate(self, items) -> dict:

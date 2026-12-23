@@ -13,6 +13,8 @@ export type PickCursor = {
   size: [number, number];
   /** Left, top, right, bottom as fractions of the embedded stream. */
   box: [number, number, number, number];
+  /** Path and query of the page it was picked on (turnPicks.ts). */
+  page?: string;
 };
 
 export type PickReply = {
@@ -28,6 +30,8 @@ export type PickReply = {
 
 export type DraftPick = {
   run: string;
+  /** The Preview project it was picked in. */
+  project?: string;
   reply: PickReply;
   cursor: PickCursor;
   chip: PromptAttachment;
@@ -76,7 +80,7 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
     ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
   };
   const design = typeof data.design_system === "string" ? data.design_system : "";
-  return { run, reply, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
+  return { run, project, reply, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
 }
 
 /** The same pick, numbered and keyed as before, but no longer claiming an exact line. */

@@ -57,6 +57,7 @@ import { openCode } from "../codeviewer/open";
 import { removePicks, useDraftPicks } from "./pickAttachments";
 import { VariationsRow } from "./VariationsRow";
 import { freshPickLines } from "./pickStamps";
+import { recordTurnPicks } from "./turnPicks";
 import { sentAttachments } from "./imageThumbnails";
 import { readyNativeAttachments, readyNativeImages, useAttachments } from "./useAttachments";
 import { useSlashAutocomplete } from "./useSlashAutocomplete";
@@ -1420,6 +1421,9 @@ export function ChatSessionSlot({
       await api.streamChat(sent, session.id, {
         signal: controller.signal,
         onTaskId: (id) => {
+          // The picks leave the draft but stay tied to this turn (turnPicks.ts), so a later
+          // variation flip knows which element the turn was about.
+          if (id && opts.picks?.length) recordTurnPicks(session.id, id, opts.picks);
           if (id && !turnTaskId && opts.picks) removePicks(session.id, opts.picks);
           turnTaskId = id;
           setTaskId(id);

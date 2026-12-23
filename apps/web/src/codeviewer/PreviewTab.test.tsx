@@ -10,6 +10,8 @@ import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
 import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
 import { chatStore } from "../chat/chat-store";
+import { removePicks } from "../chat/pickAttachments";
+import { recordTurnPicks, resetTurnPicks } from "../chat/turnPicks";
 import { resetTurnUndoStore, useTurnUndoStore } from "../chat/turnUndo";
 import { resetVariationsStore, VARIATION_FLIPPED, variationsQueryKey } from "../chat/variations";
 import "./code-pane.css";
@@ -1088,58 +1090,196 @@ describe("Compare (variations, full width only)", () => {
     expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
   });
 
-  it.each([
-    { what: "this project's flip scrolls the picked element into view", turn: "t2", project: "app", reveal: true },
-    { what: "another project's flip only re-measures", turn: "t2", project: "web", reveal: false },
-    { what: "another turn's flip only re-measures", turn: "t1", project: "app", reveal: false },
-  ])("$what", async ({ turn, project, reveal }) => {
-    vi.useFakeTimers();
-    width = 700;   // every width flips (decision 4); only Compare is full-width
-    fakeSession(stateOf(server()));
-    showSet(project);
-    await render(<PreviewTab project="app" />);
-    await flush();
-    act(() => button("Pick").click());
-    const s = stream();
-    act(() => s.overlay.click());
-    s.reply();
-    s.locate([.1, .2, .4, .5]);   // the pick's own measurement is answered
-    expect(badge()).not.toBeNull();
-    const flipped = () => act(() => {
-      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session: "s", turn, variant: "a1" } }));
-    });
-    flipped();
-    expect(badge()).toBeNull();   // the page changed: badges wait for a fresh measurement
-    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
-    const first = s.last("pick-locate")!;
-    expect(first.picks).toHaveLength(1);
-    expect(Boolean(first.picks![0].reveal)).toBe(reveal);
-    // The new version lands a moment later: still revealed while the window lasts…
-    s.locate([.1, .2, .4, .5], first);
-    s.deliver({ t: "frame" });
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(Boolean(s.last("pick-locate")!.picks![0].reveal)).toBe(reveal);
-    // …then measurements stop scrolling the page.
-    s.locate([.1, .2, .4, .5]);
-    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
-    s.deliver({ t: "frame" });
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(s.last("pick-locate")!.picks![0].reveal).toBeUndefined();
-    if (!reveal) return;
-    // The operator scrolling right after a flip is never pulled back.
-    s.locate([.1, .2, .4, .5]);
-    flipped();
-    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true })); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
-    expect(s.last("pick-locate")!.picks![0].reveal).toBeUndefined();
-  });
-
   it("has no Compare button while no set is showing", async () => {
     width = 1100;
     fakeSession(stateOf(server()));
     resetTurnUndoStore();
     await render(<PreviewTab project="app" />);
     expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
+  });
+});
+
+describe("a variation flip scrolls to the element its turn was about", () => {
+  const row = (turn: string, task: string | null, at: number) => ({
+    turn, task, preview: true, at, project: "app", paths: ["src/Hero.tsx"], not_undoable: [],
+    changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [] as string[], redoable: false,
+  });
+  const list = (turn: string) => ({
+    turn, active: "b2", max: 4, not_included: [],
+    variants: [
+      { id: "original", label: "Original", at: 1, active: false, paths: ["src/Hero.tsx"] },
+      { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"] },
+      { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"] },
+    ] as VariantRow[],
+  });
+  type Stream = ReturnType<typeof stream>;
+  type Item = { key: string; reveal?: boolean; page?: string; path?: unknown[] };
+
+  let session = "";
+  beforeEach(() => {
+    vi.useFakeTimers();
+    width = 700;   // every width flips (decision 4); only Compare is full-width
+    resetTurnUndoStore();
+    resetVariationsStore();
+    resetTurnPicks();
+    session = chatStore.createSession().id;
+    vi.spyOn(api, "fsVariants").mockImplementation(async (_s, turn) => list(turn));
+  });
+  afterEach(() => act(() => {
+    resetTurnUndoStore();
+    resetVariationsStore();
+    resetTurnPicks();
+  }));
+
+  async function open(rows: ReturnType<typeof row>[]) {
+    fakeSession(stateOf(server()));
+    act(() => useTurnUndoStore.setState({ rows: { [session]: rows } }));
+    await render(<PreviewTab project="app" />);
+    await flush();
+    act(() => button("Pick").click());
+    return stream();
+  }
+  /** Pick the element at DOM path `path` on `page` (a draft pick, as the operator does). */
+  function pickAt(s: Stream, path: number[], page = "/") {
+    act(() => s.overlay.click());
+    s.reply({ cursor: { ...s.cursor, path, page } });
+  }
+  /** Send the message: what ChatSessionSlot.runTurn does when the turn's task id arrives. */
+  function send(task: string) {
+    const draft = useCodeViewer.getState().picks.get(session) ?? [];
+    act(() => {
+      recordTurnPicks(session, task, draft);
+      removePicks(session, draft);
+    });
+  }
+  async function flip(turn: string) {
+    act(() => {
+      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session, turn, variant: "a1" } }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+  }
+  const lastLocate = (s: Stream) => s.last("pick-locate")?.picks as Item[] | undefined;
+  const revealed = (s: Stream) => lastLocate(s)?.filter((p) => p.reveal) ?? [];
+  const locates = (s: Stream) => s.sent().filter((m) => m.t === "pick-locate").length;
+
+  it("scrolls to the pick the message was sent with, on the page it was picked on", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2], "/pricing?plan=pro");
+    const sent = useCodeViewer.getState().picks.get(session)![0];
+    send("task-2");
+    expect(useCodeViewer.getState().picks.get(session) ?? []).toEqual([]);   // the draft is empty
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    expect(lastLocate(s)).toEqual([{
+      key: sent.chip.id, handle: undefined, path: [4, 2], tag: "button", page: "/pricing?plan=pro", reveal: true,
+    }]);
+    // The new version lands a moment later: still revealed while the window lasts…
+    s.locate([.1, .2, .4, .5]);
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(revealed(s)).toHaveLength(1);
+    // …then measurements stop (no draft pick left to measure).
+    s.locate([.1, .2, .4, .5]);
+    const count = s.sent().filter((m) => m.t === "pick-locate").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(s.sent().filter((m) => m.t === "pick-locate")).toHaveLength(count);
+    // Flipping never reloads the page.
+    expect(s.sent().some((m) => m.t === "reload")).toBe(false);
+  });
+
+  it("ignores a different pick in the draft", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    const sent = useCodeViewer.getState().picks.get(session)![0];
+    send("task-2");
+    pickAt(s, [0]);   // an unrelated pick (the page's h1) now sits in the message box
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    const items = lastLocate(s)!;
+    expect(items.map((p) => [p.path, Boolean(p.reveal)])).toEqual([[[0], false], [[4, 2], true]]);
+    expect(revealed(s)[0].key).toBe(sent.chip.id);
+  });
+
+  it.each([
+    { what: "the turn had no pick", task: "task-2", record: false },
+    { what: "the turn has no task id (journaled before it was recorded)", task: null, record: true },
+    { what: "the pick was sent from another device or before a reload", task: "task-2", record: false },
+  ])("does not scroll when $what", async ({ task, record }) => {
+    const s = await open([row("t2", task, 200)]);
+    pickAt(s, [4, 2]);
+    if (record) send("task-2");
+    else act(() => removePicks(session, useCodeViewer.getState().picks.get(session) ?? []));
+    pickAt(s, [0]);   // a draft pick never stands in for the turn's
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    expect(lastLocate(s)!.map((p) => p.path)).toEqual([[0]]);
+    expect(revealed(s)).toEqual([]);
+  });
+
+  it("does not scroll for a pick made in another project's Preview", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    const draft = useCodeViewer.getState().picks.get(session)!;
+    act(() => {
+      recordTurnPicks(session, "task-2", draft.map((p) => ({ ...p, project: "web" })));
+      removePicks(session, draft);
+    });
+    const before = locates(s);
+    await flip("t2");
+    expect(locates(s)).toBe(before);   // nothing to measure, nothing to reveal
+  });
+
+  it("does not scroll for another project's or another turn's flip", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    send("task-2");
+    const before = locates(s);
+    await flip("t1");
+    expect(locates(s)).toBe(before);
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [{ ...row("t2", "task-2", 200), project: "web" }] } }));
+    await flip("t2");
+    expect(locates(s)).toBe(before);
+  });
+
+  it("two variation sets in one chat each scroll to their own pick", async () => {
+    const s = await open([row("t1", "task-1", 100)]);
+    pickAt(s, [1, 1]);
+    const first = useCodeViewer.getState().picks.get(session)![0].chip.id;
+    send("task-1");
+    // A later turn, with its own pick, shows a second set.
+    pickAt(s, [7]);
+    const second = useCodeViewer.getState().picks.get(session)![0].chip.id;
+    send("task-2");
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [row("t1", "task-1", 100), row("t2", "task-2", 200)] } }));
+    await flush();
+    s.locate([.1, .2, .4, .5]);   // the second pick's own measurement is answered
+    await flip("t2");
+    expect(revealed(s).map((p) => p.key)).toEqual([second]);
+    // Undo the later turn: the earlier set shows again and flips to its own element.
+    s.locate([.1, .2, .4, .5]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [
+      row("t1", "task-1", 100), { ...row("t2", "task-2", 200), undone_paths: ["src/Hero.tsx"] },
+    ] } }));
+    await flush();
+    await flip("t1");
+    expect(revealed(s).map((p) => p.key)).toEqual([first]);
+  });
+
+  it("stops when the operator scrolls right after a flip", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    send("task-2");
+    pickAt(s, [0]);
+    s.locate([.1, .2, .4, .5]);
+    act(() => {
+      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session, turn: "t2", variant: "a1" } }));
+    });
+    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+    expect(revealed(s)).toEqual([]);
   });
 });
 

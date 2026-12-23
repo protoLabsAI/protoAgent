@@ -26,6 +26,7 @@ import { navigate } from "../app/palette/nav";
 import { PluginView } from "../app/PluginView";
 import { chatStore } from "../chat/chat-store";
 import { prefillChatDraft } from "../chat/slashDispatch";
+import { turnPick, type PickLocator } from "../chat/turnPicks";
 import { turnProjects } from "../chat/turnUndo";
 import { useVariationSet, VARIATION_FLIPPED } from "../chat/variations";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
@@ -597,17 +598,21 @@ function Running({ project, state, phase, layout }: {
 
   // A variation flip rewrites the page's files: badges wait for a fresh measurement too.
   // When the flipped turn wrote this Preview's project, the Preview also scrolls the element
-  // the set is about (the newest pick) into view (§4.8); another project's flip only re-measures.
+  // that turn was about (the first pick its message was sent with, paired by the turn's task
+  // id: turnPicks.ts) into view (§4.8). No such pick, or one from another project's Preview:
+  // only re-measure. Draft picks never count.
   const revealRef = useRef(picks.reveal);
   revealRef.current = picks.reveal;
-  const flipsHereRef = useRef<(turn: string) => boolean>(() => false);
-  flipsHereRef.current = (turn) =>
-    Boolean(variations && variations.turn === turn && turnProjects(variations.row).includes(project));
+  const flipTargetRef = useRef<(turn: string) => PickLocator | null>(() => null);
+  flipTargetRef.current = (turn) => {
+    if (!variations || variations.turn !== turn || !turnProjects(variations.row).includes(project)) return null;
+    const target = turnPick(variations.sessionId, variations.row.task);
+    return target && (!target.project || target.project === project) ? target : null;
+  };
   useEffect(() => {
     const onFlip = (event: Event) => {
       const turn = (event as CustomEvent<{ turn?: string }>).detail?.turn ?? "";
-      if (flipsHereRef.current(turn)) revealRef.current();
-      else movedRef.current();
+      revealRef.current(flipTargetRef.current(turn));
     };
     window.addEventListener(VARIATION_FLIPPED, onFlip);
     return () => window.removeEventListener(VARIATION_FLIPPED, onFlip);
