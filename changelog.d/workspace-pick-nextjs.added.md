@@ -1,1 +1,0 @@
-- **Workspace Preview picks resolve Next.js source lines.** On Next.js Turbopack dev servers, picks locate client and server components in the project’s JSX, including the `<Image>` call for `next/image`. After an edit, Preview checks the file revision and JSX tag, retries with a fresh page if needed, and marks any unverified line approximate.

@@ -1,1 +1,0 @@
-- **Engineer can compare Preview before and after an edit.** `browser_preview_check` reloads the running project after a file change and returns both screenshots. The pair stays private with the turn’s undo journal and expires with it. Secret-file views are excluded.
