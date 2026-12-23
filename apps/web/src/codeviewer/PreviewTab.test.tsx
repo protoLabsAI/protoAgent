@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
 import { SETTLE_MS } from "./PreviewPicks";
-import { resetCodeViewer, setDiffProject } from "./store";
+import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
+import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
 import "./code-pane.css";
 
@@ -619,6 +620,29 @@ it("confirms the outlined element after an insert and refuses a detached cursor"
   s.reply({ t: "pick-error" });
   expect(host.querySelector(".preview-picks__notice")?.textContent).toContain("Could not pick");
   expect(host.querySelectorAll(".preview-picks__badge")).toHaveLength(1);
+});
+
+it("turns an exact pick approximate while the Preview is open when its file changes with no fs.changed", async () => {
+  let file = "hero-1";
+  vi.spyOn(api, "fsStamp").mockImplementation(async (project: string) => ({ project, is_git: true, stamp: "tree", file }));
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => button("Pick").click());
+  const s = stream();
+  act(() => s.overlay.focus());
+  s.reply();
+  vi.useFakeTimers();
+  act(() => s.overlay.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  s.reply({ line: 9, line_status: "exact",
+    untrusted: '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n{"file":"src/Hero.tsx"}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---' });
+  const chip = () => [...useCodeViewer.getState().picks.values()].flat()[0]?.chip;
+  await flush();
+  expect(chip()?.meta).toBe("Hero.tsx:9");
+  await act(async () => { await vi.advanceTimersByTimeAsync(STAMP_POLL_MS); });
+  expect(chip()?.meta).toBe("Hero.tsx:9");
+  file = "hero-2"; // two lines added above the element in an outside editor
+  await act(async () => { await vi.advanceTimersByTimeAsync(STAMP_POLL_MS); });
+  expect(chip()).toMatchObject({ meta: "Hero.tsx:~9", status: "Approximate", number: 1 });
 });
 
 it("lets a touch operator move the latest pick without adding a second pick", async () => {

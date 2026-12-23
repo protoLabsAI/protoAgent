@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, typ
 
 import { chatStore } from "../chat/chat-store";
 import { togglePick, useDraftPicks, type DraftPick, type PickCursor, type PickReply } from "../chat/pickAttachments";
+import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
 
 type Point = { x: number; y: number };
 type CursorTarget = ({ handle: string } | { path: PickCursor["path"] }) & { move?: string };
@@ -45,6 +46,9 @@ const currentSession = () => chatStore.getSnapshot().currentSessionId;
 export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean) {
   const sessionId = useSyncExternalStore(chatStore.subscribe, currentSession);
   const picks = useDraftPicks(sessionId);
+  // An edit nothing reports (an outside editor, a terminal, run_command) still turns an
+  // exact pick approximate while the Preview is open (pickStamps.ts).
+  usePickStampPoll(picks);
   const frame = useRef<HTMLDivElement>(null);
   const [cursor, setCursor] = useState<PickCursor>();
   const [latest, setLatest] = useState<DraftPick>();
@@ -241,6 +245,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       if (!chatStore.getSnapshot().sessions.some(s => s.id === req.sessionId)) return;
       try {
         const picked = togglePick(req.sessionId, project, run, reply, req.replace);
+        notePickBaseline(picked);
         // The reply measured the element just now, unless the page reloaded since.
         if (picked && !reply.reloaded && req.epoch === epochRef.current) {
           setMeasured(m => ({

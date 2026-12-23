@@ -79,21 +79,34 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   return { run, reply, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
 }
 
+/** The same pick, numbered and keyed as before, but no longer claiming an exact line. */
+export function downgradePick(p: DraftPick): DraftPick {
+  if (!p.source || p.source.approximate) return p;
+  return pickAttachment({ ...p.reply, line_status: "approximate" }, p.source.project, p.run, p.chip.number!, p.chip.id);
+}
+
+/** Downgrade every draft pick `affected` names, in every session, in place. */
+function downgradeWhere(affected: (p: DraftPick) => boolean) {
+  const { picks } = useCodeViewer.getState();
+  let next: Map<string, DraftPick[]> | undefined;
+  const exactAndAffected = (p: DraftPick) => !!p.source && !p.source.approximate && affected(p);
+  for (const [sessionId, items] of picks) {
+    if (!items.some(exactAndAffected)) continue;
+    next ??= new Map(picks);
+    next.set(sessionId, items.map(p => exactAndAffected(p) ? downgradePick(p) : p));
+  }
+  if (next) useCodeViewer.setState({ picks: next });
+}
+
 /** Downgrade the original location without changing the pick number or badge key. */
 export function invalidatePickLines(project: string, paths: string[]) {
   const changed = new Set(paths.map(tidyPath));
-  const { picks } = useCodeViewer.getState();
-  let next: Map<string, DraftPick[]> | undefined;
-  const affected = (p: DraftPick) => p.source?.project === project && !p.source.approximate
-    && (!changed.size || changed.has(tidyPath(p.source.path)));
-  for (const [sessionId, items] of picks) {
-    if (!items.some(affected)) continue;
-    next ??= new Map(picks);
-    next.set(sessionId, items.map(p => affected(p)
-      ? pickAttachment({ ...p.reply, line_status: "approximate" }, project, p.run, p.chip.number!, p.chip.id)
-      : p));
-  }
-  if (next) useCodeViewer.setState({ picks: next });
+  downgradeWhere(p => p.source?.project === project && (!changed.size || changed.has(tidyPath(p.source.path))));
+}
+
+/** Downgrade the named picks (by chip id), wherever they are. */
+export function downgradePicks(ids: ReadonlySet<string>) {
+  if (ids.size) downgradeWhere(p => ids.has(p.chip.id));
 }
 
 function update(sessionId: string, change: (items: DraftPick[]) => DraftPick[]) {

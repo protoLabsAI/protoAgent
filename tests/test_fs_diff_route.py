@@ -439,6 +439,21 @@ def test_stamp_with_a_path_tracks_that_file_in_a_non_git_project(tmp_path, monke
     assert _stamp(client, "plain", "a.txt").json()["stamp"] != first["stamp"]
 
 
+def test_stamp_file_signature_moves_only_with_that_file(tmp_path, monkeypatch):
+    """A Preview pick's exact line is stale only when ITS file changes: ``file`` holds
+    still while another file in the tree is edited, and moves when the picked one is."""
+    root = _repo(tmp_path / "repo")
+    client = _client(monkeypatch, root)
+    first = _stamp(client, "repo", "src/app.py").json()
+    assert first["file"]
+    (root / "gone.txt").write_bytes(b"edited elsewhere\n")
+    other = _stamp(client, "repo", "src/app.py").json()
+    assert other["stamp"] != first["stamp"] and other["file"] == first["file"]
+    (root / "src" / "app.py").write_bytes(b"new\nlines\none\ntwo\nthree\n")
+    assert _stamp(client, "repo", "src/app.py").json()["file"] != first["file"]
+    assert "file" not in _stamp(client).json()
+
+
 def test_stamp_never_stats_a_secret_and_fences_paths(tmp_path, monkeypatch):
     root = tmp_path / "plain"
     root.mkdir()

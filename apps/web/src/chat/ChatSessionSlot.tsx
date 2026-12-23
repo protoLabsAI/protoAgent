@@ -54,6 +54,7 @@ import { DirectiveWorkRequest } from "./DirectiveStrip";
 import { messageId } from "./messageId";
 import { openCode } from "../codeviewer/open";
 import { removePicks, useDraftPicks } from "./pickAttachments";
+import { freshPickLines } from "./pickStamps";
 import { sentAttachments } from "./imageThumbnails";
 import { readyNativeAttachments, readyNativeImages, useAttachments } from "./useAttachments";
 import { useSlashAutocomplete } from "./useSlashAutocomplete";
@@ -418,6 +419,7 @@ export function ChatSessionSlot({
     onFileInputChange,
   } = useAttachments({ sessionId, onError, visionModel, imageDescribe });
   const picks = useDraftPicks(sessionId);
+  const pickCheckRef = useRef(false);
   const attachments = useMemo(() => [...files, ...picks.map(p => p.attachment)], [files, picks]);
 
   // Slash-command + @-mention autocomplete (useSlashAutocomplete.ts). `runClientSlash` is
@@ -803,7 +805,9 @@ export function ChatSessionSlot({
   const showDuplicateRisk = isDuplicateRiskActive(duplicateRisk, sessionId, draft);
 
   async function send() {
-    if (!session || signedOut || noModel) return;
+    // A send is re-checking its picks' files (≤ SEND_CHECK_MS): a second Send meanwhile
+    // would deliver the same picks twice.
+    if (!session || signedOut || noModel || pickCheckRef.current) return;
     // A HITL form/question/approval is open (#1560): a fresh send would race the
     // pending form — the server holds unmarked messages anyway — so queue it as a
     // steer instead. It folds into the agent's context right AFTER the form
@@ -847,12 +851,26 @@ export function ChatSessionSlot({
     // Native-vision images ride the turn as multimodal parts; pipeline attachments
     // contribute a prepended context block.
     const nativeImgs = readyNativeAttachments(attachments);
-    const piped = attachments.filter((a) => a.status === "ready" && a.context);
+    let piped = attachments.filter((a) => a.status === "ready" && a.context);
     if (nativeImgs.length === 0 && piped.length === 0) {
       void runTurn(text, { composer: true });
       return;
     }
     const images = readyNativeImages(attachments);
+    // A picked file may have changed since the pick with nothing reporting it: re-check its
+    // stamp once, and send any pick that can't be proven unchanged within ~1 s as
+    // approximate — in the chip and in the fenced text the agent reads (pickStamps.ts).
+    let sentPicks = picks;
+    if (picks.length) {
+      pickCheckRef.current = true;
+      try {
+        sentPicks = await freshPickLines(picks);
+      } finally {
+        pickCheckRef.current = false;
+      }
+      const fresh = new Map(sentPicks.map((p) => [p.attachment.id, p.attachment]));
+      piped = piped.map((a) => fresh.get(a.id) ?? a);
+    }
     // The model gets the pipeline context prepended + the images natively. The user bubble
     // shows text + inline image previews; piped filenames (and any image whose preview
     // failed) stay on the "Attached:" line so the bubble is never blank. The DURABLE display
@@ -862,8 +880,10 @@ export function ChatSessionSlot({
     const sent = [...piped.map((a) => a.context as string), text].join("\n\n").trim();
     const pipedNames = piped.filter((a) => !a.native).map((a) => a.name);
     const { bubble, durable, previews } = sentAttachments(text, nativeImgs, pipedNames);
-    setAttachments([]);
-    void runTurn(bubble, { composer: true, picks, sendAs: sent, images, attachments: previews, display: durable });
+    // This render captured the tray; an upload that finished during the pick check stays.
+    const captured = new Set(attachments.map((a) => a.id));
+    setAttachments((atts) => atts.filter((a) => !captured.has(a.id)));
+    void runTurn(bubble, { composer: true, picks: sentPicks, sendAs: sent, images, attachments: previews, display: durable });
   }
 
   // ↑ on an empty composer: pull the newest queued steer OUT of the turn and back into the
