@@ -904,6 +904,16 @@ def build_text_edit_router(cfg: dict | None, *, manager=None, locate=None) -> AP
             raise _Outside(located)
         return located, located.path
 
+    def _dirty_files(body: dict) -> list[str]:
+        """The Code pane's unsaved drafts, as sent by the console (a list of workspace paths)."""
+        dirty = body.get("dirty_files") or []
+        if not isinstance(dirty, list) or not all(isinstance(p, str) for p in dirty) or len(dirty) > 1024:
+            raise HTTPException(400, detail={"code": "bad_request", "reason": "dirty_files must be a list of paths."})
+        return dirty
+
+    def _is_dirty(rel: str, dirty: list[str]) -> bool:
+        return any(PurePosixPath(p.replace("\\", "/")).as_posix().removeprefix("./") == rel for p in dirty)
+
     @router.post("/preview/text-edit/resolve")
     async def _resolve(request: Request):
         body = await _body(request)
@@ -933,12 +943,10 @@ def build_text_edit_router(cfg: dict | None, *, manager=None, locate=None) -> AP
         body = await _body(request)
         index = _run_index(body)
         new, expected, base = body.get("new_text"), body.get("expected_text"), body.get("revision")
-        dirty = body.get("dirty_files") or []
         if index is None or not isinstance(new, str) or not isinstance(expected, str) or not isinstance(base, str):
             raise HTTPException(400, detail={"code": "bad_request",
                                              "reason": "Send run, expected_text, new_text and the resolve revision."})
-        if not isinstance(dirty, list) or not all(isinstance(p, str) for p in dirty) or len(dirty) > 1024:
-            raise HTTPException(400, detail={"code": "bad_request", "reason": "dirty_files must be a list of paths."})
+        dirty = _dirty_files(body)
         try:
             new.encode("utf-8")
         except UnicodeEncodeError as exc:
@@ -968,7 +976,7 @@ def build_text_edit_router(cfg: dict | None, *, manager=None, locate=None) -> AP
         if rev != base:
             raise Refusal(409, "conflict", f"{rel} changed on disk since you started editing; your text was "
                                            "not saved. Reload the Preview and try again.", rel)
-        if any(PurePosixPath(p.replace("\\", "/")).as_posix().removeprefix("./") == rel for p in dirty):
+        if _is_dirty(rel, dirty):
             raise Refusal(409, "dirty", f"{rel} has unsaved changes in the Code pane; save or discard them "
                                         "first. Your text was not saved.", rel)
         runs = _runs_for(located, src)
@@ -1004,19 +1012,25 @@ def build_text_edit_router(cfg: dict | None, *, manager=None, locate=None) -> AP
                 "run": {"index": index, "editable": True, "text": new}, "undo": True}
 
     @router.post("/preview/text-edit/undo")
-    async def _undo():
+    async def _undo(request: Request):
+        # The body is optional: none (or an empty one) means the Code pane has no drafts.
+        body = await _body(request) if (await request.body()).strip() else {}
+        dirty = _dirty_files(body)
         try:
-            return await asyncio.to_thread(_undo_sync)
+            return await asyncio.to_thread(_undo_sync, dirty)
         except Refusal as exc:
             raise _refuse(exc) from exc
 
-    def _undo_sync():
+    def _undo_sync(dirty: list[str] | None = None):
         from tools.code_workspace import WorkspaceError, save_document
 
         with lock:
             edit: _Edit | None = last["edit"]
         if edit is None:
             raise Refusal(409, "nothing", "There is no Preview text edit to undo.")
+        if dirty and _is_dirty(edit.rel, dirty):
+            raise Refusal(409, "dirty", f"{edit.rel} has unsaved changes in the Code pane; save or discard them "
+                                        "first. Nothing was restored.", edit.rel)
         _writable_root(edit.project, edit.root, edit.rel)
         src, rev = _read(edit.root, edit.rel)
         if src != edit.after:
