@@ -475,8 +475,8 @@ def register_browse_routes(app) -> None:
     # Journal listing (tools.turn_undo) and restore (tools.turn_restore). Metadata only on
     # the way out — the journal's prior bytes never leave the server.
     _TURN_FIELDS = (
-        "turn", "at", "project", "paths", "not_undoable", "changed_during_turn",
-        "captured_during_command", "unrecorded", "undone_paths", "redoable",
+        "turn", "task", "at", "project", "paths", "not_undoable", "changed_during_turn",
+        "captured_during_command", "unrecorded", "undone_paths", "redoable", "preview",
     )
 
     _TURN_RUNNING = "Engineer is still working in this session. Undo when the turn ends."
@@ -625,6 +625,39 @@ def register_browse_routes(app) -> None:
         after the undo", nothing written), 403 ``read_only``, 404 ``unknown_turn``, 400 for a
         malformed body or turns undone together with others, 500 ``partial_failure``."""
         return await _restore_request(request, redo=True)
+
+    @app.get("/api/fs/undo/preview")
+    async def _api_fs_undo_preview(session: str = "", turn: str = ""):
+        """The turn's Preview before/after pair (``tools.turn_undo.preview_for_turn``) for the
+        chat's turn result: ``{before, after}`` JPEG data URLs, ``after`` null until captured.
+        Read-only. A turn with no pair (no Preview, pruned, undone, unknown) is normal, not an
+        error: 200 ``{before: null, after: null}``. The list's ``preview`` flag says when to ask."""
+        import asyncio
+
+        _require_code_pane()
+        if not session.strip() or not turn.strip():
+            raise _fs_error(400, "bad_request", "session and turn are required.")
+
+        def run() -> dict:
+            from runtime.state import STATE
+            from tools.fs_tools import live_project_registry
+            from tools.turn_undo import list_turns, preview_for_turn
+
+            row = next((r for r in list_turns(session) if r["turn"] == turn), None)
+            if row is None or not row.get("project"):
+                raise FileNotFoundError(turn)
+            registry = live_project_registry(getattr(STATE, "graph_config", None), create=False)
+            pair = preview_for_turn((session, turn), row["project"], registry)
+
+            def url(b64):
+                return f"data:image/jpeg;base64,{b64}" if isinstance(b64, str) and b64 else None
+
+            return {"before": url(pair.get("before")), "after": url(pair.get("after"))}
+
+        try:
+            return await asyncio.to_thread(run)
+        except (OSError, ValueError, KeyError):
+            return {"before": None, "after": None}
 
     # ── variations of one turn (tools.turn_variants) — alternate file sets in the journal ──
     async def _variant_body(request: Request, *, variant: bool) -> dict:

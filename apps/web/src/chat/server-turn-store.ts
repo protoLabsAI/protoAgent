@@ -120,6 +120,11 @@ export function rendersAsResultCard(origin: string | undefined): boolean {
   return o !== "" && !CONVERSATIONAL_ORIGINS.has(o);
 }
 
+/** The collapsed card replaces the message body, so it cannot host the turn's Undo controls. */
+export function showsServerResultCard(message: ChatMessage): boolean {
+  return message.role === "assistant" && message.status !== "streaming" && rendersAsResultCard(message.origin);
+}
+
 /** Short, operator-facing NOUN label for a server-initiated RESULT CARD (#3028) — distinct
  *  from `labelForOrigin`'s in-flight gerund phrasing ("running a scheduled task…"). A watch
  *  reaction arrives as `watch-<id>` (its job id); the rest are the fixed autonomous origins.
