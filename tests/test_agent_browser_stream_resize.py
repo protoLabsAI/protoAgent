@@ -1,8 +1,10 @@
 """Preview must recover even when a still page paints just once after resize."""
 
 import asyncio
+import base64
 import importlib
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,15 @@ bs = importlib.import_module(f"{_PKG.__name__}.browser_stream")
 OVERRIDE = "Emulation.setDeviceMetricsOverride"
 START = "Page.startScreencast"
 ACK = "Page.screencastFrameAck"
+PANEL = (339, 718)
+PHONE = (390, 844)
+
+
+def _jpeg(width, height, sof=0xC0):
+    # SOI, comment, then a single-component frame header. No pixel data needed.
+    header = b"\xff\xd8\xff\xfe\x00\x04ok"
+    frame = struct.pack(">BBHBHH", 0xFF, sof, 11, 8, height, width)
+    return header + frame + b"\x01\x01\x11\x00"
 
 
 class FakeCDP:
@@ -46,15 +57,16 @@ class FakeCDP:
         if method == START and self.on_start:
             self.frame(*self.on_start.pop(0))
 
-    def frame(self, width, height, session=1):
+    def frame(self, width, height, jpeg=None, session=1):
         metadata = {"deviceWidth": width, "deviceHeight": height}
+        data = base64.b64encode(jpeg if jpeg is not None else _jpeg(width, height)).decode()
         self.incoming.put_nowait(json.dumps({
             "method": "Page.screencastFrame",
-            "params": {"sessionId": session, "data": "YWJj", "metadata": metadata},
+            "params": {"sessionId": session, "data": data, "metadata": metadata},
         }))
 
     async def deliver(self, jpeg, metadata):
-        self.frames.append((metadata.get("deviceWidth"), metadata.get("deviceHeight")))
+        self.frames.append((metadata.get("deviceWidth"), metadata.get("deviceHeight"), jpeg))
 
     async def advance(self, seconds=0):
         self.now += seconds
@@ -73,17 +85,20 @@ async def stream(monkeypatch):
 
 async def _resize(cdp, preset):
     if preset:
-        await cdp.set_device((390, 844))
-    else:
-        await cdp.set_viewport(339, 778, 2)
+        await cdp.set_device(PHONE)
+        return PHONE
+    await cdp.set_viewport(*PANEL, 2)
+    return PANEL
 
 
-@pytest.mark.parametrize("preset,old,new", [
-    (False, (339, 758), (339, 778)),
-    (True, (318, 844), (390, 844)),
+@pytest.mark.parametrize("preset,size,stale", [
+    pytest.param(False, PANEL, _jpeg(313, 718), id="panel"),
+    pytest.param(True, PHONE, _jpeg(318, 844, sof=0xC2), id="phone"),
 ])
-async def test_one_stale_frame_prompts_one_delayed_rearm(stream, preset, old, new):
+async def test_one_stale_frame_prompts_one_delayed_rearm(stream, preset, size, stale):
     cdp, sock = stream
+    # Chrome reports the new CSS size even while scaling the previous picture to fit.
+    old, new = (*size, stale), (*size, _jpeg(*size))
     sock.on_start = [old, new]
     await _resize(cdp, preset)
     await sock.advance()
@@ -96,27 +111,34 @@ async def test_one_stale_frame_prompts_one_delayed_rearm(stream, preset, old, ne
     assert sock.sent[3:] == sock.sent[:3]
 
 
-@pytest.mark.parametrize("first", [None, (339, 758)])
-async def test_matching_frame_needs_no_retry_even_if_one_was_pending(stream, first):
+@pytest.mark.parametrize("preset,first,jpeg", [
+    pytest.param(False, None, _jpeg(678, 1436), id="2x"),
+    pytest.param(False, _jpeg(313, 718), _jpeg(*PANEL), id="recovered-before-retry"),
+    pytest.param(True, None, _jpeg(779, 1688), id="rounded-preset"),
+    pytest.param(False, None, _jpeg(313, 718)[:-1], id="truncated-header"),
+])
+async def test_matching_frame_needs_no_retry_even_if_one_was_pending(stream, preset, first, jpeg):
     cdp, sock = stream
-    await cdp.set_viewport(339, 778, 2)
+    size = await _resize(cdp, preset)
     if first:
-        sock.frame(*first)
+        sock.frame(*size, first)
         await sock.advance()
-    sock.frame(339, 778)
+    sock.frame(*size, jpeg)
     await sock.advance()
     await sock.advance(1)
-    assert [method for method, _ in sock.sent if method != ACK] == [OVERRIDE, START]
+    assert sock.frames[-1] == (*size, jpeg)
+    assert [method for method, _ in sock.sent] == [OVERRIDE, START] + [ACK] * len(sock.frames)
 
 
 @pytest.mark.parametrize("preset", [False, True])
 async def test_stale_bursts_share_one_retry_and_stop_after_three(stream, preset):
     cdp, sock = stream
-    await _resize(cdp, preset)
+    size = await _resize(cdp, preset)
+    stale = _jpeg(313, 718)
     for burst in range(5):
         await _resize(cdp, preset)  # duplicate observations cannot replenish retries
         for i in range(10):
-            sock.frame(318, 730, burst * 10 + i)
+            sock.frame(*size, stale, session=burst * 10 + i)
         await sock.advance()
         assert len(sock.frames) == (burst + 1) * 10
         assert [p["sessionId"] for m, p in sock.sent if m == ACK] == list(range(len(sock.frames)))
@@ -126,11 +148,12 @@ async def test_stale_bursts_share_one_retry_and_stop_after_three(stream, preset)
 
     # A correct frame or a genuinely new size restores the budget.
     if preset:
-        sock.frame(390, 844)
+        sock.frame(*size)
     else:
-        await cdp.set_viewport(400, 700)
+        size = (400, 700)
+        await cdp.set_viewport(*size)
     sock.sent.clear()
-    sock.frame(318, 730)
+    sock.frame(*size, stale)
     await sock.advance()
     await sock.advance(0.31)
     assert [m for m, _ in sock.sent if m != ACK] == [OVERRIDE, START]
@@ -153,12 +176,12 @@ async def test_failed_rearm_keeps_delivering_and_acking_frames(stream, caplog):
     cdp, sock = stream
     await cdp.set_viewport(339, 778)
     sock.fail_next_start = True
-    sock.frame(339, 758, 41)
+    sock.frame(339, 758, _jpeg(339, 778), session=41)  # stale metadata alone still counts
     await sock.advance()
     with caplog.at_level("DEBUG", logger=bs.log.name):
         await sock.advance(0.31)
     assert "target closing" in caplog.text
-    sock.frame(339, 778, 42)
+    sock.frame(339, 778, session=42)
     await sock.advance()
-    assert sock.frames == [(339, 758), (339, 778)]
+    assert sock.frames == [(339, 758, _jpeg(339, 778)), (339, 778, _jpeg(339, 778))]
     assert [p["sessionId"] for m, p in sock.sent if m == ACK] == [41, 42]

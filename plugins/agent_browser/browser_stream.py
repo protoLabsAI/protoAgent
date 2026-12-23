@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import secrets
+import struct
 import subprocess
 import time
 import urllib.request
@@ -242,6 +243,36 @@ def viewport_metrics(w, h, dpr) -> tuple[int, int, float, int, int]:
     return cw, ch, scale, min(int(cw * scale), 2560), min(int(ch * scale), 2560)
 
 
+def _jpeg_size(jpeg: bytes) -> tuple[int, int] | None:
+    """Read the first JPEG start-of-frame header without decoding pixels."""
+    if not jpeg.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    while pos < len(jpeg) and jpeg[pos] == 0xFF:
+        while pos < len(jpeg) and jpeg[pos] == 0xFF:  # marker prefix and optional fill
+            pos += 1
+        if pos >= len(jpeg):
+            return None
+        marker = jpeg[pos]
+        pos += 1
+        if marker in (0xD9, 0xDA):  # end of image or start of compressed scan
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # standalone markers
+            continue
+        if pos + 2 > len(jpeg):
+            return None
+        length, = struct.unpack_from(">H", jpeg, pos)
+        if length < 2 or pos + length > len(jpeg):
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if length < 8:
+                return None
+            height, width = struct.unpack_from(">HH", jpeg, pos + 3)
+            return (width, height) if width and height else None
+        pos += length
+    return None
+
+
 # CDP events that mean "a new document is ready" → re-arm the screencast. The set that
 # actually fires varies by navigation kind, so we listen for all of them (debounced).
 _NAV_DONE = frozenset((
@@ -370,15 +401,20 @@ class CDPStream:
             self._resize_retry = None
         self._resize_retries = 0
 
-    def _check_frame_size(self, metadata):
-        # Chrome can send one frame from the old surface and then go quiet.
-        # Compare CSS dimensions, not the DPR-scaled screencast caps.
+    def _check_frame_size(self, jpeg, metadata):
         if self._metrics is None or not isinstance(metadata, dict):
             return
         width, height = metadata.get("deviceWidth"), metadata.get("deviceHeight")
         if width is None or height is None:
             return
-        if (width, height) == (self._metrics["width"], self._metrics["height"]):
+        want_w, want_h = self._metrics["width"], self._metrics["height"]
+        matches = (width, height) == (want_w, want_h)
+        # Chrome can report the new CSS size while still scaling the old surface
+        # to fit. Compare aspect ratios to allow for DPR and pixel rounding.
+        if matches and (size := _jpeg_size(jpeg)) is not None:
+            jpeg_w, jpeg_h = size
+            matches = abs(jpeg_w * want_h - jpeg_h * want_w) <= 2 * max(want_w, want_h, jpeg_w, jpeg_h)
+        if matches:
             self._reset_resize_retry()
         elif self._resize_retries < _RESIZE_RETRY_LIMIT and (
             self._resize_retry is None or self._resize_retry.done()
@@ -508,7 +544,7 @@ class CDPStream:
                 p = m["params"]
                 try:
                     self.last_frame = (base64.b64decode(p["data"]), p.get("metadata", {}))
-                    self._check_frame_size(self.last_frame[1])
+                    self._check_frame_size(*self.last_frame)
                     await self._frame_cb(*self.last_frame)
                 finally:
                     await self._send("Page.screencastFrameAck", {"sessionId": p["sessionId"]})
