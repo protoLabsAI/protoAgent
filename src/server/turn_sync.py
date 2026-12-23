@@ -32,7 +32,6 @@ re-export is a copy of the binding, so a ``setattr`` there intercepts nothing
 import contextlib
 import importlib
 import logging
-from datetime import UTC, datetime
 
 from typing import Any
 
@@ -175,7 +174,9 @@ async def _native_turn(
     auto = _goal_loop.UnattendedPolicy(_goal_loop.is_autonomous_turn(turn_metadata, goal_active=goal_active))
     decisions = []
     async with _turn_control._thread_lock(config["configurable"]["thread_id"]):
-        started_at = datetime.now(UTC).isoformat()
+        # This pass's decisions are the ones inserted after this ledger mark — a rowid,
+        # not a clock reading, so a tied or backwards clock can't let an earlier ask in.
+        turn_mark = decision_turn_mark()
         # A decision asked from here on is this turn's own, never one to remind of (#5678 7b).
         reminder_mark = decision_turn_mark()
         if not overflow_retry and not hitl_resume:
@@ -271,7 +272,7 @@ async def _native_turn(
         if auto.autonomous and not _turn_control.is_decision_interrupt(interrupt_val):
             interrupt_val = None
         interrupt_val = await _turn_control.decision_pause_payload(session_id, interrupt_val, config)
-        decisions.extend(turn_decision_payloads(config["configurable"]["thread_id"], started_at))
+        decisions.extend(turn_decision_payloads(config["configurable"]["thread_id"], turn_mark))
     raw = _last_ai(result)
     response = extract_output(raw)
 
@@ -349,7 +350,7 @@ async def _native_turn(
             # thread directly; fresh-context ones still exclude compact/rewind/
             # streaming turns keyed on the base id.
             async with _turn_control._thread_lock(config["configurable"]["thread_id"]):
-                started_at = datetime.now(UTC).isoformat()
+                turn_mark = decision_turn_mark()
                 with goal_turn() as step.goal_pass, auto.scope():
                     result = await STATE.graph.ainvoke(
                         {
@@ -372,7 +373,7 @@ async def _native_turn(
                     if auto.autonomous and not _turn_control.is_decision_interrupt(interrupt_val):
                         interrupt_val = None
                     interrupt_val = await _turn_control.decision_pause_payload(session_id, interrupt_val, cont_config)
-                    decisions.extend(turn_decision_payloads(cont_config["configurable"]["thread_id"], started_at))
+                    decisions.extend(turn_decision_payloads(cont_config["configurable"]["thread_id"], turn_mark))
             step.text = extract_output(_last_ai(result))
             if interrupt_val is not None:
                 _parked()

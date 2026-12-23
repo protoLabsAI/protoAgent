@@ -594,21 +594,6 @@ class DecisionStore:
             finally:
                 self._close(db)
 
-    def pending_unpaused_since(self, thread_id: str, started_at: str) -> list[Decision]:
-        """Legacy timestamp lookup for callers that have not switched to turn_mark yet."""
-        if not thread_id:
-            return []
-        with self._reading():
-            db = self._connect()
-            try:
-                return [Decision.from_row(row) for row in db.execute(
-                    "SELECT * FROM decisions WHERE thread_id = ? AND interrupt_id = '' "
-                    "AND state = ? AND created_at >= ? ORDER BY created_at, rowid",
-                    (thread_id, STATE_PENDING, started_at),
-                )]
-            finally:
-                self._close(db)
-
     def pending_unpaused(self, thread_id: str) -> list[Decision]:
         """Every open no-pause decision on this exact thread, oldest first (#5678).
 
@@ -954,17 +939,15 @@ def decision_turn_mark() -> int | None:
         return None
 
 
-def turn_decision_payloads(thread_id: str, mark: int | str | None = None, *, started_at: str | None = None) -> list[dict]:
-    """Best-effort completed-turn cards, using the same payload as decision pauses."""
-    # Accept positional and named timestamps until the graph pass callers migrate.
-    if mark is None:
-        mark = started_at
+def turn_decision_payloads(thread_id: str, mark: int | None) -> list[dict]:
+    """Best-effort completed-turn cards, using the same payload as decision pauses.
+
+    ``mark`` is the :func:`decision_turn_mark` taken at the pass's start; ``None`` (the
+    store was unavailable then) yields no cards rather than every pending ask."""
     if mark is None:
         return []
     try:
-        store = decision_store()
-        records = (store.pending_unpaused_since(thread_id, mark) if isinstance(mark, str)
-                   else store.pending_unpaused_after(thread_id, mark))
+        records = decision_store().pending_unpaused_after(thread_id, mark)
         return [
             {"kind": "decision", "decision_id": rec.id, "question": rec.question,
              "options": rec.options, "context": rec.context,
