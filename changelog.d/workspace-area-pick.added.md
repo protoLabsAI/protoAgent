@@ -1,0 +1,1 @@
+- **Workspace Preview accepts a region as a single pick.** Engineer gets a picture, the containing element, the eight largest visible elements inside it and a count of any others. If the container has no source, the pick points to the largest inner element with a known source. Before and after pictures show the same area while the container exists.

@@ -410,7 +410,7 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
             void runUndo(undoTurns!);
           }}
         >
-          <p className="turn-result-confirm">{confirmCopy.body}</p>
+          <p>{confirmCopy.body}</p>
         </ConfirmDialog>
       ) : null}
     </section>

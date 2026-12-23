@@ -219,42 +219,76 @@ def test_starter_paragraph_spacers_stay_byte_identical(rig):
     r.page.pick("p", "app/page.tsx", "<p className", "p", [
         T("Looking for a starting point or more instructions? Head over to"), T(" "), E("a", "Templates"),
         T(" "), T("or the"), T(" "), E("a", "Learning"), T(" "), T("center.")])
-    runs = resolve(r, "p")["runs"]
+    shown = resolve(r, "p")
+    runs = shown["runs"]
     assert [run["text"] for run in runs] == [
         "Looking for a starting point or more instructions? Head over to", " ", " ", "or the", " ", " ", "center."]
+    assert shown["first_editable"] == 0
     assert save(r, "p", 3, "or visit the").status_code == 200
     assert path.read_text(encoding="utf-8") == before.replace('            or the{" "}\n', '            or visit the{" "}\n')
     assert path.read_text(encoding="utf-8").count('{" "}') == before.count('{" "}') == 4
 
 
+def test_a_whitespace_only_run_is_spacing_not_editable(rig):
+    r = rig("next-app")
+    path = r.root / "app/page.tsx"
+    before = path.read_bytes()
+    r.page.pick("p", "app/page.tsx", "<p className", "p", [
+        T("Looking for a starting point or more instructions? Head over to"), T(" "), E("a", "Templates"),
+        T(" "), T("or the"), T(" "), E("a", "Learning"), T(" "), T("center.")])
+    runs = resolve(r, "p")["runs"]
+    # Tab / Shift+Tab walk the editable runs only: every {" "} spacer and the space after </a> are skipped.
+    assert [run["index"] for run in runs if run["editable"]] == [0, 3, 6]
+    for k in (1, 2, 4, 5):
+        assert runs[k]["code"] == "space" and runs[k]["reason"] and runs[k]["text"] == " "
+    response = save(r, "p", 1, "words", expected=" ", revision=resolve(r, "p")["revision"])
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "space"
+    assert path.read_bytes() == before and r.published == []
+
+
+def test_typing_only_spaces_is_refused_with_the_typed_text(rig):
+    r = rig("next-app")
+    path = r.root / "app/page.tsx"
+    before = path.read_bytes()
+    next_heading(r)
+    response = save(r, "h1", 0, "   ")
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "space" and response.json()["detail"]["text"] == "   "
+    assert path.read_bytes() == before
+
+
 # ── r3: any typed text reads back as the same rendered text; nothing else changes ──
 
 _ALPHABET = list("abcXYZ019 {}<>&'\"\\`$\t\n\r/*=;:!?.,") + ["😀", "é", "\u00a0", "\u2028", "&amp;", "${x}", "\ufffd",
-                                                           "\x00", "</code>", "{\" \"}", "  "]
+                                                           "\x00", "</code>", "{\" \"}", "  ", "\u200b", "\ufeff"]
 
 
 def _typed(seed: int) -> str:
     rng = random.Random(seed)
     text = "".join(rng.choice(_ALPHABET) for _ in range(rng.randint(1, 14)))
-    return text if text else "x"
+    return text if text.strip() else text + "x"  # only spaces is refused (its own test)
 
 
 _EDGES = [" leading", "trailing ", " both ", "line\nbreak", "{braces} <tags> & 'q' \"qq\" \\ 😀", "\\n not a newline",
-          "&lt; stays literal", "tab\there", "   ", "${notATemplate}", "`back`ticks`"]
+          "&lt; stays literal", "tab\there", "${notATemplate}", "`back`ticks`",
+          # zero-width characters at the edges: tsc / oxc / esbuild trim them off JSX text
+          "\u200bstarts invisible", "ends invisible\u200b", "\ufeffbom\ufeff", "\u200b", "\ufeff", "a\u200bb",
+          " \u200b spaced \ufeff "]
 
 
-@pytest.mark.parametrize("typed", _EDGES + [_typed(seed) for seed in range(25)])
+@pytest.mark.platform_sensitive  # compiles the saved JSX with node + typescript
+@pytest.mark.parametrize("typed", _EDGES + [_typed(seed) for seed in range(40)])
 @pytest.mark.parametrize("target", ["jsx-text-first", "jsx-text-last", "string-literal"])
 def test_any_typed_text_reads_back_as_typed_and_nothing_else_changes(rig, typed, target):
     r = rig("next-app")
     path = r.root / "app/page.tsx"
     before = path.read_text(encoding="utf-8")
     if target == "string-literal":
-        handle, tag, needle = "p", "p", "<p className"
-        nodes = [T("Looking for a starting point or more instructions? Head over to"), T(" "), E("a", "Templates"),
-                 T(" "), T("or the"), T(" "), E("a", "Learning"), T(" "), T("center.")]
-        index, old = 2, " "
-        r.page.pick(handle, "app/page.tsx", needle, tag, nodes)
+        path = r.root / "app/counter.tsx"
+        before = path.read_text(encoding="utf-8")
+        handle, tag, needle = "hint", "p", 'className="hint"'
+        index, old = 0, "Tap the button to count."
+        r.page.pick(handle, "app/counter.tsx", needle, tag, [T("Tap the button to count.")])
     else:
         handle, tag, needle = "h1", "h1", "<h1"
         next_heading(r)
@@ -282,13 +316,13 @@ def test_any_typed_text_reads_back_as_typed_and_nothing_else_changes(rig, typed,
 
 def resolve_runs_before(target):
     if target == "string-literal":
-        texts = ["Looking for a starting point or more instructions? Head over to", " ", " ", "or the", " ", " ",
-                 "center."]
+        texts = ["Tap the button to count."]
     else:
         texts = [HEADING, " file."]
     return [{"text": text} for text in texts]
 
 
+@pytest.mark.platform_sensitive  # runs node + typescript on the fixture
 def test_typescript_reads_the_fixture_heading_as_the_page_does():
     rendered = ts_children(FIXTURES / "next-app/app/page.tsx",
                            line_of(FIXTURES / "next-app/app/page.tsx", "<h1"), "h1")
@@ -395,7 +429,8 @@ def test_reader_unit_cases():
            "<div>{/* note */}{'it\\'s'}{`tick`} <b>{x > 1 ? <i>a</i> : 'b'}</b> {\"q\"}</div>\n")
     runs = text_edit.analyze(src, 2, "div", [T("it's"), T("tick"), T(" "), E("b"), T(" "), T("q")])
     assert [(run.editable, run.text) for run in runs] == [
-        (True, "it's"), (True, "tick"), (True, " "), (True, " "), (True, "q")]
+        (True, "it's"), (True, "tick"), (False, " "), (False, " "), (True, "q")]
+    assert {runs[2].code, runs[3].code} == {"space"}
     assert text_edit.replacement(runs[0].child, "don't \\ go") == "don\\'t \\\\ go"
     assert text_edit.replacement(runs[1].child, "${a} `b`\n") == "\\${a} \\`b\\`\\n"
 
@@ -579,3 +614,34 @@ async def test_live_locate_reresolves_through_the_picker(monkeypatch, tmp_path):
     assert calls[-1] == "disable"
     source["path"] = "node_modules/next/dist/client/image.js"
     assert (await text_edit.live_locate({}, manager, {"nonce": "n1"})).status == "outside"
+
+
+# ── r7: the routes actually serve when the host mounts the plugin ──
+
+def test_the_routes_serve_through_the_hosts_real_mount(monkeypatch):
+    """register() through the real PluginRegistry, mounted by the real _mount_plugin_routers.
+    The host keeps ONE router per plugin and prefix and drops a second, so the text edit
+    routes must ride inside the panel data router; if they didn't, every call here 404s."""
+    from graph.plugins.registry import PluginRegistry
+    from runtime.state import STATE
+    from server.plugin_wiring import _mount_plugin_routers
+
+    monkeypatch.setattr(pkg.preflight.shutil, "which", lambda name: None)  # no CLI probe
+    registry = PluginRegistry("agent_browser", REPO / "plugins" / "agent_browser", config={})
+    pkg.register(registry)
+    prefixes = [r["prefix"] for r in registry.routers]
+    assert prefixes.count("/api/plugins/agent_browser") == 1
+    app = FastAPI()
+    monkeypatch.setattr(STATE, "fastapi_app", app, raising=False)
+    monkeypatch.setattr(STATE, "plugin_router_keys", set(), raising=False)
+    monkeypatch.setattr(STATE, "plugin_router_routes", {}, raising=False)
+    auth.install(app, bearer_token="console", federation_token="peer", fleet_token="fleet",
+                 api_key="", allowed_origins_raw="")
+    _mount_plugin_routers([{"plugin_id": "agent_browser", **r} for r in registry.routers])
+    client = TestClient(app, headers={"Authorization": "Bearer console"})
+    for route, body in (("/resolve", {}), ("/save", {"run": 0}), ("/undo", None)):
+        response = client.post(API + route, json=body)
+        assert response.status_code != 404, (route, response.text)
+        assert response.status_code in (400, 409), (route, response.status_code, response.text)
+    # …and they keep the operator gate the panel data routes carry.
+    assert client.post(API + "/undo", headers={"Authorization": "Bearer fleet"}).status_code in (401, 403)

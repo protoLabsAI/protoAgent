@@ -51,8 +51,7 @@
   font-family: var(--pl-font-mono);
 }
 
-/* Ellipsis on the label, not the button: the button keeps no overflow clip so the touch
-   overlay below can reach past it. */
+/* Truncate the label so the button doesn't clip the design system's touch overlay. */
 .turn-result__path {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -136,28 +135,5 @@
   .turn-result__compare[data-shown="after"] .turn-result__shot--before,
   .turn-result__compare[data-shown="before"] .turn-result__shot--after {
     display: none;
-  }
-}
-
-/* Touch: 44×44px tap areas on touch devices only (§6). A coarse-pointer rule, never a width
-   or phone class, so a narrow desktop window keeps the compact size; the area grows with an
-   ::after overlay so layout does not move. */
-@media (hover: none) {
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .turn-result .pl-btn,
-  .pl-dialog:has(.turn-result-confirm) .pl-dialog__foot .pl-btn {
-    position: relative;
-  }
-
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .turn-result .pl-btn::after,
-  .pl-dialog:has(.turn-result-confirm) .pl-dialog__foot .pl-btn::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
   }
 }

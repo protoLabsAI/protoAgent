@@ -53,6 +53,8 @@ log = logging.getLogger("protoagent.plugins.agent_browser")
 _MAX_NODES = 512
 _MAX_TEXT = 8192
 _MAX_ELEMENTS_PER_LINE = 16
+# Zero-width characters JSX compilers (tsc, oxc, esbuild) trim off the edges of JSX text.
+_EDGE_INVISIBLE = frozenset("\u200b\u200c\u200d\u2060\u180e\ufeff")
 # Keys that would name a file. The browser never chooses what is written.
 _PATH_KEYS = frozenset({"path", "file", "filename", "files", "root", "project", "target"})
 
@@ -357,6 +359,8 @@ def _jsx_text(s: str, start: int, end: int) -> Child | None:
     decoded, odd = _decode_entities(value)
     if odd:
         unsure = "It spells line breaks or spaces as HTML entities."
+    elif decoded and (decoded[0] in _EDGE_INVISIBLE or decoded[-1] in _EDGE_INVISIBLE):
+        unsure = "It starts or ends with an invisible character that JSX compilers may drop."
     return Child("text", value=decoded, core=core, lead=core[0] > start, trail=core[1] < end, unsure=unsure)
 
 
@@ -464,6 +468,7 @@ _REASONS = {
     "translation": "This text comes from a translation call; edit it in the translation files.",
     "component": "This text is rendered by another component; pick it inside that component.",
     "empty": "This text comes from code, not a literal in the source.",
+    "space": "This is only the spacing between elements, not text to edit.",
     "ambiguous": "This text could be more than one place in the source, so it can't be saved from here.",
     "unmatched": "The page no longer matches this line of the source; reload the Preview and pick again.",
 }
@@ -558,9 +563,18 @@ def analyze(src: str, line: int, tag: str, nodes: list[dict]) -> list[Run]:
             run.code = "ambiguous"
         else:
             run.code = next((w for w in whys if w != "empty"), whys[0] if whys else "unmatched")
+        if blank(run.text):
+            # A {" "} spacer or the whitespace between elements: nothing to edit, so Tab and
+            # first_editable skip it, and it stays byte-identical.
+            run.editable, run.code, run.reason = False, "space", ""
         if not run.editable and not run.reason:
             run.reason = _REASONS.get(run.code, _REASONS["unmatched"])
     return runs
+
+
+def blank(text: str) -> bool:
+    """Only whitespace (or nothing): spacing, not text."""
+    return not text.strip()
 
 
 # ── writing text as text ───────────────────────────────────────────────────────
@@ -598,6 +612,9 @@ def _jsx_safe(child: Child, text: str) -> bool:
     if any(c in "\t\r\n\u2028\u2029" or unicodedata.category(c) == "Cc" for c in text):
         return False
     if (child.lead and text[0] == " ") or (child.trail and text[-1] == " "):
+        return False
+    # Compilers trim zero-width characters (U+200B, U+FEFF, ...) off the edges of JSX text.
+    if text[0] in _EDGE_INVISIBLE or text[-1] in _EDGE_INVISIBLE:
         return False
     # tsc's emitter reads a "//" or "/*" in JSX text after an element as a comment and drops it.
     return "//" not in text and "/*" not in text
@@ -927,6 +944,9 @@ def build_text_edit_router(cfg: dict | None, *, manager=None, locate=None) -> AP
         except UnicodeEncodeError as exc:
             raise HTTPException(400, detail={"code": "bad_request", "reason": "The text isn't valid Unicode.",
                                              "text": new}) from exc
+        if blank(new) and new:
+            raise HTTPException(422, detail={"code": "space", "text": new, "reason": (
+                "Type some text, not only spaces; to change the spacing, edit the file in the Code pane.")})
         if not new or len(new) > _MAX_TEXT:
             raise HTTPException(422, detail={"code": "empty" if not new else "too_long", "text": new, "reason": (
                 "Type some text; to remove this text entirely, edit the file in the Code pane." if not new
