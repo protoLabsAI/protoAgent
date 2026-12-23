@@ -5794,7 +5794,7 @@ def test_register_still_contributes_everything_with_garbage_numbers(monkeypatch)
     reg = _registry({"timeout_s": "1m", "max_output": "lots", "stream_quality": "high"})
     _PKG.register(reg)
     assert {t.name for t in reg.tools} == REGISTERED_TOOLS
-    assert len(reg.routers) == 2
+    assert len(reg.routers) == 3  # the panel page, its data routes, the Preview text edit routes
 
 
 def test_a_non_numeric_max_output_never_breaks_launch_flags():

@@ -148,6 +148,14 @@ def register(registry) -> None:
     except Exception:  # noqa: BLE001
         log.exception("[agent_browser] mounting browser panel failed")
 
+    # Preview text edit (text_edit.py): save one source literal from a picked element, with
+    # one undo. Beside the panel data routes, so they ride the same operator bearer gate.
+    try:
+        from .text_edit import build_text_edit_router
+        registry.register_router(build_text_edit_router(cfg), prefix="/api/plugins/agent_browser")
+    except Exception:  # noqa: BLE001 — an add-on; the panel and tools still serve
+        log.exception("[agent_browser] mounting the preview text edit routes failed")
+
     # skills/ and workflows/ are auto-discovered (ADR 0027) — no register call.
     try:
         from .runtime import shared_session_name
