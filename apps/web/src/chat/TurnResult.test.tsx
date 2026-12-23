@@ -471,7 +471,7 @@ describe("TurnResult in the existing message view", () => {
     vi.mocked(api.fsUndoPreview).mockResolvedValue({ before: "data:image/jpeg;base64,QkVG", after: "data:image/jpeg;base64,QUZU" });
     await render(turn1);
     expect(api.fsUndoPreview).toHaveBeenCalledWith(SESSION, "t1");
-    expect(block(1)!.querySelector(".turn-result__shot--before")).not.toBeNull();
+    await act(() => vi.waitFor(() => expect(block(1)!.querySelector(".turn-result__shot--before")).not.toBeNull()));
     expect(block(1)!.querySelector(".turn-result__shot--after")).not.toBeNull();
   });
 
