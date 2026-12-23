@@ -288,7 +288,7 @@ class InterruptedTurnRecovery:
             outcome = TurnOutcome(
                 task_id=task_id, context_id=context_id, origin="background", trigger=job.id,
                 state=state, text=text if state == "completed" else "",
-                error=text if state == "failed" else "", incognito=job.origin_incognito,
+                error=text if state in ("failed", "input_required") else "", incognito=job.origin_incognito,
             )
             _handle_background_terminal(outcome, recovered=True)
 

@@ -1766,15 +1766,17 @@ def _restart_background(tmp_path, monkeypatch):
     return mgr
 
 
-@pytest.mark.parametrize("mid_tool", [False, True])
-async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, monkeypatch, mid_tool):
+@pytest.mark.parametrize("mid_tool, decision", [(False, False), (True, False), (False, True)])
+async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, monkeypatch, mid_tool, decision):
     from a2a.server.context import ServerCallContext
     from a2a.types import a2a_pb2
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.types import interrupt
 
     from a2a_impl import stores
+    from graph.decisions import DecisionStore
     from graph.middleware.request_context import current_request_metadata
     from runtime.state import STATE
     from server import a2a
@@ -1787,6 +1789,9 @@ async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, 
         prompt="go", origin_fence=["lookup"],
     )
     store.set_a2a_task_id(jid, "local-task")
+    question = "Which environment should I check?"
+    if decision:
+        monkeypatch.setattr(STATE, "decision_store", DecisionStore(tmp_path / "decisions.db"))
     steps = []
 
     def prepare(state):
@@ -1801,6 +1806,8 @@ async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, 
         assert current_request_metadata()["subagent_fence"] == ["lookup"]
         if mid_tool:
             assert state["messages"][-1].content == INTERRUPTED_TOOL_RESULT
+        if decision:
+            interrupt({"kind": "decision", "question": question, "options": ["staging", "prod"]})
         return {"messages": [AIMessage(content="found it")]}
 
     builder = StateGraph(MessagesState)
@@ -1841,9 +1848,17 @@ async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, 
         mgr.start_recovery(InterruptedTurnRecovery(), None)
         await asyncio.gather(*mgr._fire_tasks)
         assert steps == ["prepare", "answer"]
-        assert (await tasks.get("local-task", ctx)).status.state == a2a_pb2.TASK_STATE_COMPLETED
-        assert store.get(jid).status == "completed"
-        assert len(delivered) == 1 and "found it" in delivered[0]
+        task = await tasks.get("local-task", ctx)
+        job = store.get(jid)
+        assert len(delivered) == 1
+        if decision:
+            assert task.status.state == a2a_pb2.TASK_STATE_INPUT_REQUIRED
+            assert job.status == "failed" and job.error == question
+            assert question in delivered[0]
+        else:
+            assert task.status.state == a2a_pb2.TASK_STATE_COMPLETED
+            assert job.status == "completed"
+            assert "found it" in delivered[0]
         assert _drain_background_messages("chat") == []
     finally:
         stores.mark_restart_spared_tasks(())

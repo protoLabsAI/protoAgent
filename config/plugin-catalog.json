@@ -302,18 +302,46 @@
       "docs": "https://github.com/protoLabsAI/bloodbowl-plugin#readme"
     },
     {
+      "id": "ebay",
+      "name": "eBay Merchant",
+      "category": "Finance",
+      "official": true,
+      "repo": "https://github.com/protoLabsAI/ebay-plugin",
+      "tagline": "Compare sold prices, watch for deals and prepare unpublished US Seller Hub drafts. You review and publish each listing.",
+      "adds": [
+        "tool",
+        "skill",
+        "settings",
+        "secrets"
+      ],
+      "docs": "https://github.com/protoLabsAI/ebay-plugin#readme"
+    },
+    {
       "id": "inventory",
       "name": "Inventory",
       "category": "Finance",
       "official": true,
       "repo": "https://github.com/protoLabsAI/inventory-plugin",
-      "tagline": "Inventory for resellers who buy in lots and sell piece by piece: scan boxes in from your phone, QR labels and bins, prices with their evidence, listing drafts you post yourself, and profit per lot.",
+      "tagline": "Scan boxes, track stock by bin and record profit per lot. Save item photos from chat or pick stock images for listing drafts.",
       "adds": [
         "tool",
         "skill",
         "view"
       ],
       "docs": "https://github.com/protoLabsAI/inventory-plugin#readme"
+    },
+    {
+      "id": "image_assets",
+      "name": "Image Assets",
+      "category": "Media",
+      "official": true,
+      "repo": "https://github.com/protoLabsAI/protoAgent/tree/main/plugins/image_assets",
+      "tagline": "Save selected chat photos as workspace files on request. Rename, move or copy them and reuse the originals in later chats.",
+      "adds": [
+        "tool",
+        "skill"
+      ],
+      "docs": "https://agent.protolabs.studio/docs/guides/plugins"
     },
     {
       "id": "plugin-devkit",
