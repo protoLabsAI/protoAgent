@@ -166,7 +166,10 @@ async def _accept_then_wait_for_kill(base, session, custom, parked):
         segment = await ss.read_segment(store, session, OP)
         assert await ss.park_segment(store, session, generation=segment["generation"], interrupt_id=pause.id, context=OP)
         await ss.set_turn_state(store, session, 1, ss.STATE_PARKED, OP, interrupt_id=pause.id)
-    (base / "ready").write_text(f"{thread}\n{ref}", encoding="utf-8")
+    # Publish atomically: the parent kills us the moment "ready" exists, so it must never
+    # be visible empty or half written.
+    (base / "ready.tmp").write_text(f"{thread}\n{ref}", encoding="utf-8")
+    os.replace(base / "ready.tmp", base / "ready")
     await asyncio.Event().wait()  # the parent kills us with the stores still open
 
 

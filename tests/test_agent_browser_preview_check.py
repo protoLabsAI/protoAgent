@@ -194,10 +194,32 @@ class _Deadline:
             raise TimeoutError
 
 
+class _Ticks:
+    """The time module as the edit journal and the fs.changed handler see it, with a
+    monotonic_ns that advances on every read. The test orders a reload stamp before a
+    write stamp; the platform clock need not. CPython 3.12 on Windows reads
+    GetTickCount64 (~15.6 ms ticks), so the blue reload and the green write could stamp
+    the same tick and `changed_since`'s `>=` would take the old reload for the new write."""
+
+    def __init__(self):
+        self._now = 0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic_ns(self):
+        self._now += 1
+        return self._now
+
+
 async def test_missing_latest_event_cannot_reuse_a_previous_reload(app, monkeypatch):
     # No wall clock anywhere: the pre-write baseline cannot time out on a slow runner
     # (which would mark the display asleep), and the check's deadline is driven below.
     monkeypatch.setattr(pkg.preview_check, "_BEFORE_TIMEOUT", None)
+    # Nor a platform clock coarse enough to stamp the blue reload and green write alike.
+    ticks = _Ticks()
+    monkeypatch.setattr(turn_undo, "time", ticks)
+    monkeypatch.setattr(pkg.preview, "time", ticks)
     await app.write()
     assert app.page.captures == [0] and not app.manager.server.capture_unavailable
     monkeypatch.setattr(HOST, "publish", None)
