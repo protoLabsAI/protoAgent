@@ -111,7 +111,7 @@ _LOCATE = """function(items) {
   const reg = window[key] || (window[key] = new Map());
   const out = {};
   const elements = window[Symbol.for('protoagent.previewElements')];
-  for (const {key: id, path, tag, handle} of items) {
+  for (const {key: id, path, tag, handle, reveal} of items) {
     const current = handle && elements && handle.startsWith(elements.page);
     let el = current ? elements.refs.get(handle)?.deref() : reg.get(id)?.deref();
     if (!current && !reg.has(id)) {
@@ -119,6 +119,8 @@ _LOCATE = """function(items) {
       if (found && found.localName === tag) { reg.set(id, new WeakRef(found)); el = found; }
     }
     if (!el || !el.isConnected) { out[id] = null; continue; }
+    // A variation flip asks for its element in view (the only scroll a locate makes).
+    if (reveal) el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     const r = el.getBoundingClientRect();
     out[id] = (r.width || r.height) && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
       ? [r.left, r.top, r.right, r.bottom] : null;
@@ -147,7 +149,8 @@ def _locate_items(items) -> list[dict]:
         if not (isinstance(key, str) and 0 < len(key) <= 64 and isinstance(tag, str) and len(tag) <= 100
                 and _valid_path(path) and _valid_handle(item.get("handle"))):
             raise ValueError
-        clean.append({"key": key, "path": path, "tag": tag, "handle": item.get("handle")})
+        clean.append({"key": key, "path": path, "tag": tag, "handle": item.get("handle"),
+                      "reveal": item.get("reveal") is True})
     return clean
 
 
@@ -562,7 +565,8 @@ class Picker:
 
     async def locate(self, items) -> dict:
         """Current viewport rects of the picked elements (``None`` = off screen or gone).
-        Read-only on the page and cheap: no debugger, source maps or screenshot."""
+        Cheap: no debugger, source maps or screenshot. Read-only on the page except that an
+        item with ``reveal`` is scrolled into view first (a variation flip, §4.8)."""
         items = _locate_items(items)
         server = self.manager.server
         if not server or not server.running():

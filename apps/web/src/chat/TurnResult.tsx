@@ -11,6 +11,7 @@ import type { UndoConflict, UndoResult, UndoTurn } from "../lib/api";
 import {
   forgetUndoGroup,
   fullyUndone,
+  pathList,
   recordUndoGroup,
   redoRun,
   requestTurnFocus,
@@ -31,13 +32,6 @@ import "./turn-result.css";
 // view (ChatMessageView); it adds no panel, transcript or message store. Undo never merges
 // or overwrites: a file that changed after the turn refuses the whole undo, names the file,
 // and offers to undo the other files (Josh's decision 3, §7).
-
-const pathList = (paths: string[], limit = 3) => {
-  const shown = paths.slice(0, limit);
-  const rest = paths.length - shown.length;
-  if (rest > 0) return `${shown.join(", ")} and ${rest} more`;
-  return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : (shown[0] ?? "");
-};
 
 /** "`a`" / "`a` and `b`" as code runs, for the command copy. */
 function CommandList({ commands }: { commands: string[] }) {

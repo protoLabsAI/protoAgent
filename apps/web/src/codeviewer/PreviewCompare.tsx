@@ -1,8 +1,9 @@
-import { Alert, ImageThumb } from "@protolabsai/ui/data";
+import { ImageThumb } from "@protolabsai/ui/data";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { flipVariation, ORIGINAL, variantName, type VariationSet } from "../chat/variations";
+import { VariationConflict } from "../chat/VariationsRow";
 import "../chat/variations.css";
 
 // Compare (docs/design/engineer-workspace.md §4.8, Josh's decision 4): at FULL width only, the
@@ -38,14 +39,8 @@ export function PreviewCompare({ set, frames }: { set: VariationSet; frames: str
   return (
     <div className="preview-compare-wrap" data-testid="preview-compare">
       {outcome?.kind === "conflict" ? (
-        <Alert status="warning" title="Can't switch: files changed after this turn.">
-          <p className="variations-row__alert-text">Switching would overwrite that later change. Nothing was changed.</p>
-          <ul className="variations-row__conflicts" aria-label="Conflicting files">
-            {outcome.conflicts.map((c) => (
-              <li key={c.path} className="variations-row__path" title={c.reason}>{c.path}</li>
-            ))}
-          </ul>
-        </Alert>
+        // The same alert as the chat's row: the files by name, each opening in the Diff.
+        <VariationConflict set={set} conflicts={outcome.conflicts} />
       ) : null}
       <ul className="preview-compare" aria-label="Compare variations">
         {variants.map((v, i) => {

@@ -590,17 +590,28 @@ function Running({ project, state, phase, layout }: {
   const movedRef = useRef(picks.moved);
   movedRef.current = picks.moved;
   useEffect(() => { movedRef.current(); }, [stage.width, stage.height, device]);
-  // A variation flip rewrites the page's files: badges wait for a fresh measurement too.
-  useEffect(() => {
-    const onFlip = () => movedRef.current();
-    window.addEventListener(VARIATION_FLIPPED, onFlip);
-    return () => window.removeEventListener(VARIATION_FLIPPED, onFlip);
-  }, []);
-
   // Compare (§4.8, decision 4): the chat's current set as a grid of frames, at full width
   // only. Below full width the set is flipped one at a time from the chat's variations row.
   const sessionId = useSyncExternalStore(chatStore.subscribe, () => chatStore.getSnapshot().currentSessionId);
   const variations = useVariationSet(sessionId);
+
+  // A variation flip rewrites the page's files: badges wait for a fresh measurement too.
+  // When the flipped turn wrote this Preview's project, the Preview also scrolls the element
+  // the set is about (the newest pick) into view (§4.8); another project's flip only re-measures.
+  const revealRef = useRef(picks.reveal);
+  revealRef.current = picks.reveal;
+  const flipsHereRef = useRef<(turn: string) => boolean>(() => false);
+  flipsHereRef.current = (turn) =>
+    Boolean(variations && variations.turn === turn && turnProjects(variations.row).includes(project));
+  useEffect(() => {
+    const onFlip = (event: Event) => {
+      const turn = (event as CustomEvent<{ turn?: string }>).detail?.turn ?? "";
+      if (flipsHereRef.current(turn)) revealRef.current();
+      else movedRef.current();
+    };
+    window.addEventListener(VARIATION_FLIPPED, onFlip);
+    return () => window.removeEventListener(VARIATION_FLIPPED, onFlip);
+  }, []);
   const [comparing, setComparing] = useState(false);
   const frames = useComparisonFrames(
     running && layout === "full" && variations && turnProjects(variations.row).includes(project) ? variations : null,

@@ -8,7 +8,8 @@ import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
 type Point = { x: number; y: number };
 type CursorTarget = ({ handle: string } | { path: PickCursor["path"] }) & { move?: string };
 type Target = Point | CursorTarget
-  | (Point & { dx: number; dy: number }) | { picks: Array<{ key: string } & Pick<PickCursor, "handle" | "path" | "tag">> };
+  | (Point & { dx: number; dy: number })
+  | { picks: Array<{ key: string; reveal?: boolean } & Pick<PickCursor, "handle" | "path" | "tag">> };
 type Kind = "pick" | "pick-hover" | "pick-scroll" | "pick-locate";
 type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number };
 type Box = [number, number, number, number];
@@ -41,6 +42,9 @@ export const SETTLE_MS = 150;
 const LOCATE_GAP_MS = 120;
 const LOCATE_LOST_MS = 2_000;
 const DRAG_SLOP_PX = 8;
+/** After a variation flip, measurements scroll the newest pick into view for this long:
+ *  the rewritten files reach the page a little later (HMR), and the element may move. */
+export const REVEAL_MS = 2_000;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
 
 export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean) {
@@ -77,6 +81,8 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const lastPoint = useRef<Point | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const dragged = useRef(false);
+  /** Until when locates ask the page to scroll the newest pick into view (0 = no reveal). */
+  const revealUntil = useRef(0);
 
   useEffect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -120,8 +126,13 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       relocate.current = true;
       return;
     }
+    const revealing = Date.now() < revealUntil.current;
+    const last = picksRef.current.length - 1;
     const sent = send("pick-locate", {
-      picks: picksRef.current.map(p => ({ key: p.chip.id, handle: p.cursor.handle, path: p.cursor.path, tag: p.cursor.tag })),
+      picks: picksRef.current.map((p, i) => ({
+        key: p.chip.id, handle: p.cursor.handle, path: p.cursor.path, tag: p.cursor.tag,
+        ...(revealing && i === last ? { reveal: true } : {}),
+      })),
     });
     locating.current = sent ? Date.now() : 0;
   }
@@ -149,8 +160,16 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     }, SETTLE_MS);
   }
 
+  /** A variation flip rewrote the page (§4.8): bring the element it is about (the newest
+   *  pick) into view, and keep it there while the new version arrives. */
+  function reveal() {
+    revealUntil.current = Date.now() + REVEAL_MS;
+    moved();
+  }
+
   function scroll(at: Point, dx: number, dy: number) {
     if (!dx && !dy) return;
+    revealUntil.current = 0;   // the operator scrolls: never pull the page back
     send("pick-scroll", { ...at, dx, dy });
     moved();
   }
@@ -372,5 +391,5 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, count: picks.length, moved };
+  return { frame, overlay, hint, notice, count: picks.length, moved, reveal };
 }

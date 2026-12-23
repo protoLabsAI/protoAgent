@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, type PreviewServer, type PreviewState, type VariantRow } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
-import { SETTLE_MS } from "./PreviewPicks";
+import { REVEAL_MS, SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
 import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
 import { chatStore } from "../chat/chat-store";
 import { resetTurnUndoStore, useTurnUndoStore } from "../chat/turnUndo";
-import { resetVariationsStore, variationsQueryKey } from "../chat/variations";
+import { resetVariationsStore, VARIATION_FLIPPED, variationsQueryKey } from "../chat/variations";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -546,7 +546,7 @@ function stream() {
       }));
     });
   }
-  type Sent = { t: string; request: number; picks?: { key: string }[]; dx?: number; dy?: number };
+  type Sent = { t: string; request: number; picks?: { key: string; reveal?: boolean }[]; dx?: number; dy?: number };
   const sent = () => post.mock.calls.map((c) => c[0] as Sent);
   const last = (t: string) => sent().filter((m) => m.t === t).pop();
   function deliver(body: Record<string, unknown>) {
@@ -1012,6 +1012,31 @@ describe("Compare (variations, full width only)", () => {
     expect(flip).toHaveBeenCalledWith({ session, turn: "t2", variant: "a1" });
   });
 
+  it("a 409 from a cell shows the same conflict alert as the chat row and changes nothing", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { flip } = showSet();
+    flip.mockRejectedValueOnce(new ApiError(409, "Nothing was saved.", "conflict", {
+      code: "conflict", reason: "Files changed.",
+      conflicts: ["src/Hero.tsx", "src/hero.css", "src/a.ts", "src/b.ts"].map((path) => ({ path, reason: `${path} changed.` })),
+    }));
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    await flush();
+    const grid = host.querySelector("[data-testid=preview-compare]")!;
+    await act(async () => grid.querySelectorAll<HTMLButtonElement>("button.pl-thumb")[1].click());
+    await flush();
+    const alert = grid.querySelector("[data-testid=variations-conflict]")!;
+    // The title names the files (truncated like the row's), each one opens in the Diff.
+    expect(alert.textContent).toContain("Can't switch: src/Hero.tsx, src/hero.css, src/a.ts and 1 more changed after this turn.");
+    expect(alert.textContent).toContain("Nothing was changed.");
+    const paths = [...alert.querySelectorAll<HTMLButtonElement>(".variations-row__conflicts button")];
+    expect(paths.map((b) => b.textContent)).toEqual(["src/Hero.tsx", "src/hero.css", "src/a.ts", "src/b.ts"]);
+    expect(paths[0].title).toBe("src/Hero.tsx changed.");
+    // No success state: the selected cell is still the version on disk.
+    expect([...grid.querySelectorAll("button.pl-thumb")].map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+  });
+
   it.each(["original", "a1", "b2"])("hides Compare if %s lacks a picture, even with a turn after-shot", async (missing) => {
     width = 1100;
     fakeSession(stateOf(server()));
@@ -1061,6 +1086,52 @@ describe("Compare (variations, full width only)", () => {
     expect(tab().dataset.layout).toBe(layout);
     expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
     expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+  });
+
+  it.each([
+    { what: "this project's flip scrolls the picked element into view", turn: "t2", project: "app", reveal: true },
+    { what: "another project's flip only re-measures", turn: "t2", project: "web", reveal: false },
+    { what: "another turn's flip only re-measures", turn: "t1", project: "app", reveal: false },
+  ])("$what", async ({ turn, project, reveal }) => {
+    vi.useFakeTimers();
+    width = 700;   // every width flips (decision 4); only Compare is full-width
+    fakeSession(stateOf(server()));
+    showSet(project);
+    await render(<PreviewTab project="app" />);
+    await flush();
+    act(() => button("Pick").click());
+    const s = stream();
+    act(() => s.overlay.click());
+    s.reply();
+    s.locate([.1, .2, .4, .5]);   // the pick's own measurement is answered
+    expect(badge()).not.toBeNull();
+    const flipped = () => act(() => {
+      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session: "s", turn, variant: "a1" } }));
+    });
+    flipped();
+    expect(badge()).toBeNull();   // the page changed: badges wait for a fresh measurement
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+    const first = s.last("pick-locate")!;
+    expect(first.picks).toHaveLength(1);
+    expect(Boolean(first.picks![0].reveal)).toBe(reveal);
+    // The new version lands a moment later: still revealed while the window lasts…
+    s.locate([.1, .2, .4, .5], first);
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(Boolean(s.last("pick-locate")!.picks![0].reveal)).toBe(reveal);
+    // …then measurements stop scrolling the page.
+    s.locate([.1, .2, .4, .5]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(s.last("pick-locate")!.picks![0].reveal).toBeUndefined();
+    if (!reveal) return;
+    // The operator scrolling right after a flip is never pulled back.
+    s.locate([.1, .2, .4, .5]);
+    flipped();
+    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+    expect(s.last("pick-locate")!.picks![0].reveal).toBeUndefined();
   });
 
   it("has no Compare button while no set is showing", async () => {

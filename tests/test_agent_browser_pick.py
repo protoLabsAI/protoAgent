@@ -399,6 +399,12 @@ async def test_locate_reads_only_the_preview_origin(page, session):
     items = [{"key": "a1", "path": [0, 2], "tag": "button"}]
     assert (await session.locate(items))["rects"]["a1"] == [5, 6, 50, 30]
     assert '"path": [0, 2]' in page.chrome.located[-1]
+    assert '"reveal": false' in page.chrome.located[-1]
+    # A variation flip asks for its element in view; only a literal true counts.
+    await session.locate([{**items[0], "reveal": True}])
+    assert '"reveal": true' in page.chrome.located[-1]
+    await session.locate([{**items[0], "reveal": "yes"}])
+    assert '"reveal": false' in page.chrome.located[-1]
     page.chrome.origin = "https://elsewhere.test"
     assert (await session.locate(items))["rects"] == {}
     for bad in (None, [{"key": "", "path": [], "tag": "a"}], [{"key": "k", "path": [-1], "tag": "a"}]):
@@ -431,10 +437,15 @@ def test_locate_follows_the_picked_element_and_hides_it_off_screen_or_gone():
     out.push(run());
     count.at = box(10, -50);          // scrolled off the top
     out.push(run());
+    // a variation flip reveals it: scrolled into view, then measured
+    count.scrollIntoView = function (opts) { this.opts = opts; this.at = box(10, 0); };
+    out.push(locate([{key: 'p3', path: [0, 0], tag: 'button', reveal: true}])[3]);
+    out.push(count.opts.block);
     count.isConnected = false;        // React replaced it
     out.push(run());
     console.log(JSON.stringify(out));
     """
     data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
     assert data == [{"p3": [10, 10, 50, 30], "bad": None}, {"p3": [10, 60, 50, 80], "bad": None},
-                    {"p3": None, "bad": None}, {"p3": None, "bad": None}]
+                    {"p3": None, "bad": None}, {"p3": [10, 0, 50, 20]}, "nearest",
+                    {"p3": None, "bad": None}]

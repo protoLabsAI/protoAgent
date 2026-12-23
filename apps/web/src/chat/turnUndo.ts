@@ -22,6 +22,16 @@ import { showsServerResultCard } from "./server-turn-store";
 // focus move (§6) that must survive a row re-rendering after the list refetches.
 
 export const turnUndoQueryKey = (session: string) => ["fs-undo", session] as const;
+/** Every variation set of a session (variations.ts keys each set under it). */
+export const sessionVariationsKey = (session: string) => ["fs-undo-variants", session] as const;
+
+/** "a", "a and b", "a, b and c", "a, b, c and 2 more": file lists in titles and copy. */
+export const pathList = (paths: string[], limit = 3) => {
+  const shown = paths.slice(0, limit);
+  const rest = paths.length - shown.length;
+  if (rest > 0) return `${shown.join(", ")} and ${rest} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : (shown[0] ?? "");
+};
 
 export type TurnOutcome =
   | { kind: "blocked"; conflicts: UndoConflict[]; others: string[]; at: number }
@@ -284,9 +294,9 @@ export function TurnUndoFeed({ sessionId, settleKey }: { sessionId: string; sett
       return;
     }
     void qc.invalidateQueries({ queryKey: turnUndoQueryKey(sessionId) });
-    // The session's variation sets (variations.ts `sessionVariationsKey`): a turn that saved
-    // or kept variations changes the set without changing the journal row.
-    void qc.invalidateQueries({ queryKey: ["fs-undo-variants", sessionId] });
+    // The session's variation sets: a turn that saved or kept variations changes the set
+    // without changing the journal row.
+    void qc.invalidateQueries({ queryKey: sessionVariationsKey(sessionId) });
   }, [qc, sessionId, settleKey]);
   return null;
 }

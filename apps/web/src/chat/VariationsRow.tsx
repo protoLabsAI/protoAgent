@@ -5,7 +5,8 @@ import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { openDiff } from "../codeviewer/open";
-import { splitTurnPath, turnProjects } from "./turnUndo";
+import type { UndoConflict } from "../lib/api";
+import { pathList, splitTurnPath, turnProjects } from "./turnUndo";
 import {
   clearFlipOutcome,
   dismissVariations,
@@ -14,6 +15,7 @@ import {
   keepVariationMessage,
   useVariationSet,
   variantName,
+  type VariationSet,
 } from "./variations";
 import "./variations.css";
 
@@ -24,12 +26,37 @@ import "./variations.css";
 // a NORMAL chat message through the slot's existing send path (the agent keeps that version
 // with its own Undo) and is hidden on "Original". It adds no composer, transcript or store.
 
-const files = (paths: string[], limit = 3) => {
-  const shown = paths.slice(0, limit);
-  const rest = paths.length - shown.length;
-  if (rest > 0) return `${shown.join(", ")} and ${rest} more`;
-  return shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : (shown[0] ?? "");
-};
+/** A flip's 409 (nothing was written): the conflicting files, each opening in the Diff. The
+ *  chat's row and the Preview's Compare grid both show it, so the two never disagree. */
+export function VariationConflict({ set, conflicts }: {
+  set: Pick<VariationSet, "sessionId" | "turn" | "row">;
+  conflicts: UndoConflict[];
+}) {
+  const openInDiff = (display: string) => {
+    const { project, path } = splitTurnPath(set.row, display);
+    openDiff(project || turnProjects(set.row)[0] || "", path);
+  };
+  return (
+    <div className="variations-row__alert" data-testid="variations-conflict">
+      <Alert
+        status="warning"
+        title={`Can't switch: ${pathList(conflicts.map((c) => c.path))} changed after this turn.`}
+        onDismiss={() => clearFlipOutcome(set.sessionId, set.turn)}
+      >
+        <p className="variations-row__alert-text">Switching would overwrite that later change. Nothing was changed.</p>
+        <ul className="variations-row__conflicts" aria-label="Conflicting files">
+          {conflicts.map((c) => (
+            <li key={c.path}>
+              <Button size="sm" variant="ghost" title={c.reason} onClick={() => openInDiff(c.path)}>
+                <span className="variations-row__path">{c.path}</span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </Alert>
+    </div>
+  );
+}
 
 export function VariationsRow({
   sessionId,
@@ -74,11 +101,6 @@ export function VariationsRow({
     flip(event.key === "ArrowLeft" ? -1 : 1);
   };
 
-  const openInDiff = (display: string) => {
-    const { project, path } = splitTurnPath(set.row, display);
-    openDiff(project || turnProjects(set.row)[0] || "", path);
-  };
-
   return (
     <div
       className="variations-row"
@@ -119,24 +141,7 @@ export function VariationsRow({
         </div>
       </div>
       {outcome?.kind === "conflict" ? (
-        <div className="variations-row__alert" data-testid="variations-conflict">
-          <Alert
-            status="warning"
-            title={`Can't switch: ${files(outcome.conflicts.map((c) => c.path))} changed after this turn.`}
-            onDismiss={() => clearFlipOutcome(set.sessionId, set.turn)}
-          >
-            <p className="variations-row__alert-text">Switching would overwrite that later change. Nothing was changed.</p>
-            <ul className="variations-row__conflicts" aria-label="Conflicting files">
-              {outcome.conflicts.map((c) => (
-                <li key={c.path}>
-                  <Button size="sm" variant="ghost" title={c.reason} onClick={() => openInDiff(c.path)}>
-                    <span className="variations-row__path">{c.path}</span>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </Alert>
-        </div>
+        <VariationConflict set={set} conflicts={outcome.conflicts} />
       ) : outcome?.kind === "error" ? (
         <div className="variations-row__alert" data-testid="variations-error">
           <Alert status="error" title="Couldn't switch" onDismiss={() => clearFlipOutcome(set.sessionId, set.turn)}>

@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { invalidateCodePane, type ChangeBatch } from "../codeviewer/liveRefresh";
 import { api, ApiError } from "../lib/api";
 import type { UndoConflict, UndoTurn, VariantList, VariantRow } from "../lib/api";
-import { fullyUndone, turnProjects, turnUndoQueryKey, useTurnUndoStore } from "./turnUndo";
+import { fullyUndone, sessionVariationsKey, turnProjects, turnUndoQueryKey, useTurnUndoStore } from "./turnUndo";
 
 // Variations in the workspace (docs/design/engineer-workspace.md §4.8, ADR 0112 variations).
 //
@@ -19,9 +19,10 @@ import { fullyUndone, turnProjects, turnUndoQueryKey, useTurnUndoStore } from ".
 
 export const ORIGINAL = "original";
 
-export const variationsQueryKey = (session: string, turn: string) => ["fs-undo-variants", session, turn] as const;
-/** Every set of a session (TurnUndoFeed refetches them when a turn starts or settles). */
-export const sessionVariationsKey = (session: string) => ["fs-undo-variants", session] as const;
+/** One set; under turnUndo.ts `sessionVariationsKey`, which TurnUndoFeed refetches when a
+ *  turn starts or settles. */
+export const variationsQueryKey = (session: string, turn: string) => [...sessionVariationsKey(session), turn] as const;
+export { sessionVariationsKey };
 
 /** A flip refused or failed. `conflict`: the 409 — nothing was written, the files are listed. */
 export type FlipOutcome =
