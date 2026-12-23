@@ -1,0 +1,1 @@
+- **Compare a picked element in Preview.** Pick one element before asking for a change and the turn’s before and after thumbnails zoom in on it. Both show the whole page if the element disappears or you send zero or multiple picks.

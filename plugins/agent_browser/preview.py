@@ -235,6 +235,9 @@ class DevServer:
     capture_unavailable: bool = False
     # Any reported project write can stale an in-flight turn-end screenshot.
     change_version: int = 0
+    # The console carries the pick's boundary nonce into chat, even without an
+    # image. Keep only bounded locator data, scoped to this dev server run.
+    pick_targets: dict[str, dict] = field(default_factory=dict, repr=False)
 
     def running(self) -> bool:
         return self.proc.poll() is None
@@ -292,12 +295,16 @@ class PreviewManager:
                     "presets": {k: {"width": w, "height": h} for k, (w, h) in PRESETS.items()},
                     "server": srv.to_dict() if srv else None}
 
-    def number_pick(self, server: DevServer) -> int:
+    def number_pick(self, server: DevServer, nonce: str = "", target: dict | None = None) -> int:
         """Share numbering across viewports and reconnects, never across sessions."""
         with self._lock:
             if server is not self._server or not server.running():
                 raise ValueError("Preview ended during pick")
             server.picks += 1
+            if nonce and target:
+                if len(server.pick_targets) >= 256:
+                    server.pick_targets.pop(next(iter(server.pick_targets)))
+                server.pick_targets[nonce] = target
             return server.picks
 
     def on_fs_changed(self, payload: dict) -> None:
