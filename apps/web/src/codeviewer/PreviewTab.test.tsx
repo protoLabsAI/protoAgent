@@ -3,12 +3,17 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
+import { api, ApiError, type PreviewServer, type PreviewState, type VariantRow } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
-import { SETTLE_MS } from "./PreviewPicks";
+import { REVEAL_MS, SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
 import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
+import { chatStore } from "../chat/chat-store";
+import { removePicks } from "../chat/pickAttachments";
+import { recordTurnPicks, resetTurnPicks } from "../chat/turnPicks";
+import { resetTurnUndoStore, useTurnUndoStore } from "../chat/turnUndo";
+import { resetVariationsStore, VARIATION_FLIPPED, variationsQueryKey } from "../chat/variations";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -543,7 +548,7 @@ function stream() {
       }));
     });
   }
-  type Sent = { t: string; request: number; picks?: { key: string }[]; dx?: number; dy?: number };
+  type Sent = { t: string; request: number; picks?: { key: string; reveal?: boolean }[]; dx?: number; dy?: number };
   const sent = () => post.mock.calls.map((c) => c[0] as Sent);
   const last = (t: string) => sent().filter((m) => m.t === t).pop();
   function deliver(body: Record<string, unknown>) {
@@ -945,6 +950,336 @@ describe("session recovery", () => {
     expect(host.textContent).toContain("Preview needs the Browser plugin");
     await advance(1_000);
     expect(tab().dataset.phase).toBe("running");
+  });
+});
+
+describe("Compare (variations, full width only)", () => {
+  const variants = (): VariantRow[] => [
+    { id: "original", label: "Original", at: 1, active: false, paths: ["src/Hero.tsx"] },
+    { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"], screenshot: "data:image/jpeg;base64,QTE=" },
+    { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"], screenshot: "data:image/jpeg;base64,QjI=" },
+  ];
+
+  function showSet(project: string | null = "app", paths = ["src/Hero.tsx"]) {
+    resetTurnUndoStore();
+    resetVariationsStore();
+    const session = chatStore.createSession().id;
+    expect(chatStore.getSnapshot().currentSessionId).toBe(session);
+    useTurnUndoStore.setState({ rows: { [session]: [{
+      turn: "t2", task: null, preview: true, at: 200, project, paths, not_undoable: [],
+      changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [], redoable: false,
+    }] } });
+    const entries = variants();
+    if (!project) entries[0].screenshot = "data:image/jpeg;base64,QkVGT1JF";
+    vi.spyOn(api, "fsVariants").mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: entries, not_included: [] });
+    vi.spyOn(api, "fsUndoPreview").mockResolvedValue({ before: "data:image/jpeg;base64,QkVGT1JF", after: null });
+    const flip = vi.spyOn(api, "fsVariantSwitch").mockResolvedValue({ variant: "a1", written: ["src/Hero.tsx"], not_included: [], message: "" });
+    return { session, flip };
+  }
+
+  afterEach(() => act(() => {
+    resetTurnUndoStore();
+    resetVariationsStore();
+  }));
+
+  it("at full width shows every version as a labelled frame; selected and focus differ; a cell flips", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session, flip } = showSet();
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("full");
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+
+    const toggle = host.querySelector<HTMLButtonElement>("[data-testid=preview-compare-toggle]")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    const grid = host.querySelector("[data-testid=preview-compare]")!;
+    const cells = [...grid.querySelectorAll<HTMLButtonElement>("button.pl-thumb")];
+    // The count is the list's (Original + saved), each labelled "n · name".
+    expect(cells.map((c) => c.getAttribute("aria-label"))).toEqual(["1 · Original", "2 · Bigger call to action", "3 · Tighter hierarchy"]);
+    expect(cells.map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+    expect(cells[2].classList.contains("pl-thumb--selected")).toBe(true);
+    // Original's frame is the turn's pre-turn shot.
+    expect(cells.map(c => c.querySelector("img")?.getAttribute("src"))).toEqual([
+      "data:image/jpeg;base64,QkVGT1JF", "data:image/jpeg;base64,QTE=", "data:image/jpeg;base64,QjI=",
+    ]);
+    // The live page stays mounted behind the grid.
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(true);
+
+    await act(async () => cells[1].click());
+    await flush();
+    expect(flip).toHaveBeenCalledWith({ session, turn: "t2", variant: "a1" });
+  });
+
+  it("a 409 from a cell shows the same conflict alert as the chat row and changes nothing", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { flip } = showSet();
+    flip.mockRejectedValueOnce(new ApiError(409, "Nothing was saved.", "conflict", {
+      code: "conflict", reason: "Files changed.",
+      conflicts: ["src/Hero.tsx", "src/hero.css", "src/a.ts", "src/b.ts"].map((path) => ({ path, reason: `${path} changed.` })),
+    }));
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    await flush();
+    const grid = host.querySelector("[data-testid=preview-compare]")!;
+    await act(async () => grid.querySelectorAll<HTMLButtonElement>("button.pl-thumb")[1].click());
+    await flush();
+    const alert = grid.querySelector("[data-testid=variations-conflict]")!;
+    // The title names the files (truncated like the row's), each one opens in the Diff.
+    expect(alert.textContent).toContain("Can't switch: src/Hero.tsx, src/hero.css, src/a.ts and 1 more changed after this turn.");
+    expect(alert.textContent).toContain("Nothing was changed.");
+    const paths = [...alert.querySelectorAll<HTMLButtonElement>(".variations-row__conflicts button")];
+    expect(paths.map((b) => b.textContent)).toEqual(["src/Hero.tsx", "src/hero.css", "src/a.ts", "src/b.ts"]);
+    expect(paths[0].title).toBe("src/Hero.tsx changed.");
+    // No success state: the selected cell is still the version on disk.
+    expect([...grid.querySelectorAll("button.pl-thumb")].map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+  });
+
+  it.each(["original", "a1", "b2"])("hides Compare if %s lacks a picture, even with a turn after-shot", async (missing) => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session } = showSet();
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    const entries = variants().map(v => v.id === missing ? { ...v, screenshot: undefined } : v);
+    vi.mocked(api.fsVariants).mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: entries, not_included: [] });
+    vi.mocked(api.fsUndoPreview).mockResolvedValue({
+      before: missing === "original" ? null : "data:image/jpeg;base64,QkVGT1JF", after: "data:image/jpeg;base64,QUZURVI=",
+    });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: variationsQueryKey(session, "t2") });
+      await client.invalidateQueries({ queryKey: ["fs-undo-preview", session, "t2"] });
+    });
+    await flush();
+    expect(hasButton("Compare")).toBe(false);
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(false);
+  });
+
+  it.each([
+    { project: "web", paths: ["src/Hero.tsx"] },
+    { project: null, paths: ["web/src/Hero.tsx", "api/index.ts"] },
+    { project: null, paths: ["Hero.tsx"] },
+  ])("closes Compare when the turn no longer includes the Preview project ($paths)", async ({ project, paths }) => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session } = showSet(null, ["web/index.ts", "app/src/Hero.tsx"]);
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    expect(host.querySelector("[data-testid=preview-compare]")).not.toBeNull();
+
+    // Journal updates can change project membership while the variation list is cached.
+    const row = useTurnUndoStore.getState().rows[session]![0];
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [{ ...row, project, paths }] } }));
+    expect(hasButton("Compare")).toBe(false);
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(false);
+  });
+
+  it.each([[700, "compact"], [360, "phone"]])("is hidden at %ipx (%s): flip from the chat row instead", async (w, layout) => {
+    width = w;
+    fakeSession(stateOf(server()));
+    showSet();
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe(layout);
+    expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+  });
+
+  it("has no Compare button while no set is showing", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    resetTurnUndoStore();
+    await render(<PreviewTab project="app" />);
+    expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
+  });
+});
+
+describe("a variation flip scrolls to the element its turn was about", () => {
+  const row = (turn: string, task: string | null, at: number) => ({
+    turn, task, preview: true, at, project: "app", paths: ["src/Hero.tsx"], not_undoable: [],
+    changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [] as string[], redoable: false,
+  });
+  const list = (turn: string) => ({
+    turn, active: "b2", max: 4, not_included: [],
+    variants: [
+      { id: "original", label: "Original", at: 1, active: false, paths: ["src/Hero.tsx"] },
+      { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"] },
+      { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"] },
+    ] as VariantRow[],
+  });
+  type Stream = ReturnType<typeof stream>;
+  type Item = { key: string; reveal?: boolean; page?: string; path?: unknown[] };
+
+  let session = "";
+  beforeEach(() => {
+    vi.useFakeTimers();
+    width = 700;   // every width flips (decision 4); only Compare is full-width
+    resetTurnUndoStore();
+    resetVariationsStore();
+    resetTurnPicks();
+    session = chatStore.createSession().id;
+    vi.spyOn(api, "fsVariants").mockImplementation(async (_s, turn) => list(turn));
+  });
+  afterEach(() => act(() => {
+    resetTurnUndoStore();
+    resetVariationsStore();
+    resetTurnPicks();
+  }));
+
+  async function open(rows: ReturnType<typeof row>[]) {
+    fakeSession(stateOf(server()));
+    act(() => useTurnUndoStore.setState({ rows: { [session]: rows } }));
+    await render(<PreviewTab project="app" />);
+    await flush();
+    act(() => button("Pick").click());
+    return stream();
+  }
+  /** Pick the element at DOM path `path` on `page` (a draft pick, as the operator does). */
+  function pickAt(s: Stream, path: number[], page = "/") {
+    act(() => s.overlay.click());
+    s.reply({ cursor: { ...s.cursor, path, page } });
+  }
+  /** Send the message: what ChatSessionSlot.runTurn does when the turn's task id arrives. */
+  function send(task: string) {
+    const draft = useCodeViewer.getState().picks.get(session) ?? [];
+    act(() => {
+      recordTurnPicks(session, task, draft);
+      removePicks(session, draft);
+    });
+  }
+  async function flip(turn: string) {
+    act(() => {
+      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session, turn, variant: "a1" } }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+  }
+  const lastLocate = (s: Stream) => s.last("pick-locate")?.picks as Item[] | undefined;
+  const revealed = (s: Stream) => lastLocate(s)?.filter((p) => p.reveal) ?? [];
+  const locates = (s: Stream) => s.sent().filter((m) => m.t === "pick-locate").length;
+
+  it("scrolls to the pick the message was sent with, on the page it was picked on", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2], "/pricing?plan=pro");
+    const sent = useCodeViewer.getState().picks.get(session)![0];
+    send("task-2");
+    expect(useCodeViewer.getState().picks.get(session) ?? []).toEqual([]);   // the draft is empty
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    expect(lastLocate(s)).toEqual([{
+      key: sent.chip.id, handle: undefined, path: [4, 2], tag: "button", page: "/pricing?plan=pro", reveal: true,
+    }]);
+    // The new version lands a moment later: still revealed while the window lasts…
+    s.locate([.1, .2, .4, .5]);
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(revealed(s)).toHaveLength(1);
+    // …then measurements stop (no draft pick left to measure).
+    s.locate([.1, .2, .4, .5]);
+    const count = s.sent().filter((m) => m.t === "pick-locate").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
+    s.deliver({ t: "frame" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(s.sent().filter((m) => m.t === "pick-locate")).toHaveLength(count);
+    // Flipping never reloads the page.
+    expect(s.sent().some((m) => m.t === "reload")).toBe(false);
+  });
+
+  it("ignores a different pick in the draft", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    const sent = useCodeViewer.getState().picks.get(session)![0];
+    send("task-2");
+    pickAt(s, [0]);   // an unrelated pick (the page's h1) now sits in the message box
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    const items = lastLocate(s)!;
+    expect(items.map((p) => [p.path, Boolean(p.reveal)])).toEqual([[[0], false], [[4, 2], true]]);
+    expect(revealed(s)[0].key).toBe(sent.chip.id);
+  });
+
+  it.each([
+    { what: "the turn had no pick", task: "task-2", record: false },
+    { what: "the turn has no task id (journaled before it was recorded)", task: null, record: true },
+    { what: "the pick was sent from another device or before a reload", task: "task-2", record: false },
+  ])("does not scroll when $what", async ({ task, record }) => {
+    const s = await open([row("t2", task, 200)]);
+    pickAt(s, [4, 2]);
+    if (record) send("task-2");
+    else act(() => removePicks(session, useCodeViewer.getState().picks.get(session) ?? []));
+    pickAt(s, [0]);   // a draft pick never stands in for the turn's
+    s.locate([.1, .2, .4, .5]);
+    await flip("t2");
+    expect(lastLocate(s)!.map((p) => p.path)).toEqual([[0]]);
+    expect(revealed(s)).toEqual([]);
+  });
+
+  it("does not scroll for a pick made in another project's Preview", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    const draft = useCodeViewer.getState().picks.get(session)!;
+    act(() => {
+      recordTurnPicks(session, "task-2", draft.map((p) => ({ ...p, project: "web" })));
+      removePicks(session, draft);
+    });
+    const before = locates(s);
+    await flip("t2");
+    expect(locates(s)).toBe(before);   // nothing to measure, nothing to reveal
+  });
+
+  it("does not scroll for another project's or another turn's flip", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    send("task-2");
+    const before = locates(s);
+    await flip("t1");
+    expect(locates(s)).toBe(before);
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [{ ...row("t2", "task-2", 200), project: "web" }] } }));
+    await flip("t2");
+    expect(locates(s)).toBe(before);
+  });
+
+  it("two variation sets in one chat each scroll to their own pick", async () => {
+    const s = await open([row("t1", "task-1", 100)]);
+    pickAt(s, [1, 1]);
+    const first = useCodeViewer.getState().picks.get(session)![0].chip.id;
+    send("task-1");
+    // A later turn, with its own pick, shows a second set.
+    pickAt(s, [7]);
+    const second = useCodeViewer.getState().picks.get(session)![0].chip.id;
+    send("task-2");
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [row("t1", "task-1", 100), row("t2", "task-2", 200)] } }));
+    await flush();
+    s.locate([.1, .2, .4, .5]);   // the second pick's own measurement is answered
+    await flip("t2");
+    expect(revealed(s).map((p) => p.key)).toEqual([second]);
+    // Undo the later turn: the earlier set shows again and flips to its own element.
+    s.locate([.1, .2, .4, .5]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_MS); });
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [
+      row("t1", "task-1", 100), { ...row("t2", "task-2", 200), undone_paths: ["src/Hero.tsx"] },
+    ] } }));
+    await flush();
+    await flip("t1");
+    expect(revealed(s).map((p) => p.key)).toEqual([first]);
+  });
+
+  it("stops when the operator scrolls right after a flip", async () => {
+    const s = await open([row("t2", "task-2", 200)]);
+    pickAt(s, [4, 2]);
+    send("task-2");
+    pickAt(s, [0]);
+    s.locate([.1, .2, .4, .5]);
+    act(() => {
+      window.dispatchEvent(new CustomEvent(VARIATION_FLIPPED, { detail: { session, turn: "t2", variant: "a1" } }));
+    });
+    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); });
+    expect(revealed(s)).toEqual([]);
   });
 });
 

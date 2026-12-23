@@ -4,11 +4,13 @@ import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, typ
 import { chatStore } from "../chat/chat-store";
 import { togglePick, useDraftPicks, type DraftPick, type PickCursor, type PickReply } from "../chat/pickAttachments";
 import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
+import type { PickLocator } from "../chat/turnPicks";
 
 type Point = { x: number; y: number };
 type CursorTarget = ({ handle: string } | { path: PickCursor["path"] }) & { move?: string };
 type Target = Point | CursorTarget
-  | (Point & { dx: number; dy: number }) | { picks: Array<{ key: string } & Pick<PickCursor, "handle" | "path" | "tag">> };
+  | (Point & { dx: number; dy: number })
+  | { picks: Array<{ key: string; reveal?: boolean; page?: string } & Pick<PickCursor, "handle" | "path" | "tag">> };
 type Kind = "pick" | "pick-hover" | "pick-scroll" | "pick-locate";
 type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number };
 type Box = [number, number, number, number];
@@ -41,6 +43,9 @@ export const SETTLE_MS = 150;
 const LOCATE_GAP_MS = 120;
 const LOCATE_LOST_MS = 2_000;
 const DRAG_SLOP_PX = 8;
+/** After a variation flip, measurements scroll the turn's pick into view for this long:
+ *  the rewritten files reach the page a little later (HMR), and the element may move. */
+export const REVEAL_MS = 2_000;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
 
 export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean) {
@@ -77,6 +82,9 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const lastPoint = useRef<Point | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const dragged = useRef(false);
+  /** Until when locates ask the page to scroll `revealTarget` into view (0 = no reveal). */
+  const revealUntil = useRef(0);
+  const revealTarget = useRef<PickLocator | null>(null);
 
   useEffect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -115,14 +123,24 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
 
   /** Measure every badge's element again (live: one in flight, then a short gap). */
   function locate() {
-    if (!picksRef.current.length) return;
+    const target = Date.now() < revealUntil.current ? revealTarget.current : null;
+    if (!picksRef.current.length && !target) return;
     if ((locating.current && Date.now() - locating.current < LOCATE_LOST_MS) || locateTimer.current) {
       relocate.current = true;
       return;
     }
-    const sent = send("pick-locate", {
-      picks: picksRef.current.map(p => ({ key: p.chip.id, handle: p.cursor.handle, path: p.cursor.path, tag: p.cursor.tag })),
-    });
+    const items: Array<{ key: string; reveal?: boolean; page?: string } & Pick<PickCursor, "handle" | "path" | "tag">> =
+      picksRef.current.map(p => ({ key: p.chip.id, handle: p.cursor.handle, path: p.cursor.path, tag: p.cursor.tag }));
+    if (target) {
+      // The turn's own pick (never a draft pick). The page scrolls only on the page it was
+      // picked on, only when the element is out of view, and not when it is gone.
+      const { key, handle, path, tag, page } = target;
+      const reveal = { key, handle, path, tag, page, reveal: true };
+      const at = items.findIndex(i => i.key === key);
+      if (at >= 0) items[at] = reveal;
+      else items.push(reveal);
+    }
+    const sent = send("pick-locate", { picks: items });
     locating.current = sent ? Date.now() : 0;
   }
 
@@ -149,8 +167,18 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     }, SETTLE_MS);
   }
 
+  /** A variation flip rewrote the page (§4.8): bring the element the flipped turn was about
+   *  (its first sent pick, turnPicks.ts) into view while the new version arrives. No
+   *  locator (the turn had no pick, or it was sent elsewhere): only measure the badges again. */
+  function reveal(target: PickLocator | null) {
+    revealTarget.current = target;
+    revealUntil.current = target ? Date.now() + REVEAL_MS : 0;
+    moved();
+  }
+
   function scroll(at: Point, dx: number, dy: number) {
     if (!dx && !dy) return;
+    revealUntil.current = 0;   // the operator scrolls: never pull the page back
     send("pick-scroll", { ...at, dx, dy });
     moved();
   }
@@ -372,5 +400,5 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, count: picks.length, moved };
+  return { frame, overlay, hint, notice, count: picks.length, moved, reveal };
 }

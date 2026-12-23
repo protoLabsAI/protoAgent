@@ -18,16 +18,21 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@protolabsai/ui/menu";
 import { Tooltip, useToast } from "@protolabsai/ui/overlays";
 import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
+import { Check, Columns3, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 
 import { onChatReady } from "../app/chatSlashPalette";
 import { navigate } from "../app/palette/nav";
 import { PluginView } from "../app/PluginView";
+import { chatStore } from "../chat/chat-store";
 import { prefillChatDraft } from "../chat/slashDispatch";
+import { turnPick, type PickLocator } from "../chat/turnPicks";
+import { turnProjects } from "../chat/turnUndo";
+import { useVariationSet, VARIATION_FLIPPED } from "../chat/variations";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { useUI } from "../state/uiStore";
+import { PreviewCompare, useComparisonFrames } from "./PreviewCompare";
 import { usePreviewPicks } from "./PreviewPicks";
 import { markRetryRefused, useCodeViewer } from "./store";
 
@@ -542,6 +547,7 @@ function Running({ project, state, phase, layout }: {
   const pickButton = useRef<HTMLButtonElement | null>(null);
   function togglePickMode(event: MouseEvent<HTMLButtonElement>) {
     pickButton.current = event.currentTarget;
+    if (!picking) setComparing(false); // picking needs the live page, not the grid
     setPick(!picking);
   }
 
@@ -585,6 +591,37 @@ function Running({ project, state, phase, layout }: {
   const movedRef = useRef(picks.moved);
   movedRef.current = picks.moved;
   useEffect(() => { movedRef.current(); }, [stage.width, stage.height, device]);
+  // Compare (§4.8, decision 4): the chat's current set as a grid of frames, at full width
+  // only. Below full width the set is flipped one at a time from the chat's variations row.
+  const sessionId = useSyncExternalStore(chatStore.subscribe, () => chatStore.getSnapshot().currentSessionId);
+  const variations = useVariationSet(sessionId);
+
+  // A variation flip rewrites the page's files: badges wait for a fresh measurement too.
+  // When the flipped turn wrote this Preview's project, the Preview also scrolls the element
+  // that turn was about (the first pick its message was sent with, paired by the turn's task
+  // id: turnPicks.ts) into view (§4.8). No such pick, or one from another project's Preview:
+  // only re-measure. Draft picks never count.
+  const revealRef = useRef(picks.reveal);
+  revealRef.current = picks.reveal;
+  const flipTargetRef = useRef<(turn: string) => PickLocator | null>(() => null);
+  flipTargetRef.current = (turn) => {
+    if (!variations || variations.turn !== turn || !turnProjects(variations.row).includes(project)) return null;
+    const target = turnPick(variations.sessionId, variations.row.task);
+    return target && (!target.project || target.project === project) ? target : null;
+  };
+  useEffect(() => {
+    const onFlip = (event: Event) => {
+      const turn = (event as CustomEvent<{ turn?: string }>).detail?.turn ?? "";
+      revealRef.current(flipTargetRef.current(turn));
+    };
+    window.addEventListener(VARIATION_FLIPPED, onFlip);
+    return () => window.removeEventListener(VARIATION_FLIPPED, onFlip);
+  }, []);
+  const [comparing, setComparing] = useState(false);
+  const frames = useComparisonFrames(
+    running && layout === "full" && variations && turnProjects(variations.row).includes(project) ? variations : null,
+  );
+  const showCompare = frames !== null && comparing;
 
   function backToMessage() {
     setPick(false);
@@ -651,6 +688,17 @@ function Running({ project, state, phase, layout }: {
               </Button>
             </Tooltip>
           )}
+          {frames ? (
+            <Button size="sm" variant="ghost" aria-pressed={comparing} className="preview-tab__compare-toggle"
+              data-testid="preview-compare-toggle"
+              onClick={() => {
+                if (!comparing && picking) setPick(false);
+                setComparing(!comparing);
+              }}>
+              <Columns3 size={14} aria-hidden />
+              Compare
+            </Button>
+          ) : null}
         </div>
       ) : (
         <div className="preview-tab__status" role="status" data-testid="preview-loading-status">
@@ -665,7 +713,8 @@ function Running({ project, state, phase, layout }: {
       ) : null}
       <div className="preview-tab__live" aria-live="polite">{announce}</div>
       <div aria-live="polite" className={picks.notice ? "preview-picks__notice" : "preview-tab__live"}>{picks.notice}</div>
-      <div ref={stageRef} className={`preview-tab__stage${preset ? " preview-tab__stage--device" : ""}`}>
+      {showCompare && variations ? <PreviewCompare set={variations} frames={frames} /> : null}
+      <div ref={stageRef} hidden={showCompare} className={`preview-tab__stage${preset ? " preview-tab__stage--device" : ""}`}>
         <div ref={picks.frame} className="preview-tab__frame" style={fit && fit.width ? { width: fit.width } : undefined}>
           <InlineFrameCard
             title={title}

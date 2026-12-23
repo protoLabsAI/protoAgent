@@ -9,6 +9,7 @@ import { ChatTranscript } from "./ChatTranscript";
 import { quoteEntry, replyContext, replyToHomeEntry } from "./homeReply";
 import { useCodeViewer } from "../codeviewer/store";
 import { togglePick } from "./pickAttachments";
+import { turnPick, turnPicks } from "./turnPicks";
 import { notePickBaseline, SEND_CHECK_MS } from "./pickStamps";
 import { loadDraftContext } from "./scratchState";
 
@@ -243,6 +244,26 @@ it("sends a pick whose file changed right before Send as approximate, in the chi
   expect(stream).toHaveBeenCalledTimes(1);
   expect(stream.mock.calls[0][0]).toContain("Pick 1 (approximate line 42)");
   expect(stream.mock.calls[0][0]).not.toContain("exact line");
+});
+
+it("ties the sent picks to the turn's task id, not the draft (a variation flip's element)", async () => {
+  vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
+    callbacks?.onTaskId?.("task-9");
+    callbacks?.onDone?.();
+  });
+  act(() => { pick(4, "src/Hero.tsx"); pick(1, "src/Hero.tsx"); });
+  const [first, second] = useCodeViewer.getState().picks.get(sessionId)!;
+  await send("Two versions of this");
+  expect(useCodeViewer.getState().picks.get(sessionId) ?? []).toEqual([]);
+  expect(turnPicks(sessionId, "task-9")).toEqual([
+    { key: first.chip.id, project: "app", path: [4], tag: "button" },
+    { key: second.chip.id, project: "app", path: [1], tag: "button" },
+  ]);
+  expect(turnPick(sessionId, "task-9")?.key).toBe(first.chip.id);
+  // A later pick in the draft changes nothing about that turn.
+  act(() => pick(2, "src/Hero.tsx"));
+  expect(turnPick(sessionId, "task-9")?.key).toBe(first.chip.id);
+  expect(turnPick(sessionId, "other-task")).toBeNull();
 });
 
 it("keeps an unchanged picked file exact at Send", async () => {

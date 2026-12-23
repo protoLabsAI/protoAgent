@@ -92,7 +92,7 @@ class Chrome:
         elif cmd == "Runtime.callFunctionOn":
             value = {"identity": ["link"], "tag": "a", "handle": f"page-{self.reloads}", "text": self.text if params["objectId"] == "1" else "other",
                      "styles": {"color": "rgb(1, 2, 3)", "margin": "x" * 500, "other": "ignore"},
-                     "rect": [10, 10, 50, 30], "owners": self.owners}
+                     "rect": [10, 10, 50, 30], "owners": self.owners, "page": "/docs?x=1"}
             result = {"result": {"value": value}}
         elif cmd == "Page.captureScreenshot":
             if self.capture_error:
@@ -238,6 +238,7 @@ async def test_uncertain_location_reloads_once_then_requires_both_checks_and_sam
     assert result["reloaded"] and page.chrome.reloads == 1
     if reload_case == "fresh":
         assert (result["original_handle"], result["cursor"]["handle"]) == ("page-0", "page-1")
+        assert result["cursor"]["page"] == "/docs?x=1"   # where it was picked: a flip reveals it only there
     assert result["line_status"] == ("exact" if reload_case == "fresh" else "approximate")
 
 
@@ -399,6 +400,16 @@ async def test_locate_reads_only_the_preview_origin(page, session):
     items = [{"key": "a1", "path": [0, 2], "tag": "button"}]
     assert (await session.locate(items))["rects"]["a1"] == [5, 6, 50, 30]
     assert '"path": [0, 2]' in page.chrome.located[-1]
+    assert '"reveal": false' in page.chrome.located[-1]
+    # A variation flip asks for its element in view; only a literal true counts.
+    await session.locate([{**items[0], "reveal": True}])
+    assert '"reveal": true' in page.chrome.located[-1]
+    await session.locate([{**items[0], "reveal": "yes"}])
+    assert '"reveal": false' in page.chrome.located[-1]
+    await session.locate([{**items[0], "reveal": True, "page": "/settings?tab=2"}])
+    assert '"page": "/settings?tab=2"' in page.chrome.located[-1]
+    with pytest.raises(ValueError):
+        await session.locate([{**items[0], "page": 7}])
     page.chrome.origin = "https://elsewhere.test"
     assert (await session.locate(items))["rects"] == {}
     for bad in (None, [{"key": "", "path": [], "tag": "a"}], [{"key": "k", "path": [-1], "tag": "a"}]):
@@ -412,7 +423,7 @@ def test_locate_follows_the_picked_element_and_hides_it_off_screen_or_gone():
     if not node:
         pytest.skip("node not on PATH")
     script = """
-    const innerWidth = 300, innerHeight = 200, location = {origin: 'http://localhost:5173'};
+    const innerWidth = 300, innerHeight = 200, location = {origin: 'http://localhost:5173', pathname: '/', search: ''};
     globalThis.window = globalThis;
     const box = (left, top) => ({left, top, right: left + 40, bottom: top + 20, width: 40, height: 20});
     const make = (localName) => ({localName, isConnected: true, children: [], at: box(10, 10),
@@ -431,10 +442,24 @@ def test_locate_follows_the_picked_element_and_hides_it_off_screen_or_gone():
     out.push(run());
     count.at = box(10, -50);          // scrolled off the top
     out.push(run());
+    // a variation flip reveals it: an element already in view never moves; one out of view
+    // never on another page (or with no page), then scrolled into view on its own page
+    count.scrollIntoView = function (opts) { this.opts = opts; this.at = box(10, 0); };
+    const offTop = count.at;
+    count.at = box(10, 60);
+    out.push(locate([{key: 'p3', path: [0, 0], tag: 'button', reveal: true, page: '/'}])[3]);
+    out.push(count.opts ?? 'not scrolled');
+    count.at = offTop;
+    out.push(locate([{key: 'p3', path: [0, 0], tag: 'button', reveal: true, page: '/other'}])[3]);
+    out.push(locate([{key: 'p3', path: [0, 0], tag: 'button', reveal: true}])[3]);
+    out.push(locate([{key: 'p3', path: [0, 0], tag: 'button', reveal: true, page: '/'}])[3]);
+    out.push(count.opts.block);
     count.isConnected = false;        // React replaced it
     out.push(run());
     console.log(JSON.stringify(out));
     """
     data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
     assert data == [{"p3": [10, 10, 50, 30], "bad": None}, {"p3": [10, 60, 50, 80], "bad": None},
-                    {"p3": None, "bad": None}, {"p3": None, "bad": None}]
+                    {"p3": None, "bad": None}, {"p3": [10, 60, 50, 80]}, "not scrolled",
+                    {"p3": None}, {"p3": None}, {"p3": [10, 0, 50, 20]}, "nearest",
+                    {"p3": None, "bad": None}]

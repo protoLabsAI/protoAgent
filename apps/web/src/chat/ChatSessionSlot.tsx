@@ -52,9 +52,12 @@ import { ChatStatusRail } from "./ChatStatusRail";
 import { GoalRunStrip } from "./GoalRunStrip";
 import { DirectiveWorkRequest } from "./DirectiveStrip";
 import { messageId } from "./messageId";
+import { useCodePaneEnabled } from "../codeviewer/enabled";
 import { openCode } from "../codeviewer/open";
 import { removePicks, useDraftPicks } from "./pickAttachments";
+import { VariationsRow } from "./VariationsRow";
 import { freshPickLines } from "./pickStamps";
+import { recordTurnPicks } from "./turnPicks";
 import { sentAttachments } from "./imageThumbnails";
 import { readyNativeAttachments, readyNativeImages, useAttachments } from "./useAttachments";
 import { useSlashAutocomplete } from "./useSlashAutocomplete";
@@ -1157,6 +1160,8 @@ export function ChatSessionSlot({
       attachments?: ChatMessage["attachments"];
       hidden?: boolean;
       sendAs?: string;
+      /** Keep the exact Preview request for checkpoint matching and Regenerate. */
+      retainSendAs?: boolean;
       // What this turn looks like in a chat rebuilt from durable server state (ADR 0104) —
       // it has no cached thumbnails, so a send with inline image previews passes a display
       // that still NAMES the images here. Falls back to `content` (when it differs from the
@@ -1198,7 +1203,7 @@ export function ChatSessionSlot({
       role: "user",
       content,
       ...(continuationContext ? { continuationContext } : {}),
-      ...(opts.picks?.length ? { pickText: sent } : {}),
+      ...(opts.picks?.length || opts.retainSendAs ? { pickText: sent } : {}),
       createdAt: Date.now(),
       status: "done",
       ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
@@ -1222,7 +1227,8 @@ export function ChatSessionSlot({
       status: "streaming",
     };
 
-    setDraft("");
+    // send() already cleared the submitted draft before checking picks. Other turns
+    // (and edits made during that check) leave the current composer alone.
     setStatusMessage("submitted");
     // Build off the live store snapshot, not the render-closure `messages` — a
     // regenerate trims the thread in the store then calls runTurn in the same tick
@@ -1415,6 +1421,9 @@ export function ChatSessionSlot({
       await api.streamChat(sent, session.id, {
         signal: controller.signal,
         onTaskId: (id) => {
+          // The picks leave the draft but stay tied to this turn (turnPicks.ts), so a later
+          // variation flip knows which element the turn was about.
+          if (id && opts.picks?.length) recordTurnPicks(session.id, id, opts.picks);
           if (id && !turnTaskId && opts.picks) removePicks(session.id, opts.picks);
           turnTaskId = id;
           setTaskId(id);
@@ -2071,6 +2080,17 @@ export function ChatSessionSlot({
   // components can't evict another's. Created once per slot (the slot outlives individual turns).
   const [componentFrameRegistry] = useState(() => createFrameRegistry());
 
+  // "Use this" on the variations row (§4.8): a normal, visible turn through the slot's send
+  // path (keep this version, remove the others); focus then moves to the message box (§6).
+  // Mounted only where the transcript's undo journal feed is (code pane on, not Home): the
+  // set comes from that journal, and the routes 404 with the pane off.
+  const variationsOn = useCodePaneEnabled() && !home;
+  const sendVariationChoice = useLatestCallback(({ display, sendAs }: { display: string; sendAs: string }) => {
+    if (!session || artifactIsBusy() || signedOut || noModel) return;
+    void runTurn(display, { sendAs, retainSendAs: true });
+    textareaRef.current?.focus();
+  });
+
   const transcriptHandlesDecision = hasDecisionTranscript(hitl, messages);
 
   if (!session) return null;
@@ -2228,6 +2248,12 @@ export function ChatSessionSlot({
             </Button>
           </Callout>
         )}
+        {/* The variations row (engineer workspace §4.8): directly above the existing
+            composer, where picks sit, only while the agent shows a set. "Use this" is a
+            normal turn through runTurn (the same path the artifact bridge uses). */}
+        {variationsOn ? (
+          <VariationsRow sessionId={sessionId} busy={artifactIsBusy() || signedOut || noModel} onUseThis={sendVariationChoice} />
+        ) : null}
         {signedOut ? (
           /* Deliberate OAuth signed-out state (#2513): the composer is out of
              service — an enabled Send would only fail locally. Reconnect opens

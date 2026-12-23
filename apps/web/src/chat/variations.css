@@ -1,0 +1,144 @@
+/* The variations row above the composer (VariationsRow.tsx) and the Preview's Compare grid
+   (PreviewTab.tsx), docs/design/engineer-workspace.md §4.8. */
+
+.variations-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  margin-bottom: var(--pl-space-2);
+  padding: var(--pl-space-1) var(--pl-space-2);
+  border: var(--pl-border-width) solid var(--pl-color-border);
+  border-radius: var(--pl-radius-md);
+  background: var(--pl-color-bg-raised);
+  color: var(--pl-color-fg);
+  min-width: 0;
+}
+
+/* Wraps instead of overflowing, so the composer's Send never leaves the column. */
+.variations-row__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pl-space-2);
+  min-width: 0;
+}
+
+.variations-row__stepper,
+.variations-row__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--pl-space-1);
+  min-width: 0;
+}
+
+.variations-row__stepper {
+  flex: 1 1 auto;
+}
+
+.variations-row__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--pl-font-size-sm);
+}
+
+.variations-row__alert-text {
+  margin: 0;
+}
+
+.variations-row__conflicts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pl-space-1);
+  margin: var(--pl-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.variations-row__conflicts li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.variations-row__conflicts .pl-btn {
+  max-width: 100%;
+  font-family: var(--pl-font-mono);
+}
+
+.variations-row__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-compare-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Compare (full width only): one frame per version. The selected one has the DS thumb's
+   accent border; keyboard focus keeps the DS ring, so the two never look alike. */
+.preview-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--pl-space-3);
+  margin: 0;
+  padding: var(--pl-space-3);
+  overflow: auto;
+  list-style: none;
+}
+
+.preview-compare__cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-1);
+  margin: 0;
+  min-width: 0;
+}
+
+.preview-compare__cell .pl-thumb {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+}
+
+.preview-compare__cell .pl-thumb__img {
+  object-fit: contain;
+}
+
+.preview-compare__cell figcaption {
+  font-size: var(--pl-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Touch: 44×44px tap areas on touch devices only (§6). A coarse-pointer rule, never a width
+   or phone class, so a narrow desktop window keeps the compact size; the area grows with an
+   ::after overlay so layout does not move. */
+@media (hover: none) {
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .variations-row .pl-btn,
+  .preview-tab__compare-toggle {
+    position: relative;
+  }
+
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .variations-row .pl-btn::after,
+  .preview-tab__compare-toggle::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Compare hides the live page with `hidden` (the stream stays mounted behind the grid); the
+   stage's own display rule would otherwise keep it on screen. */
+.preview-tab__stage[hidden] {
+  display: none;
+}
