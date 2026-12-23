@@ -28,6 +28,7 @@ from . import boundaries
 
 _MAX_SOURCE = 1 << 20
 _MAX_MAP = 4 << 20
+_AREA_LIMIT = 12
 _STYLES = ("color", "background-color", "font-family", "font-size", "font-weight",
            "line-height", "display", "gap", "padding", "margin", "border", "border-radius",
            "box-shadow", "width", "height")
@@ -54,11 +55,8 @@ _NAVIGATE = """function(path, move, handle) {
 
 # Read the host fiber first. A library may create the DOM node in node_modules,
 # in which case its owner's creation stack locates the component JSX in the app.
-_INSPECT = """function(properties) {
+_INSPECT = """function(properties, summary = false) {
   const el = this.nodeType === 1 ? this : this.parentElement;
-  const rect = el.getBoundingClientRect(), css = getComputedStyle(el);
-  const styles = {};
-  for (const name of properties) styles[name] = css.getPropertyValue(name).slice(0, 128);
   const owners = [];
   let f = el[Object.keys(el).find(k => k.startsWith('__reactFiber$'))];
   for (let i = 0; f && i < 16; i++, f = f._debugOwner) {
@@ -67,6 +65,10 @@ _INSPECT = """function(properties) {
     owners.push({tag: String(tag || '').slice(0, 100),
                  stack: String(f._debugStack?.stack || '').slice(0, 4096)});
   }
+  if (summary) return {tag: el.localName, text: (el.textContent || '').slice(0, 128), owners};
+  const rect = el.getBoundingClientRect(), css = getComputedStyle(el);
+  const styles = {};
+  for (const name of properties) styles[name] = css.getPropertyValue(name).slice(0, 128);
   const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
       .map(name => el.getAttribute(name)?.slice(0, 256));
   const uniqueId = !!el.id && el.id === identity[0] && el.getRootNode() === el.ownerDocument &&
@@ -103,6 +105,37 @@ _INSPECT = """function(properties) {
           identity, uniqueId, styles, owners, page: `${globalThis.location?.pathname ?? ''}${globalThis.location?.search ?? ''}`.slice(0, 2048),
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
+}"""
+
+
+# Compare rendered boxes rather than hit-testing a point (a child or overlay
+# can cover the center). Only read text and React stacks for the final shortlist.
+_AREA = """function([left, top, right, bottom], limit, inspect, styles) {
+  let container, smallest = Infinity;
+  const inside = [], pending = [document.documentElement];
+  while (pending.length) {
+    const el = pending.pop();
+    // Keep light DOM children too: a slot can render them inside a shadow tree.
+    for (const child of el.children) pending.push(child);
+    if (el.shadowRoot) for (const child of el.shadowRoot.children) pending.push(child);
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height || r.right <= left || r.bottom <= top || r.left >= right || r.top >= bottom) continue;
+    if (!el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) continue;
+    const size = r.width * r.height;
+    if (r.left <= left && r.top <= top && r.right >= right && r.bottom >= bottom) {
+      // For equal-size nested wrappers prefer the descendant.
+      if (size <= smallest) { container = el; smallest = size; }
+    } else if (r.left >= left && r.top >= top && r.right <= right && r.bottom <= bottom) {
+      if (inside.length === limit && size <= inside[limit - 1].size) continue;
+      inside.push({el, size});
+      inside.sort((a, b) => b.size - a.size);
+      if (inside.length > limit) inside.pop();
+    }
+  }
+  if (!container) return null;
+  const result = inspect.call(container, styles);
+  result.elements = inside.map(({el}) => inspect.call(el, [], true));
+  return result;
 }"""
 
 
@@ -677,13 +710,22 @@ class Picker:
                 return
             await asyncio.sleep(min(_SETTLE_POLL_S, remaining))
 
-    async def _inspect(self, x, y, *, path=None, move=None, handle=None):
+    async def _inspect(self, x, y, *, path=None, move=None, handle=None, area=None):
         cdp = self.cdp
         state = await cdp.call("Runtime.evaluate", returnByValue=True,
                                expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
         origin, sx, sy, w, h = state["result"]["value"]
         if origin != self._origin:
             raise ValueError
+        if area is not None:
+            if area[2] > min(w, 8192) or area[3] > min(h, 8192):
+                raise ValueError
+            expr = f"({_AREA})({json.dumps(area)}, {_AREA_LIMIT}, {_INSPECT}, {json.dumps(_STYLES)})"
+            result = await cdp.call("Runtime.evaluate", expression=expr, returnByValue=True)
+            element = result["result"]["value"]
+            if not element:
+                raise ValueError
+            return element, (sx, sy), (w, h)
         if path is None and handle is None:
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError
@@ -753,18 +795,37 @@ class Picker:
         element, _, viewport = await self._inspect(x, y, path=path, move=move, handle=handle)
         return {"t": "pick-hover", "cursor": self._cursor(element, viewport)}
 
+    async def pick_area(self, rect: dict) -> dict:
+        """A drag uses the same viewport CSS coordinates as a click."""
+        x, y, w, h = (rect[k] for k in ("x", "y", "w", "h"))
+        if not all(type(v) in (int, float) and 0 <= v <= 8192 for v in (x, y, w, h)):
+            raise ValueError
+        if w <= 4 or h <= 4:
+            return await self.pick(x, y)
+        return await self._pick(x, y, area=[x, y, x + w, y + h])
+
     async def pick(self, x, y, *, path=None, move=None, handle=None) -> dict:
+        return await self._pick(x, y, path=path, move=move, handle=handle)
+
+    async def _pick(self, x, y, *, path=None, move=None, handle=None, area=None) -> dict:
         server = await self.prepare()
         root = Path(server.root).resolve()
         factory = _RESOLVERS.get(server.command.framework)
-        resolver = factory(root, self.maps, self._origin) if factory else None
+        # Next's ambiguous flag belongs to one lookup. Inner elements must
+        # never trigger or suppress a reload of the containing element.
+        def new_resolver():
+            return factory(root, self.maps, self._origin) if factory else None
+
+        resolver = new_resolver()
         generation = self._generation
-        element, scroll, viewport = await self._inspect(x, y, path=path, move=move, handle=handle)
+        element, scroll, viewport = await self._inspect(x, y, path=path, move=move, handle=handle, area=area)
         tag = element["tag"][:100]
         styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
-        screenshot, source, design = await asyncio.gather(
-            _try_screenshot(self.cdp, element["rect"], scroll, viewport),
-            self._resolve(resolver, element), _design_match(tag, styles))
+        elements = element["elements"][:_AREA_LIMIT] if area else []
+        screenshot, source, design, *sources = await asyncio.gather(
+            _try_screenshot(self.cdp, area or element["rect"], scroll, viewport),
+            self._resolve(resolver, element), _design_match(tag, styles),
+            *(self._resolve(new_resolver(), child) for child in elements))
         # Check the disk after any slow optional design tool, immediately before delivery.
         location = await self._location(root, source)
         if self._generation != generation or self.manager.server is not server or not server.running():
@@ -792,7 +853,8 @@ class Picker:
                     "new Promise(done => requestAnimationFrame(() => {"
                     f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
                     "requestAnimationFrame(() => done(true)); }))"))
-                retry, _, _ = await self._inspect(x, y, path=element.get("path") if path is not None or handle else None)
+                retry, _, _ = await self._inspect(x, y, area=area,
+                                                  path=element.get("path") if path is not None or handle else None)
                 # Next Fast Refresh preserves state (e.g. a counter) that reload
                 # resets. A unique, untruncated ID on both pages can anchor the
                 # same element even when that state changes its visible text.
@@ -815,17 +877,37 @@ class Picker:
         content = {"tag": tag, "text": element["text"][:512], "styles": styles,
                    "component": cursor["component"], "size": cursor["size"],
                    "file": path, "design_system": design}
+        if area:
+            # Verify the original shortlist against disk after any reload.
+            current = self._generation
+            locations = await asyncio.gather(*(self._location(root, s) for s in sources))
+            if self._generation != current:
+                raise ValueError
+            summaries = []
+            for child, found in zip(elements, locations):
+                file, row, confidence = found or (None, None, "approximate")
+                summaries.append({"tag": child["tag"][:100], "text": child["text"][:128],
+                                  "file": file, "line": row, "line_status": confidence})
+            content.update(kind="area", rect=area, elements=summaries)
         marker = boundaries.Marker(secrets.token_hex(16), "preview")
         try:
             # The locator key goes back into the page. Keep it independent of
             # the nonce that fences the attachment in the operator's message.
             target, = _locate_items([{**cursor, "key": secrets.token_hex(16)}])
+            if area:
+                # Anchor the drag in page CSS pixels, independent of later scrolls.
+                sx, sy = scroll
+                target["rect"] = [area[0] + sx, area[1] + sy, area[2] + sx, area[3] + sy]
         except ValueError:
             target = None  # A malformed cursor must not discard the attachment.
         number = await asyncio.to_thread(self.manager.number_pick, server, marker.nonce, target)
         result = {"t": "pick", "number": number, "line": line, "cursor": cursor,
                   "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
                   "untrusted": boundaries.wrap(json.dumps(content), marker)}
+        if area:
+            prefix = "~" if status == "approximate" else ""
+            label = f"{Path(path).name}:{prefix}{line}" if path and line else "Source unknown"
+            result.update(kind="area", label=f"Area · {label}", rect=area)
         if reloaded and original_handle and cursor["handle"] != original_handle:
             result["original_handle"] = original_handle  # a second click still drops the pre-reload pick
         if screenshot is None:

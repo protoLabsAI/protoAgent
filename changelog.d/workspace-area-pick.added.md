@@ -1,0 +1,1 @@
+- **Workspace Preview accepts an area as one numbered pick.** Engineer gets a picture of the region, its containing element and up to twelve visible elements inside it. Before and after pictures show the same area while the container exists.
