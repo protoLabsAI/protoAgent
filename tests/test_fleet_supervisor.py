@@ -1593,6 +1593,8 @@ def test_start_stamps_the_log_offset_and_a_clean_stop_records_no_exit(fleet):
 
 def test_health_sweep_keeps_last_ok_at_through_a_failed_probe(tmp_path, monkeypatch):
     """#5868: ``last_ok_at`` is the last PASSED check; a failed sweep moves only ``checked_at``."""
+    from types import SimpleNamespace
+
     monkeypatch.setenv("PROTOAGENT_WORKSPACES_DIR", str(tmp_path / "ws"))
     monkeypatch.setattr(supervisor, "_health", {})
     monkeypatch.setattr(supervisor, "_last_sweep", None)
@@ -1605,9 +1607,14 @@ def test_health_sweep_keeps_last_ok_at_through_a_failed_probe(tmp_path, monkeypa
     supervisor._save_state({ws["id"]: {"pid": 123, "port": 7879}})
     remote = supervisor.add_remote("remote", "http://remote:7870")
     healthy = {"ok": True, "age": 0.0}
+    # Keep probe and sweep on the same clock. A Windows monotonic tick between
+    # them can otherwise backdate the remote check past the preceding sweep.
+    now = 100.0
+    monkeypatch.setattr(supervisor, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(supervisor, "datetime", SimpleNamespace(now=lambda tz: datetime.fromtimestamp(now, tz)))
 
     def probe(rec, timeout, **kw):
-        supervisor._probe_cache[rec["id"]] = (healthy["ok"], time.monotonic() - healthy["age"])
+        supervisor._probe_cache[rec["id"]] = (healthy["ok"], now - healthy["age"])
         return healthy["ok"], ""
 
     monkeypatch.setattr(supervisor, "_probe_one", probe)
@@ -1622,22 +1629,22 @@ def test_health_sweep_keeps_last_ok_at_through_a_failed_probe(tmp_path, monkeypa
         assert ok[mid]["last_ok_at"] == ok[mid]["checked_at"]
 
     healthy["ok"] = False
+    now += 1
     supervisor.health_sweep(3)
     failed = records()
     for mid in (ws["id"], remote["id"]):
         assert failed[mid]["last_ok_at"] == ok[mid]["last_ok_at"]  # not moved to the failing sweep
-        assert failed[mid]["checked_at"] >= ok[mid]["checked_at"]
+        assert failed[mid]["checked_at"] > ok[mid]["checked_at"]
         assert failed[mid]["failures"] == 1 and failed[mid]["state"] == "healthy"  # threshold unchanged
 
     healthy["ok"] = True
     healthy["age"] = 30.0  # the remote's passing probe finished 30s before this sweep read it
-    before = datetime.now(timezone.utc)
+    now += 60
     supervisor.health_sweep(3)
     back = records()
     for mid in (ws["id"], remote["id"]):
         assert back[mid]["last_ok_at"] == back[mid]["checked_at"]
     # last_ok_at is the PROBE's time, not the sweep's: the local probe ran during the sweep,
     # the remote's 30s earlier.
-    assert datetime.fromisoformat(back[ws["id"]]["last_ok_at"]) >= before
-    remote_age = (before - datetime.fromisoformat(back[remote["id"]]["last_ok_at"])).total_seconds()
-    assert 29 <= remote_age <= 35
+    assert back[ws["id"]]["last_ok_at"] == datetime.fromtimestamp(now, timezone.utc).isoformat()
+    assert back[remote["id"]]["last_ok_at"] == datetime.fromtimestamp(now - 30, timezone.utc).isoformat()

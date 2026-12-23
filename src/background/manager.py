@@ -37,6 +37,7 @@ _DEFAULT_MAX_CONCURRENCY = 3  # cap on concurrent background turns so a fan-out 
 # Straggler safety valve (#1766): if a fan-out batch hasn't fully settled within this many
 # seconds (a member hung), force a PARTIAL push-resume so the finished reports still land.
 _DEFAULT_BATCH_JOIN_TIMEOUT_S = 900.0
+_RESUME_CONNECT_DELAYS_S = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0, 2.0)
 _TERMINAL_STATUSES = ("completed", "failed", "canceled")
 
 # The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
@@ -376,8 +377,14 @@ class BackgroundManager:
 
     async def _recover(self, job: BackgroundJob, delegates) -> None:
         async with self._sem:
-            if not self.store.claim_resume(job.id):
-                return  # canceled or settled while queued
+            if job.peer_task_id:
+                # GetTask spends no local resume attempt. Still check for a stop
+                # or settlement while this collector waited for a slot.
+                current = self.store.get(job.id)
+                if current is None or current.status != "running" or current.peer_task_id != job.peer_task_id:
+                    return
+            elif not self.store.claim_resume(job.id):
+                return
             try:
                 if job.peer_task_id:
                     # A peer handle ALWAYS takes precedence, even if the roster changed.
@@ -707,8 +714,20 @@ class BackgroundManager:
                 },
             },
         }
+        # Boot redelivery and fast recovery can race the server binding its port.
+        # Retry only nudges that never connected, never a job fire or a request
+        # the server may already have accepted. Keep one message id throughout.
+        delays = iter(_RESUME_CONNECT_DELAYS_S if metadata.get("origin") == "background-resume" else ())
         async with httpx.AsyncClient(timeout=self._fire_timeout_s) as client:
-            r = await client.post(f"{self._invoke_url}/a2a", headers=self._a2a_headers(), json=body)
+            while True:
+                try:
+                    r = await client.post(f"{self._invoke_url}/a2a", headers=self._a2a_headers(), json=body)
+                    break
+                except httpx.ConnectError:
+                    delay = next(delays, None)
+                    if delay is None:
+                        raise
+                    await asyncio.sleep(delay)
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         from a2a_impl.wire import task_id_from_response

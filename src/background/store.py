@@ -571,11 +571,11 @@ class BackgroundStore:
             db.close()
 
     def claim_resume(self, job_id: str) -> bool:
-        """Commit the one lifetime attempt before any checkpoint drive or peer read."""
+        """Commit the one lifetime attempt before driving a local checkpoint."""
         with self._lock, closing(self._connect()) as db, db:
             return db.execute(
                 "UPDATE background_jobs SET resume_attempted = 1 "
-                "WHERE id = ? AND status = 'running' AND resume_attempted = 0",
+                "WHERE id = ? AND status = 'running' AND peer_task_id = '' AND resume_attempted = 0",
                 (job_id,),
             ).rowcount == 1
 
@@ -599,7 +599,8 @@ class BackgroundStore:
         for row in rows:
             job = _row_to_job(row)
             local = not job.deterministic and bool(job.a2a_task_id or job.prompt)
-            if defer_recovery and not job.resume_attempted and (job.peer_task_id or local):
+            # A read-only GetTask is safe even for a peer row marked by an older boot.
+            if defer_recovery and (job.peer_task_id or (local and not job.resume_attempted)):
                 self.deferred_jobs.append(job)
             elif self.fail_interrupted(job.id):
                 reconciled += 1

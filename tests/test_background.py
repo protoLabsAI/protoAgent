@@ -1851,8 +1851,10 @@ async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, 
         await push.engine.dispose()
 
 
-@pytest.mark.parametrize("reply_id", ["peer-task", "wrong-task", None])
-async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatch, reply_id):
+@pytest.mark.parametrize("reply_id, interruptions", [
+    ("peer-task", 0), ("peer-task", 2), ("wrong-task", 0), (None, 0),
+])
+async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatch, reply_id, interruptions):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -1873,6 +1875,8 @@ async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatc
 
     async def post(self, url, headers, json):
         calls.append((url, json["method"], json["params"].get("id")))
+        if len(calls) <= interruptions:
+            raise asyncio.CancelledError  # process stopped during GetTask
         if reply_id is None:
             return _FakeResponse(200, body={"error": {"code": -32001}})
         task = {"id": reply_id, "status": {"state": "TASK_STATE_COMPLETED"},
@@ -1884,11 +1888,18 @@ async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatc
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr("security.policy.check_url", lambda url: None)
     monkeypatch.setattr(late, "_FIRST_POLL_S", 0)
+    for _ in range(interruptions):
+        mgr = _restart_background(tmp_path, monkeypatch)
+        mgr.start_recovery(None, roster)
+        await asyncio.gather(*mgr._fire_tasks, return_exceptions=True)
+        assert store.get(jid).status == "running"
+        assert not store.get(jid).resume_attempted
+        assert not delivered
     mgr = _restart_background(tmp_path, monkeypatch)
     mgr.start_recovery(None, roster)
     await asyncio.gather(*mgr._fire_tasks)
     roster.dispatch.assert_not_called()
-    assert calls == [(url, "GetTask", "peer-task")]
+    assert calls == [(url, "GetTask", "peer-task")] * (interruptions + 1)
     assert len(delivered) == 1 and delivered[0]["author"] == "peer"
     if reply_id == "peer-task":
         assert store.get(jid).status == "completed"
@@ -1896,6 +1907,64 @@ async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatc
     else:
         assert store.get(jid).status == "failed"
         assert "published once" not in delivered[0]["text"]
+
+
+@pytest.mark.parametrize("path", ["redelivery", "fast_failure", "still_offline", "read_timeout"])
+async def test_restart_retries_only_unaccepted_idle_chat_pushes(tmp_path, monkeypatch, path):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from background.store import INTERRUPTED_RESULT
+    from server import a2a, stores
+    from server.chat import _drain_background_messages
+
+    store = _store(tmp_path)
+    # Two jobs exercise the grouped boot push. A missing checkpoint takes the
+    # terminal hook's singleton path as soon as recovery starts.
+    jobs = [
+        store.create(agent_name="a", origin_session="chat", subagent_type="researcher",
+                     description="dig", prompt="go", deterministic=path != "fast_failure")
+        for _ in range(2 if path == "redelivery" else 1)
+    ]
+    pushes, delivered = [], []
+
+    async def post(self, url, headers, json):
+        msg = json["params"]["message"]
+        pushes.append(msg["contextId"])
+        if path == "read_timeout":
+            raise httpx.ReadTimeout("request already sent")
+        if len(pushes) == 1 or path == "still_offline":
+            raise httpx.ConnectError("All connection attempts failed")
+        delivered.extend(m.content for m in _drain_background_messages(msg["contextId"]))
+        return _FakeResponse(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(a2a, "_BG_WAKE_TASKS", set())
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    mgr = _restart_background(tmp_path, monkeypatch)
+    if path == "fast_failure":
+        recovery = AsyncMock()
+        recovery.resume_background.return_value = False
+        mgr.start_recovery(recovery, None)
+        await asyncio.gather(*mgr._fire_tasks)
+        await asyncio.gather(*a2a._BG_WAKE_TASKS)
+    else:
+        assert await stores.redeliver_undelivered_background() == 1
+
+    if path in ("still_offline", "read_timeout"):
+        if path == "read_timeout":
+            assert pushes == ["chat"]
+        else:
+            assert len(pushes) > 1
+            assert 0 < sum(call.args[0] for call in sleep.await_args_list) <= 10
+        assert store.get(jobs[0]).delivery == "undelivered"
+    else:
+        assert pushes == ["chat", "chat"]
+        assert len(delivered) == len(jobs)
+        assert all(INTERRUPTED_RESULT in text for text in delivered)
+        assert all(store.get(jid).notified for jid in jobs)
 
 
 @pytest.mark.parametrize("checkpoint", ["missing", "unreadable", "stale"])

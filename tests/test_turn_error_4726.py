@@ -362,7 +362,7 @@ def test_a_background_job_error_is_redacted_before_it_is_stored_and_published(mo
     settled, published = {}, []
 
     class _Store:
-        def mark_complete(self, job_id, status, text, *, cost_usd=None, error=""):
+        def mark_complete(self, job_id, status, text, *, cost_usd=None, error="", record_duration=True):
             settled.update(job_id=job_id, status=status, error=error)
 
         def get(self, job_id):
