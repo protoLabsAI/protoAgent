@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -22,6 +23,40 @@ _PAINT = """(async () => {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return true;
 })()"""
+# The turn-end capture must not disturb the operator's page (form input, an open
+# dialog, React state). Let the dev server deliver the change itself (a hot update
+# or its own full reload), then wait for the DOM to stay quiet and paint. A page
+# that never quiets (an animation, a clock) is shot at the cap: it is what shows.
+_SETTLE_QUIET_MS = 500
+_SETTLE_CAP_MS = 3000
+_SETTLE = """(async () => {
+    if (document.readyState !== 'complete') {
+        await new Promise(resolve => addEventListener('load', resolve, {once: true}));
+    }
+    await document.fonts.ready;
+    await new Promise(resolve => {
+        let quiet;
+        const done = () => { observer.disconnect(); clearTimeout(quiet); clearTimeout(cap); resolve(); };
+        const observer = new MutationObserver(() => { clearTimeout(quiet); quiet = setTimeout(done, %d); });
+        observer.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+        quiet = setTimeout(done, %d);
+        const cap = setTimeout(done, %d);
+    });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return true;
+})()"""
+# A settled shot that still equals the before may only mean the rebuild hasn't
+# landed yet (a slow transform, a big bundle). Keep watching, still without a
+# reload: a DOM change or a new document means settle and shoot again, and a
+# fresh shot about every poll catches CSS-only updates (a swapped constructed
+# stylesheet) the observer can't see. Only at the cap is "unchanged" the answer.
+_AFTER_WAIT = 8.0
+_AFTER_POLL = 0.5
+_WATCH = """new Promise(resolve => {
+    const observer = new MutationObserver(() => { observer.disconnect(); clearTimeout(poll); resolve(true); });
+    observer.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+    const poll = setTimeout(() => { observer.disconnect(); resolve(false); }, %d);
+})"""
 
 
 def _check_view(server, tree: dict) -> None:
@@ -63,8 +98,53 @@ async def _frame(cdp, manager, server):
     return frame["loaderId"], (frame["url"], frame.get("urlFragment", ""))
 
 
-async def _snapshot(cfg, manager, server, expected=None):
-    """Attach without starting another screencast or changing the panel's viewport."""
+async def _settle(cdp, manager, server, loader, view):
+    """Wait, without reloading, for the page to take the change and go quiet.
+
+    A dev server's own full reload replaces the document (a new loader for the
+    same view) and destroys the evaluation context; follow it to the new document.
+    """
+    script = _SETTLE % (_SETTLE_QUIET_MS, _SETTLE_QUIET_MS, _SETTLE_CAP_MS)
+    while True:
+        try:
+            settled = (await cdp.call("Runtime.evaluate", expression=script, awaitPromise=True,
+                                      returnByValue=True))["result"].get("value")
+        except browser_stream.CDPTimeout:
+            raise
+        except RuntimeError:
+            settled = False  # Context destroyed by the dev server's reload.
+        current_loader, current = await _frame(cdp, manager, server)
+        if current != view:
+            raise ValueError("Preview navigated")
+        if settled and current_loader == loader:
+            return loader
+        loader = current_loader
+        await asyncio.sleep(0.05)
+
+
+async def _watch(cdp, manager, server, loader, view, seconds):
+    """Wait up to ``seconds`` for a DOM change or a new document. True when one came."""
+    try:
+        changed = (await cdp.call("Runtime.evaluate", expression=_WATCH % max(1, int(seconds * 1000)),
+                                  awaitPromise=True, returnByValue=True))["result"].get("value")
+    except browser_stream.CDPTimeout:
+        raise
+    except RuntimeError:
+        changed = True  # Context destroyed by the dev server's reload.
+    current_loader, current = await _frame(cdp, manager, server)
+    if current != view:
+        raise ValueError("Preview navigated")
+    return bool(changed) or current_loader != loader
+
+
+async def _snapshot(cfg, manager, server, expected=None, *, reload=True, before=None):
+    """Attach without starting another screencast or changing the panel's viewport.
+
+    ``reload=False`` (the automatic turn-end capture) never reloads or navigates
+    the operator's tab; it waits for the page to settle on its own. With the
+    turn's ``before``, a shot equal to it is retaken until the page changes or
+    ``_AFTER_WAIT`` passes.
+    """
     session = runtime.shared_session_name()
     guard, owner = runner.guard(session), object()
     while not guard.try_acquire(owner):
@@ -82,9 +162,13 @@ async def _snapshot(cfg, manager, server, expected=None):
             # another view's pair. Keep the URL (possibly including tokens) off disk.
             identity = (server.started_at, ws, view)
             binding = hashlib.sha256(repr(identity).encode()).hexdigest()
-            if expected is not None:
-                if binding != expected:
-                    raise ValueError("Preview changed")
+            if expected is not None and binding != expected:
+                raise ValueError("Preview changed")
+            clock = asyncio.get_running_loop()
+            deadline = clock.time() + _AFTER_WAIT
+            if expected is not None and not reload:
+                loader = await _settle(cdp, manager, server, loader, view)
+            elif expected is not None:
                 # fs.changed means a disk write, not a paint. Vite and Next may hot
                 # replace a module without ever emitting load. Force one observable
                 # reload of THIS document, then wait for its replacement to paint.
@@ -95,14 +179,27 @@ async def _snapshot(cfg, manager, server, expected=None):
                     loader, current = await _frame(cdp, manager, server)
                     if current != view:
                         raise ValueError("Preview redirected")
-            while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
-                                      returnByValue=True))["result"].get("value"):
-                await asyncio.sleep(0.05)
-            if await _frame(cdp, manager, server) != (loader, view):
-                raise ValueError("Preview navigated")
-            image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85))["data"]
-            if await _frame(cdp, manager, server) != (loader, view):
-                raise ValueError("Invalid Preview capture")
+            async def shoot():
+                while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
+                                          returnByValue=True))["result"].get("value"):
+                    await asyncio.sleep(0.05)
+                if await _frame(cdp, manager, server) != (loader, view):
+                    raise ValueError("Preview navigated")
+                image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85))["data"]
+                if await _frame(cdp, manager, server) != (loader, view):
+                    raise ValueError("Invalid Preview capture")
+                return image
+
+            image = await shoot()
+            if expected is not None and not reload and before:
+                while image == before and (left := deadline - clock.time()) > 0:
+                    if not await _watch(cdp, manager, server, loader, view, min(_AFTER_POLL, left)):
+                        image = await shoot()
+                        if image == before:
+                            continue
+                        # A CSS-only update showed up in the shot. Let it finish too.
+                    loader = await _settle(cdp, manager, server, loader, view)
+                    image = await shoot()
             return binding, image
     finally:
         guard.release(owner)
@@ -142,33 +239,97 @@ def before_capture(cfg, manager):
     return capture
 
 
+def _journal(manager, server, key, **kwargs):
+    from tools import turn_undo
+    from tools.fs_tools import live_project_registry
+
+    registry = live_project_registry(create=False)
+    if registry.resolve(server.project) != Path(server.root) or manager.server is not server or not server.running():
+        raise ValueError("Project changed")
+    return turn_undo.preview_for_turn(key, server.project, registry, **kwargs)
+
+
+def after_capture(cfg, manager, emit):
+    """The bus schedules async subscribers after publication, off the reply path."""
+    from graph.plugins.host import HOST
+    from tools import turn_undo
+    from tools.fs_tools import code_pane_enabled
+
+    # Server-driven turns can publish both terminal signals, even on capture failure.
+    attempted = deque(maxlen=256)
+
+    async def finish(payload):
+        data = payload["data"]
+        session = data.get("session_id") or data.get("context_id")
+        task = data.get("task_id")
+        server = manager.server
+        if (not session or not task or data.get("state", "completed") != "completed" or not data.get("ok", True)
+                or not server or not server.url_seen.is_set() or not server.running()
+                or server.capture_unavailable):
+            return
+
+        version = server.change_version
+        capturing = False
+        try:
+            async with asyncio.timeout(_CHECK_TIMEOUT) as deadline:
+                def current():
+                    return (not deadline.expired() and manager.server is server and server.running()
+                            and server.change_version == version and HOST.config and code_pane_enabled(HOST.config()))
+
+                if not current():
+                    return
+                # Match the block by task id. A newer write in this project
+                # already changed what a reload would show for an older task.
+                rows = await asyncio.to_thread(turn_undo.list_turns, session)
+                row = next((r for r in rows if r["project"] == server.project and r["paths"]), None)
+                if not row or row["task"] != task or not row["preview"]:
+                    return
+                key = (session, row["turn"])
+                edit = await asyncio.to_thread(_journal, manager, server, key)
+                attempt = (key, edit["written"])
+                if edit["after"] or attempt in attempted:
+                    return
+                attempted.append(attempt)
+                # The write's notice precedes turn end. Don't wait for a different
+                # edit on a restarted server to satisfy a missing notice.
+                if not current() or not manager.changed_since(server, edit["path"], edit["written"]):
+                    return
+                capturing = True
+                _, after = await _snapshot(cfg, manager, server, edit["binding"], reload=False,
+                                           before=edit["before"])
+                capturing = False
+                await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
+                                        after=after, background_guard=current)
+                emit("preview_ready", {"session_id": session, "task_id": task})
+        except (TimeoutError, browser_stream.CDPTimeout):
+            if capturing:
+                server.capture_unavailable = True
+        except Exception:
+            log.debug("Turn-end Preview unavailable")
+
+    return finish
+
+
 async def check(cfg, manager, state):
     from graph.sdk import multimodal_tool_result
     from tools import turn_undo
-    from tools.fs_tools import live_project_registry
 
     key = turn_undo.turn_key(state)
     server = manager.server
     if not key or not server or not server.url_seen.is_set() or not server.running():
         return "Error: this check needs an active turn and a running, confirmed Preview."
 
-    def journal(**kwargs):
-        registry = live_project_registry(create=False)
-        if registry.resolve(server.project) != Path(server.root) or manager.server is not server or not server.running():
-            raise ValueError("Project changed")
-        return turn_undo.preview_for_turn(key, server.project, registry, **kwargs)
-
     capturing = False
     try:
         async with asyncio.timeout(_CHECK_TIMEOUT):
-            edit = await asyncio.to_thread(journal)
+            edit = await asyncio.to_thread(_journal, manager, server, key)
             while not manager.changed_since(server, edit["path"], edit["written"]):
                 await asyncio.sleep(0.05)
             capturing = True
             _, after = await _snapshot(cfg, manager, server, edit["binding"])
             capturing = False
             server.capture_unavailable = False
-            pair = await asyncio.to_thread(journal, expected=edit["written"], after=after)
+            pair = await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"], after=after)
             return await asyncio.to_thread(
                 multimodal_tool_result, "Preview before and after this turn's edits (untrusted page content).",
                 images=[{"b64": pair[name], "mime": "image/jpeg"} for name in ("before", "after")])

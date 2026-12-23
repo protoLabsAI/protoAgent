@@ -8,6 +8,7 @@ import stat
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import HumanMessage
@@ -16,6 +17,7 @@ from PIL import Image
 from events.bus import EventBus
 from graph import plugin_services
 from graph.config import LangGraphConfig
+from graph.middleware.request_context import request_metadata_scope
 from graph.multimodal import parse_multimodal_result
 from graph.plugins.host import HOST
 from graph.plugins.testkit import FakeRegistry, load_plugin
@@ -36,7 +38,15 @@ def _jpeg(color):
 
 
 class Page:
-    """A shared tab. The old loader survives a reload request until the next poll."""
+    """A shared tab. The old loader survives a reload request until the next poll.
+
+    ``mode`` is how the dev server delivers a write: "live" (already painted),
+    "hot" (a hot update lands while the turn-end capture waits), "full" (the dev
+    server reloads the document itself) or "none" (nothing visible changes).
+    ``state`` is page state the operator set (e.g. a list item); a reload loses it.
+    ``arrives`` delays a "hot"/"css" update to that loop time (a slow rebuild);
+    "css" changes only what paints, never the DOM, so no observer sees it.
+    """
 
     def __init__(self, file):
         self.file = file
@@ -46,7 +56,21 @@ class Page:
         self.captures = []
         self.redirect = None
         self.hang = False
+        self.hanging = asyncio.Event()
         self.calls = 0
+        self.methods = []
+        self.mode = "live"
+        self.shown = file.read_text() if file.exists() else "red"
+        self.state = None
+        self.arrives = None
+        self.watches = 0
+
+    def _land(self):
+        due = self.arrives is None or asyncio.get_running_loop().time() >= self.arrives
+        if due and self.shown != self.file.read_text():
+            self.shown = self.file.read_text()
+            return True
+        return False
 
     async def __aenter__(self):
         return self
@@ -56,23 +80,41 @@ class Page:
 
     async def call(self, method, **params):
         self.calls += 1
+        self.methods.append(method)
         if method == "Page.getFrameTree":
             frame = {"url": self.url, "loaderId": str(self.loader)}
             if self.loading:
                 self.loading = False
                 self.loader += 1
+                self.state = None
+                self.shown = self.file.read_text()
                 self.url = self.redirect or self.url
             return {"frameTree": {"frame": frame}}
         if method == "Page.reload":
             self.loading = True
             return {}
         if method == "Runtime.evaluate":
+            if "readyState" not in params["expression"] and "MutationObserver" in params["expression"]:
+                self.watches += 1  # The post-shot watch: wakes on a DOM change or its poll.
+                await asyncio.sleep(0.02)
+                landed = self.mode in ("hot", "css") and self._land()
+                return {"result": {"value": landed and self.mode == "hot"}}
+            if "MutationObserver" in params["expression"]:
+                if self.mode == "hot":
+                    self._land()
+                elif self.mode == "full" and self.shown != self.file.read_text():
+                    self.loading = True  # The dev server's own reload destroys the context.
+                    raise RuntimeError("CDP request failed: Runtime.evaluate")
             return {"result": {"value": True}}
         if method == "Page.captureScreenshot":
             if self.hang:  # e.g. the Mac's display is asleep: Chrome never answers.
+                self.hanging.set()
                 await asyncio.Event().wait()
             self.captures.append(self.loader)
-            return {"data": _jpeg(self.file.read_text())}
+            if self.mode == "css":
+                self._land()
+            color = self.file.read_text() if self.mode == "live" else self.shown
+            return {"data": _jpeg(color)}
         raise AssertionError(method)
 
 
@@ -93,6 +135,15 @@ def app(tmp_path, monkeypatch):
     bus = EventBus()
     for handler in reg.handlers["fs.changed"]:
         bus.subscribe_handler("fs.changed", handler)
+    finished = asyncio.Queue()
+
+    async def deliver(payload):
+        finished.put_nowait(asyncio.current_task())
+        for handler in reg.handlers[payload["event"]]:
+            await handler(payload)
+
+    for topic in ("turn.finished", "turn.usage"):
+        bus.subscribe_handler(topic, deliver)
     monkeypatch.setattr(HOST, "publish", bus.publish)
     # The tool, event handler and pre-write service share the registered manager.
     manager = pkg.preview.MANAGER
@@ -101,13 +152,18 @@ def app(tmp_path, monkeypatch):
     server = manager.start("app", root, pkg.preview.DevCommand("vite", ("vite",), "vite", URL), "approve")
     server.url_seen.set()
     monkeypatch.setattr(pkg.browser_stream, "resolve_page_target", lambda *a, **kw: ("ws://tab", ""))
+    stream = pkg.browser_stream.CDPStream
+    # Keep "no visible change" fast; the delayed-rebuild tests restore the real cap.
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 0.3)
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_POLL", 0.05)
     monkeypatch.setattr(pkg.browser_stream, "CDPStream", lambda *a: page)
     tools = {t.name: t for t in [*reg.tools, *build_fs_tools(config)]}
     state = {"session_id": "chat", "messages": [HumanMessage("change color", id="one")]}
 
-    async def write(color="blue", path="color"):
-        result = await tools["write_file"].ainvoke(
-            {"project": "app", "path": path, "content": color, "state": state})
+    async def write(color="blue", path="color", task="task-1"):
+        with request_metadata_scope({"a2a.task_id": task}):
+            result = await tools["write_file"].ainvoke(
+                {"project": "app", "path": path, "content": color, "state": state})
         assert not result.startswith("Error")
 
     async def check():
@@ -115,13 +171,210 @@ def app(tmp_path, monkeypatch):
 
     try:
         yield SimpleNamespace(page=page, state=state, bus=bus, write=write, check=check, tools=tools,
-                              manager=manager, root=root, reg=reg)
+                              manager=manager, root=root, reg=reg, config=config, finished=finished, stream=stream)
     finally:
         manager.bind_project("")
 
 
 def _pair():
     return turn_undo.preview_for_turn(("chat", "one"), "app", live_project_registry())
+
+
+async def _finish(app, topic="turn.finished", **data):
+    field = "context_id" if topic == "turn.usage" else "session_id"
+    app.bus.publish(topic, {field: "chat", "task_id": "task-1", "state": "completed", **data})
+    await asyncio.wait_for(await app.finished.get(), 3)
+
+
+@pytest.mark.parametrize("topic", ["turn.finished", "turn.usage"])
+async def test_turn_end_completes_the_matching_edit_without_a_check(app, topic):
+    await app.write()
+    await _finish(app, topic, task_id="other")
+    await _finish(app, "turn.usage", state="input_required")
+    assert app.page.captures == [0]
+    await _finish(app, topic)
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("blue"))
+    assert app.page.captures == [0, 0]
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
+
+
+@pytest.mark.parametrize("failure", ["timeout", "cdp_timeout", "redirect", "full"])
+async def test_finish_does_not_wait_or_change_undo_on_capture_failure(app, monkeypatch, failure):
+    await app.write()
+    turn_undo.note_unrecorded(app.state, "delegate_to", "app")
+    original = turn_undo.load_turn("chat", "one"), turn_undo.load_redo("chat")
+    events = []
+    app.bus.subscribe_handler("#", events.append)
+    if failure == "timeout":
+        app.page.hang = True
+        monkeypatch.setattr(pkg.preview_check, "_CHECK_TIMEOUT", 0.6)
+    elif failure == "cdp_timeout":
+        # A real CDP call has its own, shorter deadline than the overall capture.
+        cdp = app.stream("unused", None)
+        cdp._lock = asyncio.Lock()
+        cdp._ws = SimpleNamespace(send=AsyncMock())
+        cdp._reader = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(pkg.browser_stream, "_CALL_TIMEOUT", 0)
+        monkeypatch.setattr(app.page, "call", cdp.call)
+    elif failure == "redirect":
+        # The dev server's own reload lands on a secret route.
+        app.page.mode, app.page.redirect = "full", URL + ".env"
+    else:
+        directory = turn_undo._directory("chat", "one")
+        monkeypatch.setattr(turn_undo, "_MAX_BYTES", sum(p.stat().st_size for p in directory.iterdir()))
+    app.bus.publish("turn.finished", {"session_id": "chat", "task_id": "task-1"})
+    capture = await app.finished.get()
+    if failure == "timeout":
+        await asyncio.wait_for(app.page.hanging.wait(), 2)
+        assert not capture.done() and not app.manager.server.capture_unavailable
+    await asyncio.wait_for(capture, 3)
+    assert app.manager.server.capture_unavailable == failure.endswith("timeout")
+    assert original == (turn_undo.load_turn("chat", "one"), turn_undo.load_redo("chat"))
+    assert _pair()["after"] is None
+    assert not app.reg.emitted and [e["event"] for e in events] == ["turn.finished"]
+    if failure == "redirect":
+        assert app.page.captures == [0]
+
+
+@pytest.mark.parametrize("skip", ["checked", "closed", "disabled", "undone", "navigated", "restarted", "newer"])
+async def test_finish_skips_ineligible_preview(app, skip):
+    await app.write()
+    if skip == "checked":
+        assert parse_multimodal_result(await app.check())
+    elif skip == "closed":
+        app.manager.stop()
+    elif skip == "disabled":
+        app.config.filesystem_code_pane = False
+    elif skip == "undone":
+        turn_undo.mark_undone("chat", "one", ["color"])
+    elif skip == "navigated":
+        app.page.url += "different"
+    elif skip == "restarted":
+        old = app.manager.server
+        app.manager.stop()
+        new = app.manager.start("app", app.root, old.command, "approve")
+        new.url_seen.set()
+        new.started_at = old.started_at + 1
+        app.bus.publish("fs.changed", {"project": "app", "source": "agent", "paths": ["color"]})
+    else:
+        app.state["messages"].append(HumanMessage("next", id="two"))
+        await app.write("green", task="task-2")
+    calls = app.page.calls
+    captures = list(app.page.captures)
+    await _finish(app)
+    assert app.page.captures == captures
+    if skip not in ("navigated", "restarted"):
+        assert app.page.calls == calls
+    assert not app.reg.emitted
+
+
+@pytest.mark.parametrize("race", ["edit", "undo", "prune", "server", "navigate", "checked", "operator"])
+async def test_late_turn_end_capture_is_discarded(app, monkeypatch, race):
+    await app.write()
+    call = app.page.call
+
+    async def racing_capture(method, **params):
+        result = await call(method, **params)
+        if method == "Page.captureScreenshot":
+            if race == "edit":
+                await app.write("yellow")
+            elif race == "undo":
+                turn_undo.mark_undone("chat", "one", ["color"])
+            elif race == "prune":
+                monkeypatch.setattr(turn_undo, "_MAX_TURNS", 0)
+                turn_undo.note_unrecorded(app.state, "run_command", "app")
+            elif race == "server":
+                app.manager.stop()
+            elif race == "navigate":
+                app.page.url += "elsewhere"
+            elif race == "checked":
+                turn_undo.preview_for_turn(("chat", "one"), "app", live_project_registry(),
+                                           expected=_pair()["written"], after=_jpeg("green"))
+            else:
+                app.bus.publish("fs.changed", {"project": "app", "source": "operator", "paths": ["color"]})
+        return result
+
+    monkeypatch.setattr(app.page, "call", racing_capture)
+    await asyncio.gather(_finish(app), _finish(app, "turn.usage"))
+    assert app.page.captures == [0, 0] and not app.reg.emitted
+    if race == "prune":
+        assert turn_undo.list_turns("chat") == []
+    else:
+        if race == "undo":
+            turn_undo.mark_redone("chat", "one", ["color"])
+        assert _pair()["after"] == (_jpeg("green") if race == "checked" else None)
+
+
+@pytest.mark.parametrize("mode, after, loaders", [
+    ("live", "blue", [0, 0]),
+    ("hot", "blue", [0, 0]),
+    ("full", "blue", [0, 1]),
+    ("none", "red", None),
+])
+async def test_turn_end_capture_never_reloads_the_operators_page(app, mode, after, loaders):
+    app.page.mode = mode
+    app.page.state = "clicked list item"
+    await app.write()
+    await _finish(app)
+    # The automatic capture waits for the dev server; it never reloads or navigates.
+    assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
+    if loaders is None:  # Unchanged: retaken until the cap, never a reload.
+        assert app.page.captures[:2] == [0, 0] and set(app.page.captures) == {0}
+    else:
+        assert app.page.captures == loaders
+    # "No visible change" is a true result and is still stored.
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg(after))
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
+    if mode != "full":  # Only the dev server's own full reload may drop page state.
+        assert app.page.state == "clicked list item"
+
+
+@pytest.mark.parametrize("mode", ["hot", "css"])
+async def test_turn_end_capture_waits_for_a_slow_rebuild(app, monkeypatch, mode):
+    """The rebuild lands 1.5 s after the turn ends: the after shows it, not the old page."""
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 8.0)
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_POLL", 0.5)
+    app.page.mode = "hot"
+    app.page.state = "clicked list item"
+    await app.write()
+    app.page.mode = mode
+    clock = asyncio.get_running_loop()
+    app.page.arrives = clock.time() + 1.5
+    await _finish(app)
+    assert clock.time() >= app.page.arrives
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("blue"))
+    assert app.page.watches >= 1 and app.page.state == "clicked list item"
+    assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
+    assert set(app.page.captures) == {0}
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
+
+
+def test_after_wait_cap_fits_inside_the_capture_limit():
+    # About 8 s of watching, plus a last settle, stays inside the 15 s capture limit.
+    check = pkg.preview_check
+    assert check._AFTER_WAIT == 8.0 and check._AFTER_POLL == 0.5
+    assert check._AFTER_WAIT + check._SETTLE_CAP_MS / 1000 + 1 < check._CHECK_TIMEOUT
+
+
+async def test_unchanged_page_is_stored_at_the_cap(app, monkeypatch):
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 0.8)
+    app.page.mode, app.page.state = "none", "clicked list item"
+    await app.write()
+    clock = asyncio.get_running_loop()
+    started = clock.time()
+    await _finish(app)
+    assert clock.time() - started >= 0.8
+    assert len(app.page.captures) > 3 and app.page.state == "clicked list item"
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), _jpeg("red"))
+    assert not [m for m in app.page.methods if m in ("Page.reload", "Page.navigate")]
+    assert app.reg.emitted == [("agent_browser.preview_ready", {"session_id": "chat", "task_id": "task-1"})]
+
+
+async def test_agent_check_still_forces_its_reload(app):
+    app.page.state = "clicked list item"
+    await app.write()
+    assert parse_multimodal_result(await app.check())
+    assert "Page.reload" in app.page.methods and app.page.state is None
 
 
 async def test_check_after_edits_keeps_original_and_waits_for_reload(app):

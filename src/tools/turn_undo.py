@@ -16,7 +16,7 @@ import stat
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -504,11 +504,14 @@ def _record_preview(directory: Path, manifest: dict, project: str, path: str,
 
 
 def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegistry,
-                     *, expected: int | None = None, after: str | None = None) -> dict:
+                     *, expected: int | None = None, after: str | None = None,
+                     background_guard: Callable[[], bool] | None = None) -> dict:
     """Read the private JPEG pair, optionally completing it for exactly the edit observed.
 
     A later edit invalidates the previous after image, never the original before.
     Missing/pruned turns are never recreated by a late browser response.
+    Background captures fill gaps only. Recheck their guard under the journal
+    lock because a timed-out worker may still be waiting to commit.
     """
     with _LOCK:
         directory = _directory(*key, registry)
@@ -520,7 +523,8 @@ def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegist
             raise FileNotFoundError("No eligible Preview edit")
         path = _preview_path(directory, project)
         with open_regular(path) as stream:
-            if os.fstat(stream.fileno()).st_size > 2 * _MAX_PREVIEW_CHARS + 1024:
+            size = os.fstat(stream.fileno()).st_size
+            if size > 2 * _MAX_PREVIEW_CHARS + 1024:
                 raise ValueError("Invalid Preview pair")
             pair = json.load(stream)
         if after is not None:
@@ -528,9 +532,20 @@ def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegist
                 raise ValueError("Invalid Preview capture")
             if edit["written"] != expected:
                 raise ValueError("Preview edit changed during capture")
+            if background_guard is not None and pair.get("written") == expected and pair.get("after"):
+                raise ValueError("Preview already captured")
             pair.update(after=after, written=edit["written"])
-            atomic_write(path, json.dumps(pair), mode=0o600)
-            _prune(directory.parent.parent)
+            encoded = json.dumps(pair)
+            if background_guard is not None:
+                # A background image must never evict a turn or its redo records.
+                growth = max(0, len(encoded) - size)
+                if _prune(directory.parent.parent, reserve=growth) < growth or not path.is_file():
+                    raise ValueError("No room for Preview capture")
+                if not background_guard():
+                    raise ValueError("Preview capture expired")
+            atomic_write(path, encoded, mode=0o600)
+            if background_guard is None:
+                _prune(directory.parent.parent)
             if not path.is_file():
                 raise FileNotFoundError("Preview pruned")
         return {**edit, "before": pair["before"],

@@ -233,6 +233,8 @@ class DevServer:
     # Set when a pre-edit capture timed out (e.g. the display is asleep), so later
     # agent writes skip the 5 s wait. Per instance: a restarted server starts clean.
     capture_unavailable: bool = False
+    # Any reported project write can stale an in-flight turn-end screenshot.
+    change_version: int = 0
 
     def running(self) -> bool:
         return self.proc.poll() is None
@@ -303,7 +305,10 @@ class PreviewManager:
         data = payload["data"]
         with self._lock:
             srv = self._server
-            if not srv or data.get("project") != srv.project or data.get("source") != "agent":
+            if not srv or data.get("project") != srv.project:
+                return
+            srv.change_version += 1
+            if data.get("source") != "agent":
                 return
             for path in data["paths"]:
                 srv.changes.pop(path, None)
