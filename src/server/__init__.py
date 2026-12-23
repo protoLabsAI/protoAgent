@@ -743,27 +743,13 @@ def _main():
 
     import uvicorn
     from fastapi import FastAPI, Request
-    from fastapi.middleware.cors import CORSMiddleware
     from fastapi.middleware.gzip import GZipMiddleware
     from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from pydantic import BaseModel as PydanticBaseModel
 
-    from a2a_impl.hosts import CONSOLE_ORIGIN_REGEX
-
     fastapi_app = FastAPI(title=f"{agent_name()} — protoAgent")
     STATE.fastapi_app = fastapi_app  # reload hot-mounts newly-enabled plugin routes onto it
-    fastapi_app.add_middleware(
-        CORSMiddleware,
-        # One definition, shared with the open-mode cross-site gate (a2a_impl.hosts, #3668).
-        allow_origin_regex=CONSOLE_ORIGIN_REGEX,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        # The desktop webview is cross-origin. Without explicit exposure, fetch() can see
-        # neither the reviewed digest nor the server-selected attachment name.
-        expose_headers=["Content-Disposition", "X-Snapshot-Definition-SHA256", "X-Snapshot-Review"],
-        allow_credentials=True,
-    )
     # gzip every text/JSON response — the console's own JS bundle is ~1 MB and was
     # shipping uncompressed (gzips ~79%); assets are cached immutable but STILL
     # recompressed per request, so keep compresslevel at the web-standard 6 (level 9

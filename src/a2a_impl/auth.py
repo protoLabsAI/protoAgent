@@ -914,18 +914,10 @@ class A2AAuthMiddleware:
         route_path = (getattr(request, "scope", None) or {}).get("path") or path
         spellings = (path,) if route_path == path else (path, route_path)
 
-        # CORS preflight is never authenticated — by SPEC. A browser sends `OPTIONS` with no
-        # `Authorization` header (the actual credentialed request follows only if this
-        # succeeds), so demanding a bearer here 401s EVERY cross-origin call before it starts:
-        # any token-gated instance whose console is a different origin — the desktop webview
-        # (tauri://localhost) is the common one — can't talk to its own server. This
-        # middleware is added AFTER CORSMiddleware and so wraps outside it (Starlette runs
-        # later-added middleware first), meaning without this branch the preflight never
-        # reaches CORS to be answered. Preflight carries no credentials and triggers no side
-        # effects; the real request still passes through the checks below. Only a REAL preflight
-        # (``Origin`` + ``Access-Control-Request-Method``, exactly what CORSMiddleware answers
-        # itself) — any other OPTIONS reaches the router like any request (the fleet proxy route
-        # forwards OPTIONS to a member), so it takes the normal checks.
+        # Browsers send preflights without credentials. The console CORS middleware normally
+        # answers them first, but this guard can also run standalone. Exempt only the OPTIONS
+        # requests CORSMiddleware would answer. Other OPTIONS can reach a route (e.g. the
+        # fleet proxy forwards them to a member) and must take the normal checks.
         if (
             request.method == "OPTIONS"
             and "origin" in request.headers
@@ -1337,9 +1329,9 @@ def install(
     Two layers, added in this order so the second wraps the first (Starlette runs the
     last-added middleware outermost): ``A2AAuthMiddleware`` (credentials, HTTP only), then
     ``a2a_impl.hosts.HostGuardMiddleware`` — the open-mode Host allowlist + JSON content-type
-    rule (#3668), pure ASGI so it also covers WebSocket routes, and outermost so a refused
-    request reaches nothing. Between them, ``a2a_impl.stream_guard.DeviceStreamGuard`` closes
-    a paired device's streamed responses within one keepalive of a revoke, and
+    rule (#3668), pure ASGI so it also covers WebSocket routes. It applies console CORS to
+    its own HTTP refusals and the inner stack. Between them, ``a2a_impl.stream_guard.DeviceStreamGuard``
+    closes a paired device's streamed responses within one keepalive of a revoke, and
     ``a2a_impl.socket_guard.DeviceSocketGuard`` does the same for its open WebSockets
     (ADR 0121 D5)."""
     from a2a_impl.hosts import HostGuardMiddleware
