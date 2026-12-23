@@ -1,1 +1,0 @@
-- **Compare saved variations side by side.** With Preview open, saving a version now takes a picture without reloading your tab. At full width, Compare appears when Original and every saved version have pictures. If a picture is unavailable, you can still flip through the saved files and keep a version.
