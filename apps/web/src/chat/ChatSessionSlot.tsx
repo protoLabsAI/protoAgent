@@ -52,8 +52,10 @@ import { ChatStatusRail } from "./ChatStatusRail";
 import { GoalRunStrip } from "./GoalRunStrip";
 import { DirectiveWorkRequest } from "./DirectiveStrip";
 import { messageId } from "./messageId";
+import { useCodePaneEnabled } from "../codeviewer/enabled";
 import { openCode } from "../codeviewer/open";
 import { removePicks, useDraftPicks } from "./pickAttachments";
+import { VariationsRow } from "./VariationsRow";
 import { freshPickLines } from "./pickStamps";
 import { sentAttachments } from "./imageThumbnails";
 import { readyNativeAttachments, readyNativeImages, useAttachments } from "./useAttachments";
@@ -2071,6 +2073,17 @@ export function ChatSessionSlot({
   // components can't evict another's. Created once per slot (the slot outlives individual turns).
   const [componentFrameRegistry] = useState(() => createFrameRegistry());
 
+  // "Use this" on the variations row (§4.8): a normal, visible turn through the slot's send
+  // path (keep this version, remove the others); focus then moves to the message box (§6).
+  // Mounted only where the transcript's undo journal feed is (code pane on, not Home): the
+  // set comes from that journal, and the routes 404 with the pane off.
+  const variationsOn = useCodePaneEnabled() && !home;
+  const sendVariationChoice = useLatestCallback((text: string) => {
+    if (!session || artifactIsBusy() || signedOut || noModel) return;
+    void runTurn(text);
+    textareaRef.current?.focus();
+  });
+
   const transcriptHandlesDecision = hasDecisionTranscript(hitl, messages);
 
   if (!session) return null;
@@ -2228,6 +2241,12 @@ export function ChatSessionSlot({
             </Button>
           </Callout>
         )}
+        {/* The variations row (engineer workspace §4.8): directly above the existing
+            composer, where picks sit, only while the agent shows a set. "Use this" is a
+            normal turn through runTurn (the same path the artifact bridge uses). */}
+        {variationsOn ? (
+          <VariationsRow sessionId={sessionId} busy={artifactIsBusy() || signedOut || noModel} onUseThis={sendVariationChoice} />
+        ) : null}
         {signedOut ? (
           /* Deliberate OAuth signed-out state (#2513): the composer is out of
              service — an enabled Send would only fail locally. Reconnect opens

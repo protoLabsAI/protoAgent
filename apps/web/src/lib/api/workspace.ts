@@ -150,6 +150,28 @@ export type UndoResult = {
 /** The 409 `conflict` detail: nothing was written. */
 export type UndoConflict = { path: string; reason: string };
 
+/** One entry of a turn's variation set (GET /api/fs/undo/variants, ADR 0112 variations).
+ *  The list starts with the built-in "Original" (`id: "original"`, the pre-turn state) and
+ *  then the saved variations, oldest first. Metadata only. */
+export type VariantRow = { id: string; label: string; at: number; active: boolean; paths: string[] };
+
+/** The turn's set: `variants` is empty when the turn holds no set. */
+export type VariantList = {
+  turn: string;
+  active: string | null;
+  max: number;
+  variants: VariantRow[];
+  not_included: UndoConflict[];
+};
+
+/** 200 from POST /api/fs/undo/variants/switch. */
+export type VariantSwitchResult = {
+  variant: string;
+  written: string[];
+  not_included: UndoConflict[];
+  message: string;
+};
+
 const PREVIEW = "/api/plugins/agent_browser/preview";
 
 export const workspaceApi = {
@@ -263,6 +285,15 @@ export const workspaceApi = {
   },
   // `{before: null, after: null}` when the turn has no pair (normal); ask only when the
   // list row's `preview` is true.
+  // Variations of one turn (ADR 0112): the set (Original + saved ones), and flipping the
+  // working tree to one of them. A 409 `conflict` carries `conflicts` on `ApiError.detail`
+  // and means nothing was written.
+  fsVariants(session: string, turn: string) {
+    return request<VariantList>(`/api/fs/undo/variants?${new URLSearchParams({ session, turn })}`);
+  },
+  fsVariantSwitch(body: { session: string; turn: string; variant: string }) {
+    return request<VariantSwitchResult>("/api/fs/undo/variants/switch", { method: "POST", body });
+  },
   fsUndoPreview(session: string, turn: string) {
     return request<{ before: string | null; after: string | null }>(
       `/api/fs/undo/preview?${new URLSearchParams({ session, turn })}`,

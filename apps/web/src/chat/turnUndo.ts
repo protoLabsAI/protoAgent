@@ -284,6 +284,9 @@ export function TurnUndoFeed({ sessionId, settleKey }: { sessionId: string; sett
       return;
     }
     void qc.invalidateQueries({ queryKey: turnUndoQueryKey(sessionId) });
+    // The session's variation sets (variations.ts `sessionVariationsKey`): a turn that saved
+    // or kept variations changes the set without changing the journal row.
+    void qc.invalidateQueries({ queryKey: ["fs-undo-variants", sessionId] });
   }, [qc, sessionId, settleKey]);
   return null;
 }

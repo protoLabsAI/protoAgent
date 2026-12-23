@@ -9,6 +9,9 @@ import { SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
 import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
+import { chatStore } from "../chat/chat-store";
+import { resetTurnUndoStore, useTurnUndoStore } from "../chat/turnUndo";
+import { resetVariationsStore } from "../chat/variations";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -945,6 +948,82 @@ describe("session recovery", () => {
     expect(host.textContent).toContain("Preview needs the Browser plugin");
     await advance(1_000);
     expect(tab().dataset.phase).toBe("running");
+  });
+});
+
+describe("Compare (variations, full width only)", () => {
+  const variants = () => [
+    { id: "original", label: "Original", at: 1, active: false, paths: ["src/Hero.tsx"] },
+    { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"] },
+    { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"] },
+  ];
+
+  function showSet() {
+    resetTurnUndoStore();
+    resetVariationsStore();
+    const session = chatStore.createSession().id;
+    expect(chatStore.getSnapshot().currentSessionId).toBe(session);
+    useTurnUndoStore.setState({ rows: { [session]: [{
+      turn: "t2", task: null, preview: true, at: 200, project: "app", paths: ["src/Hero.tsx"], not_undoable: [],
+      changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [], redoable: false,
+    }] } });
+    vi.spyOn(api, "fsVariants").mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: variants(), not_included: [] });
+    vi.spyOn(api, "fsUndoPreview").mockResolvedValue({ before: "data:image/jpeg;base64,QkVGT1JF", after: null });
+    const flip = vi.spyOn(api, "fsVariantSwitch").mockResolvedValue({ variant: "a1", written: ["src/Hero.tsx"], not_included: [], message: "" });
+    return { session, flip };
+  }
+
+  afterEach(() => {
+    resetTurnUndoStore();
+    resetVariationsStore();
+  });
+
+  it("at full width shows every version as a labelled frame; selected and focus differ; a cell flips", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session, flip } = showSet();
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("full");
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+
+    const toggle = host.querySelector<HTMLButtonElement>("[data-testid=preview-compare-toggle]")!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => toggle.click());
+    await flush();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    const grid = host.querySelector("[data-testid=preview-compare]")!;
+    const cells = [...grid.querySelectorAll<HTMLButtonElement>("button.pl-thumb")];
+    // The count is the list's (Original + saved), each labelled "n · name".
+    expect(cells.map((c) => c.getAttribute("aria-label"))).toEqual(["1 · Original", "2 · Bigger call to action", "3 · Tighter hierarchy"]);
+    expect(cells.map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+    expect(cells[2].classList.contains("pl-thumb--selected")).toBe(true);
+    // Original's frame is the turn's pre-turn shot.
+    expect(cells[0].querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,QkVGT1JF");
+    // The live page stays mounted behind the grid.
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(true);
+
+    await act(async () => cells[1].click());
+    await flush();
+    expect(flip).toHaveBeenCalledWith({ session, turn: "t2", variant: "a1" });
+  });
+
+  it.each([[700, "compact"], [360, "phone"]])("is hidden at %ipx (%s): flip from the chat row instead", async (w, layout) => {
+    width = w;
+    fakeSession(stateOf(server()));
+    showSet();
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe(layout);
+    expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+  });
+
+  it("has no Compare button while no set is showing", async () => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    resetTurnUndoStore();
+    await render(<PreviewTab project="app" />);
+    expect(host.querySelector("[data-testid=preview-compare-toggle]")).toBeNull();
   });
 });
 
