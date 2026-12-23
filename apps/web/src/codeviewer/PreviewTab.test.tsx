@@ -713,7 +713,7 @@ describe("picking on a page that moves", () => {
 });
 
 describe("pointer type, not pane width, picks the touch controls", () => {
-  afterEach(() => { useUI.setState({ surfaceModal: null }); });
+  afterEach(() => { act(() => useUI.setState({ surfaceModal: null })); });
 
   it("a mouse in a narrow pane beside chat gets the Click hint and no Back to message", async () => {
     fakeSession(stateOf(server()));

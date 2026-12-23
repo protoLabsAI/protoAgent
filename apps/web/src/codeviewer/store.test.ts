@@ -39,6 +39,11 @@ describe("normalizeRef", () => {
     expect(normalizeRef({ project: "p", path: "a", note: "  why  ", source: "component" })?.note).toBe("why");
     expect(normalizeRef({ project: "p", path: "a", note: "   ", source: "component" })?.note).toBeUndefined();
   });
+  it("keeps the approximate flag only for an uncertain source range", () => {
+    const ref = { project: "app", path: "Hero.tsx", line: 8, endLine: 10, source: "link" } as const;
+    expect(normalizeRef({ ...ref, approximate: true })).toMatchObject({ line: 8, endLine: 10, approximate: true });
+    expect(normalizeRef({ ...ref, approximate: false })).not.toHaveProperty("approximate");
+  });
 });
 
 describe("showCodeRef", () => {

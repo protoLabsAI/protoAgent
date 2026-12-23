@@ -19,7 +19,7 @@ import { Tooltip, useToast } from "@protolabsai/ui/overlays";
 import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 
 import { onChatReady } from "../app/chatSlashPalette";
 import { navigate } from "../app/palette/nav";
@@ -540,7 +540,7 @@ function Running({ project, state, phase, layout }: {
   }
 
   const pickButton = useRef<HTMLButtonElement | null>(null);
-  function togglePick(event: React.MouseEvent<HTMLButtonElement>) {
+  function togglePickMode(event: MouseEvent<HTMLButtonElement>) {
     pickButton.current = event.currentTarget;
     setPick(!picking);
   }
@@ -638,14 +638,14 @@ function Running({ project, state, phase, layout }: {
           )}
           {phone ? (
             // On phones Pick renames to Done instead of being a pressed toggle (§6).
-            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePick} data-testid="preview-pick">
+            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePickMode} data-testid="preview-pick">
               <MousePointerClick size={14} aria-hidden />
               {picking ? "Done" : "Pick"}
             </Button>
           ) : (
             <Tooltip label={compact ? "Pick" : ""}>
               <Button size="sm" icon={compact} variant={picking ? "primary" : "ghost"} aria-pressed={picking}
-                aria-label={compact ? "Pick" : undefined} onClick={togglePick} data-testid="preview-pick">
+                aria-label={compact ? "Pick" : undefined} onClick={togglePickMode} data-testid="preview-pick">
                 <MousePointerClick size={14} aria-hidden />
                 {compact ? null : "Pick"}
               </Button>
