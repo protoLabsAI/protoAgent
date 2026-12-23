@@ -184,7 +184,8 @@ def build_panel_data_router(cfg: dict | None):
     async def _stream(ws: WebSocket):
         """Interactive viewport: CDP screencast frames out (binary JPEG), operator
         input in (JSON → ``Input.dispatch*``). A Preview client sends {t:"pick",x,y}
-        instead of a click, or {t:"pick-mode",enabled:true} to intercept left clicks.
+        instead of a click, {t:"pick-area",x,y,w,h} for a drag in CSS pixels,
+        or {t:"pick-mode",enabled:true} to intercept left clicks.
         One sender drains frames, navigation state and non-coalesced pick replies."""
         ok, device_id = browser_stream.redeem_ticket(ws.query_params.get("ticket", ""))
         if not ok:
@@ -293,12 +294,15 @@ def build_panel_data_router(cfg: dict | None):
                             await picks.put(reply)
                             pending.set()
                             continue
-                        if kind in ("pick", "pick-hover") or (click and msg.get("action") == "down"):
+                        if kind in ("pick", "pick-hover", "pick-area") or (click and msg.get("action") == "down"):
                             try:
-                                action = picker.inspect if kind == "pick-hover" else picker.pick
-                                reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
-                                                     path=msg.get("path"), move=msg.get("move"),
-                                                     handle=msg.get("handle"))
+                                if kind == "pick-area":
+                                    reply = await picker.pick_area({k: msg[k] for k in ("x", "y", "w", "h")})
+                                else:
+                                    action = picker.inspect if kind == "pick-hover" else picker.pick
+                                    reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
+                                                         path=msg.get("path"), move=msg.get("move"),
+                                                         handle=msg.get("handle"))
                             except Exception:  # Bad point, detached node or expired Preview. Keep driving.
                                 reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
                             if type(msg.get("request")) is int:
@@ -644,12 +648,17 @@ if(EMBED) window.addEventListener("message",e=>{
   if(e.source!==parent || parent===window) return;
   if(e.data?.type==="protoagent:init") previewOrigin=e.origin;
   if(e.origin!==previewOrigin || e.data?.type!=="preview-pick") return;
-  const {t,x,y,path,handle,move,request,dx,dy,picks}=e.data;
-  if(!["pick","pick-hover","pick-scroll","pick-locate"].includes(t)) return;
+  const {t,x,y,w,h,path,handle,move,request,dx,dy,picks}=e.data;
+  if(!["pick","pick-area","pick-hover","pick-scroll","pick-locate"].includes(t)) return;
   if(!connected){ if(t!=="pick-scroll") pickReply({t:"pick-error",request}); return; }
   if(t==="pick-locate"){ send({t,request,picks}); return; }
   const r=cv.getBoundingClientRect();
   const point=path || handle ? {} : pos({clientX:r.left+x*r.width,clientY:r.top+y*r.height});
+  if(t==="pick-area"){
+    const end=pos({clientX:r.left+(x+w)*r.width,clientY:r.top+(y+h)*r.height});
+    send({t,request,...point,w:end.x-point.x,h:end.y-point.y});
+    return;
+  }
   if(t==="pick-scroll"){
     // The host overlay covers the canvas while picking: scroll the page as the
     // canvas wheel would, in page CSS px (a scaled device frame moves more).

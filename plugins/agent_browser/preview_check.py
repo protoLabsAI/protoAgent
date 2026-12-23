@@ -148,11 +148,17 @@ async def _clip(cdp, manager, target):
     if (not isinstance(rect, list) or len(rect) != 4
             or not all(type(v) in (int, float) and math.isfinite(v) for v in rect)):
         return None
-    left, top, right, bottom = rect
     metrics = await cdp.call("Page.getLayoutMetrics")
     view, page = metrics["cssLayoutViewport"], metrics["cssContentSize"]
-    left, right = left + view["pageX"], right + view["pageX"]
-    top, bottom = top + view["pageY"], bottom + view["pageY"]
+    if "rect" in target:
+        # The container must still exist, but the drag already has page coordinates.
+        if rect[0] >= rect[2] or rect[1] >= rect[3]:
+            return None
+        left, top, right, bottom = target["rect"]
+    else:
+        left, top, right, bottom = rect
+        left, right = left + view["pageX"], right + view["pageX"]
+        top, bottom = top + view["pageY"], bottom + view["pageY"]
     if not (left < right and top < bottom and left < page["width"] and top < page["height"]
             and right > 0 and bottom > 0):
         return None
