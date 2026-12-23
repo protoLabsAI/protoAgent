@@ -1713,3 +1713,49 @@
 .mshell-conversations .thread-jobs__row {
   min-height: 44px;
 }
+
+/* Let the warning sentence wrap in a narrow chat column. The DS owns chip
+   layout and controls; the detail floats above this same attachment row. */
+.pl-prompt__chip:has(.pick-detail) { max-width: 100%; min-width: 0; }
+.pl-prompt__chip:has(.pick-detail) .pl-prompt__chip-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  flex-shrink: 1;
+}
+.pl-prompt__chip:has(.pick-detail):not(:has(.pl-prompt__chip-dot)) .pl-prompt__chip-meta::before { content: "· "; }
+.pl-prompt__chip:has(.pick-detail) .pl-prompt__chip-name { flex-shrink: 0; max-width: 7em; }
+.pl-prompt__chip-size:has(.pick-detail) { display: contents; }
+.pick-detail {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + var(--pl-space-1));
+  left: 0;
+  max-width: min(100%, 22rem);
+  max-height: 35vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--pl-space-2);
+  background: var(--pl-color-bg-raised);
+  color: var(--pl-color-fg);
+  border: 1px solid var(--pl-color-border);
+  border-radius: var(--pl-radius);
+  pointer-events: none;
+}
+.pick-detail img { display: block; max-height: 16vh; max-width: 100%; margin-bottom: var(--pl-space-1); }
+.pl-prompt__chip:is(:hover, :focus-within) .pick-detail { display: block; }
+@media (hover: none) {
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .pl-prompt__chip-open:has(.pick-detail) { position: relative; }
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .pl-prompt__chip-open:has(.pick-detail)::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+    width: 100%;
+    height: 100%;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

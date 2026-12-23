@@ -56,6 +56,8 @@ class Chrome:
         self.clicks = []
         self.capture_error = None
         self.on_reload = lambda: None
+        self.located = []
+        self.origin = ORIGIN
 
     def __aiter__(self):
         return self
@@ -78,6 +80,9 @@ class Chrome:
         result = {}
         if cmd == "Debugger.enable":
             self.script()
+        elif cmd == "Runtime.evaluate" and "protoagent.previewPicks" in params["expression"]:
+            self.located.append(params["expression"])
+            result = {"result": {"value": [self.origin, 200, 100, {"a1": [5, 6, 50, 30], "gone": None}]}}
         elif cmd == "Runtime.evaluate" and not params.get("awaitPromise"):
             result = {"result": {"value": [ORIGIN, 21, 490, 200, 100]}}
         elif cmd == "DOM.getNodeForLocation":
@@ -264,13 +269,24 @@ def test_react_19_inspection_reads_host_and_owner_debug_stacks():
     if not node:
         pytest.skip("node not on PATH")
     script = """
-    const innerWidth = 300, innerHeight = 200;
+    const innerWidth = 300, innerHeight = 200, window = {scrollX: 0, scrollY: 0};
     const getComputedStyle = () => ({getPropertyValue: () => 'red'});
     const el = {nodeType: 1, localName: 'a', getAttribute: () => null,
       getBoundingClientRect: () => ({top: 10, left: 5, bottom: 30, right: 100}),
       __reactFiber$test: {_debugStack: {stack: 'library'},
         _debugOwner: {type: function Link(){}, _debugStack: {stack: 'project'}}}};
-    """ + f"console.log(JSON.stringify(({pick._INSPECT}).call(el, ['color'])))"
+    const hidden = {getClientRects: () => []};
+    const parent = {children: [hidden, el], firstElementChild: hidden, scrollIntoView() {}};
+    const document = {documentElement: parent};
+    Object.assign(el, {parentElement: parent, getClientRects: () => [{}], scrollIntoView() {}});
+    hidden.nextElementSibling = el;
+    """ + f"""
+    const inspected = ({pick._INSPECT}).call(el, ['color']);
+    const navigate = {pick._NAVIGATE};
+    if (navigate([], 'child') !== el || navigate(inspected.path, 'parent') !== parent)
+      throw Error('cursor did not round-trip');
+    console.log(JSON.stringify(inspected));
+    """
     data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
     assert data["owners"] == [{"tag": "a", "stack": "library"}, {"tag": "Link", "stack": "project"}]
 
@@ -310,6 +326,10 @@ def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
     client = TestClient(app)
     ticket = client.post("/stream-ticket").json()["ticket"]
     with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
+        ws.send_json({"t": "pick-hover", "x": 20, "y": 15, "request": 7})
+        hover = ws.receive_json()
+        assert hover["request"] == 7 and hover["cursor"]["rect"] == [10, 10, 50, 30]
+        assert hover["cursor"]["tag"] == "a"
         for enabled in (True, False):
             ws.send_json({"t": "pick-mode", "enabled": enabled})
             for action in ("down", "up"):
@@ -317,3 +337,59 @@ def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
         ws.send_json({"t": "pick", "x": 20, "y": 15})
         assert [ws.receive_json()["number"] for _ in range(2)] == [1, 2]
         assert page.chrome.clicks == ["mousePressed", "mouseReleased"]
+        # While picking, the overlay's wheel still reaches the page: it scrolls, never picks.
+        ws.send_json({"t": "pick-mode", "enabled": True})
+        ws.send_json({"t": "wheel", "x": 20, "y": 15, "dx": 0, "dy": 120})
+        # Badges re-measure their elements; a bad request reads as nothing to show.
+        ws.send_json({"t": "pick-locate", "request": 9, "picks": [{"key": "a1", "path": [1, 0], "tag": "a"}]})
+        located = ws.receive_json()
+        assert located == {"t": "pick-locate", "request": 9, "viewport": [200, 100],
+                           "rects": {"a1": [5, 6, 50, 30], "gone": None}}
+        ws.send_json({"t": "pick-locate", "request": 10, "picks": [{"key": "a1", "path": ["x"], "tag": "a"}]})
+        assert ws.receive_json() == {"t": "pick-locate", "request": 10, "rects": {}, "viewport": [1, 1]}
+        assert page.chrome.clicks[-1] == "mouseWheel"
+
+
+async def test_locate_reads_only_the_preview_origin(page, session):
+    items = [{"key": "a1", "path": [0, 2], "tag": "button"}]
+    assert (await session.locate(items))["rects"]["a1"] == [5, 6, 50, 30]
+    assert '"path": [0, 2]' in page.chrome.located[-1]
+    page.chrome.origin = "https://elsewhere.test"
+    assert (await session.locate(items))["rects"] == {}
+    for bad in (None, [{"key": "", "path": [], "tag": "a"}], [{"key": "k", "path": [-1], "tag": "a"}]):
+        with pytest.raises(ValueError):
+            await session.locate(bad)
+
+
+@pytest.mark.platform_sensitive
+def test_locate_follows_the_picked_element_and_hides_it_off_screen_or_gone():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = """
+    const innerWidth = 300, innerHeight = 200, location = {origin: 'http://localhost:5173'};
+    globalThis.window = globalThis;
+    const box = (left, top) => ({left, top, right: left + 40, bottom: top + 20, width: 40, height: 20});
+    const make = (localName) => ({localName, isConnected: true, children: [], at: box(10, 10),
+      getBoundingClientRect() { return this.at; }});
+    const count = make('button'), explore = make('a'), main = make('main');
+    main.children = [count, explore];
+    const document = {documentElement: {children: [main]}};
+    const locate = """ + pick._LOCATE + """;
+    const run = () => locate([{key: 'p3', path: [0, 0], tag: 'button'}, {key: 'bad', path: [0, 1], tag: 'div'}])[3];
+    const out = [];
+    out.push(run());
+    // an edit inserts a sibling above: the path now names a different element,
+    // the badge still follows the one picked
+    main.children = [explore, count];
+    count.at = box(10, 60);
+    out.push(run());
+    count.at = box(10, -50);          // scrolled off the top
+    out.push(run());
+    count.isConnected = false;        // React replaced it
+    out.push(run());
+    console.log(JSON.stringify(out));
+    """
+    data = json.loads(subprocess.check_output([node, "-e", script], timeout=10))
+    assert data == [{"p3": [10, 10, 50, 30], "bad": None}, {"p3": [10, 60, 50, 80], "bad": None},
+                    {"p3": None, "bad": None}, {"p3": None, "bad": None}]

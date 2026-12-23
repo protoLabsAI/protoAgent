@@ -181,8 +181,8 @@ export const workspaceApi = {
   previewState() {
     return request<PreviewState>(PREVIEW);
   },
-  previewBindProject(project: string) {
-    return request<PreviewState>(`${PREVIEW}/project`, { method: "POST", body: { project } });
+  previewBindProject(project: string, signal?: AbortSignal) {
+    return request<PreviewState>(`${PREVIEW}/project`, { method: "POST", signal, body: { project } });
   },
   previewDevice(device: string) {
     return request<PreviewState & { ok: boolean }>(`${PREVIEW}/device`, { method: "POST", body: { device } });

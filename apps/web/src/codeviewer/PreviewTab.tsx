@@ -19,7 +19,7 @@ import { Tooltip, useToast } from "@protolabsai/ui/overlays";
 import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 
 import { onChatReady } from "../app/chatSlashPalette";
 import { navigate } from "../app/palette/nav";
@@ -28,6 +28,7 @@ import { prefillChatDraft } from "../chat/slashDispatch";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { useUI } from "../state/uiStore";
+import { usePreviewPicks } from "./PreviewPicks";
 import { markRetryRefused, useCodeViewer } from "./store";
 
 /** The plugin page the frame hosts: the Browser panel's stream client without its toolbar. */
@@ -175,6 +176,8 @@ function usePreviewSession(project: string) {
         throw error;
       }
     },
+    // A transport can reject consecutive polls with the same Error object.
+    notifyOnChangeProps: ["data", "error", "errorUpdateCount"],
     staleTime: 1_500,
     retry: false,
     refetchInterval: (q) => q.state.error ? retryDelay(failures.current)
@@ -193,8 +196,19 @@ function usePreviewSession(project: string) {
     failures.current = 0;
     async function bind() {
       if (!live) return;
+      const controller = new AbortController();
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
-        const state = await api.previewBindProject(project);
+        // Also release the shared queue when a transport ignores cancellation.
+        const state = await Promise.race([
+          api.previewBindProject(project, controller.signal),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => {
+              controller.abort();
+              reject(new Error("Opening Preview timed out. Retrying…"));
+            }, 15_000);
+          }),
+        ]);
         if (!live) return;
         if (state.project !== project) throw new Error("Preview changed projects. Retrying…");
         failures.current = 0;
@@ -205,6 +219,8 @@ function usePreviewSession(project: string) {
         if (!live) return;
         setBindError(error);
         timer = setTimeout(enqueue, retryDelay(++failures.current));
+      } finally {
+        clearTimeout(deadline);
       }
     }
     function enqueue() {
@@ -214,7 +230,12 @@ function usePreviewSession(project: string) {
     return () => { live = false; clearTimeout(timer); };
   }, [needsBind, project, qc]);
 
-  return needsBind ? { data: undefined, error: bindError } : stateQ;
+  if (needsBind) return { data: undefined, error: bindError };
+  // Keep the mounted stream through one missed poll. React Query still sees
+  // the failure and applies the short retry interval.
+  const missing = stateQ.error instanceof ApiError && stateQ.error.status === 404;
+  const transient = !missing && failures.current === 1 && phaseOf(stateQ.data, project) === "running";
+  return { data: stateQ.data, error: transient ? null : stateQ.error };
 }
 
 export default function PreviewTab({ project }: { project: string }) {
@@ -518,7 +539,11 @@ function Running({ project, state, phase, layout }: {
     setAnnounce(next ? "Pick on. Click an element, Esc to stop." : "Pick off.");
   }
 
-  function togglePick() { setPick(!picking); }
+  const pickButton = useRef<HTMLButtonElement | null>(null);
+  function togglePickMode(event: MouseEvent<HTMLButtonElement>) {
+    pickButton.current = event.currentTarget;
+    setPick(!picking);
+  }
 
   useEffect(() => {
     if (!picking) return;
@@ -526,6 +551,7 @@ function Running({ project, state, phase, layout }: {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (stageRef.current?.contains(document.activeElement)) pickButton.current?.focus();
       setPick(false);
     }
     window.addEventListener("keydown", onKeyDown, true);
@@ -549,6 +575,22 @@ function Running({ project, state, phase, layout }: {
   ];
   const phone = layout === "phone";
   const compact = layout === "compact";
+  // The pane width only shapes the bar. Touch wording follows the pointer (a real
+  // phone or a coarse pointer), and Back to message only shows when chat is hidden.
+  const isMobile = useIsMobile();
+  const fullSize = useUI((s) => s.surfaceModal?.viewId === "code");
+  const chatHidden = isMobile || fullSize;
+  const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, isMobile);
+  // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
+  const movedRef = useRef(picks.moved);
+  movedRef.current = picks.moved;
+  useEffect(() => { movedRef.current(); }, [stage.width, stage.height, device]);
+
+  function backToMessage() {
+    setPick(false);
+    if (useUI.getState().surfaceModal?.viewId === "code") useUI.getState().closeSurfaceModal();
+    requestAnimationFrame(() => onChatReady(() => prefillChatDraft(""), navigate));
+  }
 
   const preset = device === "fit" ? null : state.presets?.[device];
   const HEAD = 34; // the InlineFrameCard header
@@ -565,7 +607,7 @@ function Running({ project, state, phase, layout }: {
           ) : null}
           <Tooltip label={compact || phone ? "Reload" : ""}>
             <Button size="sm" icon={compact || phone} variant="ghost" aria-label="Reload"
-              onClick={() => void api.previewNav("reload").catch(() => undefined)}>
+              onClick={() => { picks.moved(); void api.previewNav("reload").catch(() => undefined); }}>
               <RotateCw size={14} aria-hidden />
               {compact || phone ? null : "Reload"}
             </Button>
@@ -596,14 +638,14 @@ function Running({ project, state, phase, layout }: {
           )}
           {phone ? (
             // On phones Pick renames to Done instead of being a pressed toggle (§6).
-            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePick} data-testid="preview-pick">
+            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePickMode} data-testid="preview-pick">
               <MousePointerClick size={14} aria-hidden />
               {picking ? "Done" : "Pick"}
             </Button>
           ) : (
             <Tooltip label={compact ? "Pick" : ""}>
               <Button size="sm" icon={compact} variant={picking ? "primary" : "ghost"} aria-pressed={picking}
-                aria-label={compact ? "Pick" : undefined} onClick={togglePick} data-testid="preview-pick">
+                aria-label={compact ? "Pick" : undefined} onClick={togglePickMode} data-testid="preview-pick">
                 <MousePointerClick size={14} aria-hidden />
                 {compact ? null : "Pick"}
               </Button>
@@ -622,19 +664,34 @@ function Running({ project, state, phase, layout }: {
         </p>
       ) : null}
       <div className="preview-tab__live" aria-live="polite">{announce}</div>
+      <div aria-live="polite" className={picks.notice ? "preview-picks__notice" : "preview-tab__live"}>{picks.notice}</div>
       <div ref={stageRef} className={`preview-tab__stage${preset ? " preview-tab__stage--device" : ""}`}>
-        <div className="preview-tab__frame" style={fit && fit.width ? { width: fit.width } : undefined}>
+        <div ref={picks.frame} className="preview-tab__frame" style={fit && fit.width ? { width: fit.width } : undefined}>
           <InlineFrameCard
             title={title}
             icon={<MonitorPlay size={14} />}
             state={running ? "live" : "building"}
             height={fit && fit.height ? fit.height : stage.height > HEAD ? stage.height - HEAD : undefined}
           >
-            {running ? <PluginView key={`${server.pid}`} view={STREAM_VIEW} embedded
-              onEscape={() => { if (picking) setPick(false); }} /> : null}
+            {running ? (
+              <>
+                <div className="preview-picks__stream" inert={picking}>
+                  <PluginView key={`${server.pid}`} view={STREAM_VIEW} embedded
+                    onEscape={() => { if (picking) setPick(false); }} />
+                </div>
+                {picks.overlay}
+              </>
+            ) : null}
           </InlineFrameCard>
         </div>
       </div>
+      {picks.hint}
+      {chatHidden && (picking || picks.count > 0) ? (
+        <div className="preview-picks__back">
+          <span>{picks.count} {picks.count === 1 ? "pick" : "picks"}</span>
+          <Button variant="primary" size="sm" onClick={backToMessage}>Back to message</Button>
+        </div>
+      ) : null}
     </div>
   );
 }

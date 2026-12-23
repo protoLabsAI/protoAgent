@@ -27,6 +27,21 @@ _STYLES = ("color", "background-color", "font-family", "font-size", "font-weight
            "line-height", "display", "gap", "padding", "margin", "border", "border-radius",
            "box-shadow", "width", "height")
 
+# Move in the DOM, not by hit-testing the midpoint of a neighbouring
+# rectangle (it may be entirely covered by a child). Skip unrendered siblings.
+_NAVIGATE = """function(path, move) {
+  const el = path.reduce((e, i) => e?.children[i], document.documentElement);
+  if (!move || !el) return el;
+  const step = {parent: 'parentElement', child: 'firstElementChild',
+                left: 'previousElementSibling', right: 'nextElementSibling'}[move];
+  let next = el[step];
+  while (next && move !== 'parent' && !next.getClientRects().length)
+    next = move === 'left' ? next.previousElementSibling : next.nextElementSibling;
+  if (!next) return el;
+  next.scrollIntoView({block:'nearest', inline:'nearest', behavior:'instant'});
+  return next;
+}"""
+
 # Read the host fiber first. A library may create the DOM node in node_modules,
 # in which case its owner's creation stack locates the component JSX in the app.
 _INSPECT = """function(properties) {
@@ -46,11 +61,58 @@ _INSPECT = """function(properties) {
       .map(name => el.getAttribute(name)?.slice(0, 256));
   const uniqueId = !!el.id && el.id === identity[0] &&
       el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1;
-  return {tag: el.localName, text: (el.textContent || '').slice(0, 512),
+  // DOM paths let the operator select a container even when its entire
+  // surface is covered by children. Never retain remote object handles.
+  const path = [];
+  for (let n = el; n.parentElement; n = n.parentElement)
+    path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  return {tag: el.localName, path, child: Array.from(el.children || []).some(c => c.getClientRects().length),
+          scroll: [window.scrollX, window.scrollY],
+          size: [Math.round(rect.width), Math.round(rect.height)], text: (el.textContent || '').slice(0, 512),
           identity, uniqueId, styles, owners,
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
 }"""
+
+
+# Where the numbered badges' elements are now. A pick is held by a WeakRef in a
+# symbol-keyed page-global map (no DOM attribute), so it follows its element through scrolls
+# and edits that move it; a node React replaced or removed reads as gone. The DOM
+# path anchors a pick only when the map has no entry (a new document after a
+# reload), and only if it still names the same tag.
+_LOCATE = """function(items) {
+  const key = Symbol.for('protoagent.previewPicks');
+  const reg = window[key] || (window[key] = new Map());
+  const out = {};
+  for (const {key: id, path, tag} of items) {
+    let el = reg.get(id)?.deref();
+    if (!reg.has(id)) {
+      const found = path.reduce((e, i) => e?.children[i], document.documentElement);
+      if (found && found.localName === tag) { reg.set(id, new WeakRef(found)); el = found; }
+    }
+    if (!el || !el.isConnected) { out[id] = null; continue; }
+    const r = el.getBoundingClientRect();
+    out[id] = (r.width || r.height) && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+      ? [r.left, r.top, r.right, r.bottom] : null;
+  }
+  return [location.origin, innerWidth, innerHeight, out];
+}"""
+
+
+def _locate_items(items) -> list[dict]:
+    if not isinstance(items, list) or len(items) > 64:
+        raise ValueError
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError
+        key, path, tag = item.get("key"), item.get("path"), item.get("tag")
+        if not (isinstance(key, str) and 0 < len(key) <= 64 and isinstance(tag, str) and len(tag) <= 100
+                and isinstance(path, list) and len(path) <= 256
+                and all(type(i) is int and 0 <= i < 1_000_000 for i in path)):
+            raise ValueError
+        clean.append({"key": key, "path": path, "tag": tag})
+    return clean
 
 
 @dataclass(frozen=True)
@@ -409,16 +471,28 @@ class Picker:
             await self.disable()
             raise
 
-    async def _inspect(self, x, y):
+    async def _inspect(self, x, y, *, path=None, move=None):
         cdp = self.cdp
         state = await cdp.call("Runtime.evaluate", returnByValue=True,
                                expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
         origin, sx, sy, w, h = state["result"]["value"]
-        if origin != self._origin or not (0 <= x < w and 0 <= y < h):
+        if origin != self._origin:
             raise ValueError
-        node = await cdp.call("DOM.getNodeForLocation", x=math.floor(x + sx), y=math.floor(y + sy))
-        obj = await cdp.call("DOM.resolveNode", backendNodeId=node["backendNodeId"])
-        oid = obj["object"]["objectId"]
+        if path is None:
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError
+            node = await cdp.call("DOM.getNodeForLocation", x=math.floor(x + sx), y=math.floor(y + sy))
+            obj = await cdp.call("DOM.resolveNode", backendNodeId=node["backendNodeId"])
+            oid = obj["object"]["objectId"]
+        else:
+            if not isinstance(path, list) or len(path) > 256 or not all(
+                    type(i) is int and 0 <= i < 1_000_000 for i in path):
+                raise ValueError
+            if move not in (None, "parent", "child", "left", "right"):
+                raise ValueError
+            expr = f"({_NAVIGATE})({json.dumps(path)}, {json.dumps(move)})"
+            obj = await cdp.call("Runtime.evaluate", expression=expr)
+            oid = obj["result"]["objectId"]
         try:
             result = await cdp.call("Runtime.callFunctionOn", objectId=oid, functionDeclaration=_INSPECT,
                                     arguments=[{"value": _STYLES}], returnByValue=True)
@@ -428,7 +502,7 @@ class Picker:
         left, top, right, bottom = element["rect"]
         if not (0 <= left < right <= min(w, 8192) and 0 <= top < bottom <= min(h, 8192)):
             raise ValueError
-        return element, (sx, sy), (w, h)
+        return element, tuple(element["scroll"]) if move else (sx, sy), (w, h)
 
     async def _resolve(self, resolver: Resolver | None, element: dict):
         if resolver and self._fetches:
@@ -440,13 +514,42 @@ class Picker:
             return await asyncio.to_thread(_verify, root, source)
         return None
 
-    async def pick(self, x, y) -> dict:
+    @staticmethod
+    def _cursor(element, viewport):
+        owners = element.get("owners", [])
+        return {"path": element.get("path", []), "child": element.get("child", False),
+                "rect": element["rect"], "viewport": viewport, "size": element.get("size"),
+                "tag": element["tag"][:100],
+                "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
+
+    async def locate(self, items) -> dict:
+        """Current viewport rects of the picked elements (``None`` = off screen or gone).
+        Read-only on the page and cheap: no debugger, source maps or screenshot."""
+        items = _locate_items(items)
+        server = self.manager.server
+        if not server or not server.running():
+            raise ValueError
+        url = urlsplit(server.url)
+        expr = f"({_LOCATE})({json.dumps(items)})"
+        result = await self.cdp.call("Runtime.evaluate", expression=expr, returnByValue=True)
+        origin, w, h, rects = result["result"]["value"]
+        if origin != f"{url.scheme}://{url.netloc}":   # the tab left the preview: nothing to anchor
+            rects = {}
+        return {"t": "pick-locate", "rects": rects, "viewport": [w, h]}
+
+    async def inspect(self, x, y, *, path=None, move=None):
+        """Hover or move the keyboard cursor without resolving source or reloading."""
+        await self.prepare()
+        element, _, viewport = await self._inspect(x, y, path=path, move=move)
+        return {"t": "pick-hover", "cursor": self._cursor(element, viewport)}
+
+    async def pick(self, x, y, *, path=None, move=None) -> dict:
         server = await self.prepare()
         root = Path(server.root).resolve()
         factory = _RESOLVERS.get(server.command.framework)
         resolver = factory(root, self.maps, self._origin) if factory else None
         generation = self._generation
-        element, scroll, viewport = await self._inspect(x, y)
+        element, scroll, viewport = await self._inspect(x, y, path=path, move=move)
         tag = element["tag"][:100]
         styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
         screenshot, source, design = await asyncio.gather(
@@ -476,7 +579,7 @@ class Picker:
                     "new Promise(done => requestAnimationFrame(() => {"
                     f"window.scrollTo({{left:{sx},top:{sy},behavior:'instant'}});"
                     "requestAnimationFrame(() => done(true)); }))"))
-                retry, _, _ = await self._inspect(x, y)
+                retry, _, _ = await self._inspect(x, y, path=element.get("path") if path is not None else None)
                 # Next Fast Refresh preserves state (e.g. a counter) that reload
                 # resets. A unique, untruncated ID on both pages can anchor the
                 # same element even when that state changes its visible text.
@@ -492,10 +595,12 @@ class Picker:
             except (RuntimeError, TimeoutError, KeyError, ValueError):
                 pass
         path, line, status = location or (None, None, "approximate")
+        cursor = self._cursor(element, viewport)
         content = {"tag": tag, "text": element["text"][:512], "styles": styles,
+                   "component": cursor["component"], "size": cursor["size"],
                    "file": path, "design_system": design}
         number = await asyncio.to_thread(self.manager.number_pick, server)
-        result = {"t": "pick", "number": number, "line": line,
+        result = {"t": "pick", "number": number, "line": line, "cursor": cursor,
                   "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
                   "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
         if screenshot is None:

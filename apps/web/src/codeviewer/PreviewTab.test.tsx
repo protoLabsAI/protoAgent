@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
+import { SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject } from "./store";
+import { useUI } from "../state/uiStore";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -20,7 +22,7 @@ vi.mock("@protolabsai/ui/overlays", () => ({
 vi.mock("../app/PluginView", () => ({
   PluginView: ({ view, onEscape }: { view: { path: string }; onEscape?: () => void }) => {
     mocks.streamEscape = onEscape;
-    return <div data-testid="preview-stream" data-path={view.path} />;
+    return <iframe title="Preview" src={view.path} data-testid="preview-stream" data-path={view.path} />;
   },
 }));
 vi.mock("../app/chatSlashPalette", () => ({ onChatReady: (act: () => void) => act() }));
@@ -132,14 +134,14 @@ describe("Code pane bar", () => {
     await flush();
     expect(modes[2].getAttribute("aria-pressed")).toBe("true");
     expect(tab()).not.toBeNull();
-    expect(bind).toHaveBeenLastCalledWith("app");
+    expect(bind).toHaveBeenLastCalledWith("app", expect.any(AbortSignal));
     expect(host.textContent).toContain("pnpm run dev");
 
     // Switching project switches the preview (and binds the plugin session to it).
     expect(nav).not.toHaveBeenCalled();
     await act(async () => setDiffProject("web"));
     await flush();
-    expect(bind).toHaveBeenLastCalledWith("web");
+    expect(bind).toHaveBeenLastCalledWith("web", expect.any(AbortSignal));
     expect(tab().dataset.phase).toBe("idle");
   });
 });
@@ -524,6 +526,232 @@ describe("showing the dev server in the shared browser", () => {
   });
 });
 
+function stream() {
+  const iframe = host.querySelector("iframe")!;
+  const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => {});
+  const overlay = host.querySelector<HTMLElement>(".preview-picks__overlay")!;
+  const cursor = { path: [1], tag: "button", component: "HeroCta", size: [148, 40], child: false, box: [.1, .2, .4, .5] };
+  function reply(overrides = {}, origin = new URL(iframe.src).origin) {
+    const request = post.mock.calls[post.mock.calls.length - 1][0] as { request: number; t: string };
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: iframe.contentWindow, origin,
+        data: { type: "preview-pick-reply", reply: { ...request, cursor, line: null,
+          untrusted: '--- AGENT_BROWSER_PAGE_CONTENT nonce=abc origin=preview ---\n{"file":null}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=abc ---',
+          ...overrides } },
+      }));
+    });
+  }
+  type Sent = { t: string; request: number; picks?: { key: string }[]; dx?: number; dy?: number };
+  const sent = () => post.mock.calls.map((c) => c[0] as Sent);
+  const last = (t: string) => sent().filter((m) => m.t === t).pop();
+  function deliver(body: Record<string, unknown>) {
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: iframe.contentWindow, origin: new URL(iframe.src).origin,
+        data: { type: "preview-pick-reply", reply: body },
+      }));
+    });
+  }
+  /** Answer the latest badge measurement with each pick's box (null = off screen or gone). */
+  function locate(box: number[] | null, request = last("pick-locate")!) {
+    deliver({ t: "pick-locate", request: request.request,
+      boxes: Object.fromEntries(request.picks!.map((p) => [p.key, box])) });
+  }
+  return { overlay, post, reply, cursor, sent, last, deliver, locate };
+}
+
+const badge = () => host.querySelector<HTMLElement>(".preview-picks__badge");
+
+it("enters the page only on focus, moves with arrows and toggles a pick with Enter or Space", async () => {
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => { button("Pick").focus(); button("Pick").click(); });
+  const { overlay, post, reply, locate } = stream();
+  expect(document.activeElement).toBe(button("Pick"));
+  act(() => overlay.focus());
+  reply({}, "https://other.example");
+  expect(host.querySelector(".preview-picks__outline")).toBeNull();
+  reply();
+  expect(overlay.textContent).toContain("button · HeroCta · 148×40");
+  const key = (key: string) => act(() => {
+    overlay.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  for (const [arrow, move] of Object.entries({ ArrowUp: "parent", ArrowDown: "child", ArrowLeft: "left", ArrowRight: "right" })) {
+    key(arrow);
+    expect(post.mock.calls[post.mock.calls.length - 1][0]).toMatchObject({ path: [1], move });
+    reply();
+  }
+  key("Enter");
+  reply({ reloaded: true });
+  // The reply measured the page before its reload: the badge waits for a fresh measurement.
+  expect(badge()).toBeNull();
+  expect(host.querySelector(".preview-picks__notice")?.textContent).toBe("Preview reloaded to find the current line.");
+  locate([.1, .2, .4, .5]);
+  expect(badge()?.textContent).toBe("1");
+  key(" ");
+  reply();
+  expect(host.querySelector(".preview-picks__badge")).toBeNull();
+  key("Escape");
+  expect(document.activeElement).toBe(button("Pick"));
+});
+
+it("lets a touch operator move the latest pick without adding a second pick", async () => {
+  mocks.mobile = true;
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  act(() => button("Pick").click());
+  expect(host.textContent).toContain("Tap to pick · Tap a pick again to drop · Done to stop");
+  const { overlay, reply, cursor } = stream();
+  act(() => overlay.click());
+  reply();
+  expect(host.textContent).toContain("Picked: Button");
+  expect(button("Child").disabled).toBe(true);
+  act(() => button("Parent").click());
+  reply({ cursor: { ...cursor, path: [], child: true, tag: "main" } });
+  expect(button("Parent").disabled).toBe(true);
+  expect(host.textContent).toContain("Picked: Main");
+  expect(host.querySelectorAll(".preview-picks__badge")).toHaveLength(1);
+  expect(hasButton("Back to message")).toBe(true);
+});
+
+describe("picking on a page that moves", () => {
+  async function advance(ms: number) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  }
+  async function picked() {
+    vi.useFakeTimers();
+    fakeSession(stateOf(server()));
+    await render(<PreviewTab project="app" />);
+    act(() => button("Pick").click());
+    const s = stream();
+    act(() => { s.overlay.dispatchEvent(new MouseEvent("pointermove", { bubbles: true })); });
+    s.reply({ t: "pick-hover" });
+    expect(host.querySelector(".preview-picks__outline")).not.toBeNull();
+    act(() => s.overlay.click());
+    s.reply();
+    expect(badge()?.style.top).toBe("20%");
+    return s;
+  }
+
+  it("a wheel over the overlay scrolls the page, hides the badge until it is measured again and refreshes the hover", async () => {
+    const s = await picked();
+    const wheel = new WheelEvent("wheel", { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true });
+    act(() => { s.overlay.dispatchEvent(wheel); });
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(s.last("pick-scroll")).toMatchObject({ dx: 0, dy: 48 });
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(1);
+    expect(badge()).toBeNull();
+    expect(host.querySelector(".preview-picks__outline")).toBeNull();
+
+    // A measurement from before the scroll never places the badge.
+    const before = s.last("pick-locate")!;
+    s.locate([.1, .2, .4, .5], before);
+    expect(badge()).toBeNull();
+    const hovers = s.sent().filter((m) => m.t === "pick-hover").length;
+    await advance(SETTLE_MS);
+    expect(s.sent().filter((m) => m.t === "pick-hover")).toHaveLength(hovers + 1);
+    const after = s.last("pick-locate")!;
+    expect(after.request).toBeGreaterThan(before.request);
+    s.locate([.1, -.05, .4, .1], after);
+    expect(badge()?.style.top).toBe("0%");
+    s.locate(null, after);
+    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true })); });
+    await advance(SETTLE_MS);
+    s.locate(null);   // scrolled off screen: no badge anywhere
+    expect(badge()).toBeNull();
+  });
+
+  it("a touch drag scrolls the page without picking", async () => {
+    const s = await picked();
+    const touch = (type: string, y: number) => act(() => {
+      s.overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 5, pointerType: "touch", clientX: 10, clientY: y }));
+    });
+    touch("pointerdown", 200);
+    touch("pointermove", 197);   // within the tap slop: still a tap
+    expect(s.last("pick-scroll")).toBeUndefined();
+    touch("pointermove", 170);
+    expect(s.last("pick-scroll")).toMatchObject({ dx: 0, dy: 30 });
+    touch("pointerup", 170);
+    act(() => s.overlay.click());
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(1);
+    expect(badge()).toBeNull();
+    // The next tap picks again.
+    touch("pointerdown", 100);
+    touch("pointerup", 100);
+    act(() => s.overlay.click());
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(2);
+  });
+
+  it("badges follow their element through a layout change and hide when it is gone", async () => {
+    const s = await picked();
+    const n = s.sent().filter((m) => m.t === "pick-locate").length;
+    s.locate([.1, .2, .4, .5]);
+    // A new frame (an edit re-rendered the page) measures the badges again.
+    s.deliver({ t: "frame" });
+    await advance(200);
+    expect(s.sent().filter((m) => m.t === "pick-locate").length).toBeGreaterThan(n);
+    s.locate([.5, .7, .6, .8]);
+    expect(badge()?.style.left).toBe("50%");
+    expect(badge()?.style.top).toBe("70%");
+    s.deliver({ t: "frame" });
+    await advance(200);
+    s.locate(null);   // React replaced or removed the element
+    expect(badge()).toBeNull();
+
+    // The page scrolled or navigated by itself: hidden at once, back when measured.
+    s.deliver({ t: "frame" });
+    await advance(200);
+    s.locate([.5, .7, .6, .8]);
+    expect(badge()).not.toBeNull();
+    s.deliver({ t: "moved" });
+    expect(badge()).toBeNull();
+    await advance(SETTLE_MS);
+    s.locate([.2, .3, .4, .5]);
+    expect(badge()?.style.top).toBe("30%");
+  });
+});
+
+describe("pointer type, not pane width, picks the touch controls", () => {
+  afterEach(() => { act(() => useUI.setState({ surfaceModal: null })); });
+
+  it("a mouse in a narrow pane beside chat gets the Click hint and no Back to message", async () => {
+    fakeSession(stateOf(server()));
+    width = 360;
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("phone");
+    act(() => button("Pick").click());
+    expect(host.textContent).toContain("Click to pick or drop");
+    expect(host.textContent).not.toContain("Tap to pick");
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    expect(host.textContent).not.toContain("Picked:");
+    expect(hasButton("Parent")).toBe(false);
+    expect(hasButton("Back to message")).toBe(false);
+    // Full size hides the chat: now there is a way back to the message.
+    act(() => useUI.setState({ surfaceModal: { viewId: "code", state: {} as never } }));
+    expect(hasButton("Back to message")).toBe(true);
+  });
+
+  it("a coarse pointer in a wide pane gets the Tap hint with Parent and Child", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {},
+    }));
+    fakeSession(stateOf(server()));
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("full");
+    act(() => button("Pick").click());
+    expect(host.textContent).toContain("Tap to pick · Tap a pick again to drop · Done to stop");
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    expect(host.textContent).toContain("Picked: Button");
+    expect(hasButton("Parent") && hasButton("Child")).toBe(true);
+    expect(hasButton("Back to message")).toBe(false);
+  });
+});
+
 describe("session recovery", () => {
   async function advance(ms: number) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -547,9 +775,28 @@ describe("session recovery", () => {
     await act(async () => release());
     await flush();
     expect(phaseWhileWaiting).toBe("binding");
-    expect(session.bind.mock.calls).toEqual([["app"], ["web"]]);
+    expect(session.bind.mock.calls.map(([project]) => project)).toEqual(["app", "web"]);
     expect((await api.previewState()).project).toBe("web");
     expect(tab().dataset.phase).toBe("idle");
+  });
+
+  it("aborts a stuck bind, frees a later project and retries a still-current timeout", async () => {
+    vi.useFakeTimers();
+    const { bind } = fakeSession(stateOf(server()));
+    const stuck = () => new Promise<PreviewState>(() => {});
+    bind.mockImplementationOnce(stuck).mockImplementation(async project => stateOf(server(), project));
+    await render(<PreviewTab key="app" project="app" />);
+    await render(<PreviewTab key="web" project="web" />);
+    await advance(15_000);
+    expect(bind.mock.calls[0][1]?.aborted).toBe(true);
+    expect(bind.mock.calls[1][0]).toBe("web");
+    expect(tab().dataset.phase).toBe("running");
+
+    bind.mockImplementationOnce(stuck);
+    await render(<PreviewTab key="app" project="app" />);
+    await advance(16_000);
+    expect(bind.mock.calls.slice(2).map(([name]) => name)).toEqual(["app", "app"]);
+    expect(tab().dataset.phase).toBe("running");
   });
 
   it("binds again if a poll finds a different project", async () => {
@@ -559,7 +806,7 @@ describe("session recovery", () => {
     session.set(stateOf(server({ url: "http://localhost:4200/" }), "other"));
     await act(async () => { await client.invalidateQueries(); });
     await flush();
-    expect(session.bind.mock.calls).toEqual([["app"], ["app"]]);
+    expect(session.bind.mock.calls.map(([project]) => project)).toEqual(["app", "app"]);
     expect(tab().dataset.phase).toBe("idle");
     expect(session.nav).toHaveBeenCalledTimes(1);
   });
@@ -582,6 +829,30 @@ describe("session recovery", () => {
     expect(tab().dataset.phase).toBe("idle");
   });
 
+  it("keeps Pick and its page through isolated misses, then reports two consecutive failures", async () => {
+    vi.useFakeTimers();
+    const live = stateOf(server());
+    fakeSession(live);
+    const miss = new ApiError(503, "offline");
+    vi.mocked(api.previewState).mockRejectedValueOnce(miss).mockResolvedValueOnce(live)
+      .mockRejectedValueOnce(miss).mockRejectedValueOnce(miss);
+    await render(<PreviewTab project="app" />);
+    act(() => button("Pick").click());
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    const page = host.querySelector("iframe");
+    for (const ms of [5_000, 1_000, 5_000]) {
+      await advance(ms);
+      expect(host.querySelector("iframe")).toBe(page);
+      expect(button("Pick").getAttribute("aria-pressed")).toBe("true");
+      expect(host.querySelector(".preview-picks__badge")?.textContent).toBe("1");
+    }
+    await advance(1_000);
+    expect(host.textContent).toContain("Preview isn’t available");
+    expect(host.querySelector("iframe")).toBeNull();
+  });
+
   it("backs off after a network error and a 500 and resumes the live preview", async () => {
     vi.useFakeTimers();
     const session = fakeSession(stateOf(server()));
@@ -590,7 +861,7 @@ describe("session recovery", () => {
       .mockRejectedValueOnce(new ApiError(500, "restarting"));
     await render(<PreviewTab project="app" />);
     await advance(5_000);
-    expect(host.textContent).toContain("offline");
+    expect(tab().dataset.phase).toBe("running");
     expect(host.textContent).not.toContain("needs the Browser plugin");
     await advance(1_000);
     expect(host.textContent).toContain("restarting");

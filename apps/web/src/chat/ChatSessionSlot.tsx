@@ -52,6 +52,8 @@ import { ChatStatusRail } from "./ChatStatusRail";
 import { GoalRunStrip } from "./GoalRunStrip";
 import { DirectiveWorkRequest } from "./DirectiveStrip";
 import { messageId } from "./messageId";
+import { openCode } from "../codeviewer/open";
+import { removePicks, useDraftPicks } from "./pickAttachments";
 import { sentAttachments } from "./imageThumbnails";
 import { readyNativeAttachments, readyNativeImages, useAttachments } from "./useAttachments";
 import { useSlashAutocomplete } from "./useSlashAutocomplete";
@@ -400,7 +402,7 @@ export function ChatSessionSlot({
   const imageDescribe = Boolean(runtime?.model?.image_describe);
 
   const {
-    attachments,
+    attachments: files,
     setAttachments,
     fileInputRef,
     removeAttachment,
@@ -410,6 +412,8 @@ export function ChatSessionSlot({
     openFilePicker,
     onFileInputChange,
   } = useAttachments({ sessionId, onError, visionModel, imageDescribe });
+  const picks = useDraftPicks(sessionId);
+  const attachments = useMemo(() => [...files, ...picks.map(p => p.attachment)], [files, picks]);
 
   // Slash-command + @-mention autocomplete (useSlashAutocomplete.ts). `runClientSlash` is
   // this slot's hoisted dispatcher below — the hook only calls it from event handlers.
@@ -745,6 +749,7 @@ export function ChatSessionSlot({
       return { contexts: piped.map((a) => a.context as string), names: piped.map((a) => a.name) };
     },
     clearTrayContext: () => {
+      removePicks(sessionId, picks);
       // This render captured submission; uploads finishing during the POST stay.
       const sentIds = new Set(attachments.filter((a) => a.status === "ready" && a.context).map((a) => a.id));
       setAttachments((atts) => atts.filter((a) => !sentIds.has(a.id)));
@@ -852,6 +857,7 @@ export function ChatSessionSlot({
     const sent = [...piped.map((a) => a.context as string), text].join("\n\n").trim();
     const pipedNames = piped.filter((a) => !a.native).map((a) => a.name);
     const { bubble, durable, previews } = sentAttachments(text, nativeImgs, pipedNames);
+    removePicks(sessionId, picks);
     setAttachments([]);
     void runTurn(bubble, { composer: true, sendAs: sent, images, attachments: previews, display: durable });
   }
@@ -2287,7 +2293,8 @@ export function ChatSessionSlot({
               ) : null}
             </>
           }
-          attachments={attachments.map((a) => ({
+          attachments={[...files.map((a) => ({
+            inert: true,
             id: a.id,
             name: a.name,
             kind: a.kind,
@@ -2296,8 +2303,24 @@ export function ChatSessionSlot({
               : a.status === "error" ? "failed"
               : a.mode === "indexed" ? "indexed for retrieval"
               : undefined,
-          }))}
-          onRemoveAttachment={removeAttachment}
+          })), ...picks.map(({ chip, detail }) => ({
+            ...chip,
+            size: (
+              <span className="pick-detail" aria-hidden>
+                {chip.thumbnail ? <img src={chip.thumbnail} alt="" /> : null}
+                {detail}
+              </span>
+            ),
+          }))]}
+          onOpenAttachment={picks.length ? (id) => {
+            const source = picks.find(p => p.chip.id === id)?.source;
+            if (source) openCode({ ...source, sessionId });
+          } : undefined}
+          onRemoveAttachment={id => {
+            const pick = picks.find(p => p.chip.id === id);
+            if (pick) removePicks(sessionId, [pick]);
+            else removeAttachment(id);
+          }}
           overlay={slashActive ? (
             <div className="slash-menu" role="listbox">
               {slashMatches.map((cmd, index) => (
