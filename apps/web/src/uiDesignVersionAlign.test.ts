@@ -23,6 +23,11 @@ const deps = (pkg as { dependencies: Record<string, string> }).dependencies;
 const DESIGN_FLOOR: readonly [number, number, number] = [0, 14, 0];
 // The release that carries protoContent ds-tc6 (touch opens on click).
 const UI_TOUCH_TAP_FLOOR: readonly [number, number, number] = [0, 68, 5];
+// The release that carries protoContent ds-8op (numbered PromptAttachment chip + PromptInput
+// `onOpenAttachment`), which bd-kta.8 (Pick to Ask) builds on. ui@0.79.0 pins design 0.15.0, so
+// the top-level design floor moves with it (same token-split rationale as above).
+const UI_NUMBERED_CHIP_FLOOR: readonly [number, number, number] = [0, 79, 0];
+const DESIGN_FOR_NUMBERED_CHIP: readonly [number, number, number] = [0, 15, 0];
 
 // The lowest version a `^` / `~` / exact npm range can resolve to is its base version with the
 // operator stripped — caret and tilde only widen the ceiling, they never lower the floor.
@@ -51,6 +56,11 @@ describe("console @protolabsai design/ui version alignment (#4534, ds-tc6)", () 
   it("floors @protolabsai/design at >= 0.14.0 so the app loads the tokens ui is built against", () => {
     expect(deps["@protolabsai/design"]).toBeTruthy();
     expect(gte(minVersion(deps["@protolabsai/design"]), DESIGN_FLOOR)).toBe(true);
+  });
+
+  it("floors @protolabsai/ui at >= 0.79.0 so the ds-8op numbered attachment chip ships", () => {
+    expect(gte(minVersion(deps["@protolabsai/ui"]), UI_NUMBERED_CHIP_FLOOR)).toBe(true);
+    expect(gte(minVersion(deps["@protolabsai/design"]), DESIGN_FOR_NUMBERED_CHIP)).toBe(true);
   });
 
   it("pins @protolabsai/ui and @protolabsai/ui-css to the same version (one `fixed` group)", () => {
