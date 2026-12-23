@@ -689,7 +689,7 @@ function Running({ project, state, phase, layout }: {
             </Tooltip>
           )}
           {frames ? (
-            <Button size="sm" variant="ghost" aria-pressed={comparing} className="preview-tab__compare-toggle"
+            <Button size="sm" variant="ghost" aria-pressed={comparing}
               data-testid="preview-compare-toggle"
               onClick={() => {
                 if (!comparing && picking) setPick(false);

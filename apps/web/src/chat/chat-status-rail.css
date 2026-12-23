@@ -438,17 +438,14 @@
   }
 }
 
-/* Touch devices above the phone breakpoint (the tablet band): grow each chip's hit area to
-   the 44px floor via the ::after overlay, the same idiom as tablet.css, so the dense pill
-   row keeps its height. */
+/* Status and roster chips are plain buttons. Only the Needs you button gets
+   its touch overlay from the design system. */
 @media (hover: none) and (pointer: coarse) {
   .chat-status-chip,
-  .chat-status-rail .chat-status-needs-you,
   .chat-roster-chip {
     position: relative;
   }
   .chat-status-chip::after,
-  .chat-status-rail .chat-status-needs-you::after,
   .chat-roster-chip::after {
     content: "";
     position: absolute;
