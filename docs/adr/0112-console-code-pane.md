@@ -2,6 +2,9 @@
 
 - Status: Proposed
 - Date: 2026-09-24
+- Amended: 2026-12-22 — the pane is now also where the agent's own edits, the live
+  Preview, per-turn undo and variations live; Engineer is the hands-on agent (see
+  the Engineer workspace design, `docs/design/engineer-workspace.md`).
 - Amended: 2026-12-22 — [per-turn undo of agent edits](#turn-undo) (`GET`/`POST /api/fs/undo`).
 - Amended: 2026-12-20 — [pair programming and project edits](#project-edits) supersedes the read-only parts of D1 and D6.
 - Amended: 2026-09-25 — the code pane is an **opt-in toolset, off by default**
@@ -56,6 +59,8 @@ through every file the agent touches turns the operator into a spectator, the
 low-engagement mode both studies associate with the worst outcomes. The useful model is the
 **navigator** of pair programming: the operator decides where to look and why; the agent
 points at evidence *with a reason*, and the operator can go back to it.
+
+> The 2026-12-22 amendment naming Engineer the hands-on agent superseded this navigator framing.
 
 **Two server-side hazards shape the API.** A pane that renders file content is a new
 display surface (screen shares, screenshots pasted into issues), so a file whose name says
