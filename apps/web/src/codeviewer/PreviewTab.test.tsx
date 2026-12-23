@@ -958,13 +958,13 @@ describe("Compare (variations, full width only)", () => {
     { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"] },
   ];
 
-  function showSet() {
+  function showSet(project: string | null = "app", paths = ["src/Hero.tsx"]) {
     resetTurnUndoStore();
     resetVariationsStore();
     const session = chatStore.createSession().id;
     expect(chatStore.getSnapshot().currentSessionId).toBe(session);
     useTurnUndoStore.setState({ rows: { [session]: [{
-      turn: "t2", task: null, preview: true, at: 200, project: "app", paths: ["src/Hero.tsx"], not_undoable: [],
+      turn: "t2", task: null, preview: true, at: 200, project, paths, not_undoable: [],
       changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [], redoable: false,
     }] } });
     vi.spyOn(api, "fsVariants").mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: variants(), not_included: [] });
@@ -1006,6 +1006,26 @@ describe("Compare (variations, full width only)", () => {
     await act(async () => cells[1].click());
     await flush();
     expect(flip).toHaveBeenCalledWith({ session, turn: "t2", variant: "a1" });
+  });
+
+  it.each([
+    { project: "web", paths: ["src/Hero.tsx"] },
+    { project: null, paths: ["web/src/Hero.tsx", "api/index.ts"] },
+    { project: null, paths: ["Hero.tsx"] },
+  ])("closes Compare when the turn no longer includes the Preview project ($paths)", async ({ project, paths }) => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session } = showSet(null, ["web/index.ts", "app/src/Hero.tsx"]);
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    expect(host.querySelector("[data-testid=preview-compare]")).not.toBeNull();
+
+    // Journal updates can change project membership while the variation list is cached.
+    const row = useTurnUndoStore.getState().rows[session]![0];
+    act(() => useTurnUndoStore.setState({ rows: { [session]: [{ ...row, project, paths }] } }));
+    expect(hasButton("Compare")).toBe(false);
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(false);
   });
 
   it.each([[700, "compact"], [360, "phone"]])("is hidden at %ipx (%s): flip from the chat row instead", async (w, layout) => {

@@ -26,6 +26,7 @@ import { navigate } from "../app/palette/nav";
 import { PluginView } from "../app/PluginView";
 import { chatStore } from "../chat/chat-store";
 import { prefillChatDraft } from "../chat/slashDispatch";
+import { turnProjects } from "../chat/turnUndo";
 import { useVariationSet, VARIATION_FLIPPED } from "../chat/variations";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
@@ -601,7 +602,7 @@ function Running({ project, state, phase, layout }: {
   const sessionId = useSyncExternalStore(chatStore.subscribe, () => chatStore.getSnapshot().currentSessionId);
   const variations = useVariationSet(sessionId);
   const [comparing, setComparing] = useState(false);
-  const canCompare = running && layout === "full" && Boolean(variations);
+  const canCompare = running && layout === "full" && variations !== null && turnProjects(variations.row).includes(project);
   const showCompare = canCompare && comparing;
 
   function backToMessage() {
