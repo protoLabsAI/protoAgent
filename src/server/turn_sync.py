@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 
 from typing import Any
 
-from graph.decisions import turn_decision_payloads
+from graph.decisions import decision_turn_mark, turn_decision_payloads
 
 from graph.middleware.redaction import redact as _redact
 from graph.middleware.wait_yield import schedule_turn_reply, wait_turn_reply
@@ -177,7 +177,7 @@ async def _native_turn(
     async with _turn_control._thread_lock(config["configurable"]["thread_id"]):
         started_at = datetime.now(UTC).isoformat()
         # A decision asked from here on is this turn's own, never one to remind of (#5678 7b).
-        turn_started_at = started_at
+        reminder_mark = decision_turn_mark()
         if not overflow_retry and not hitl_resume:
             typed = await _turn_control.answer_typed_decision(config, turn_message, session_id, turn_metadata)
             if typed is not None:
@@ -400,7 +400,7 @@ async def _native_turn(
     # Not on a failed (empty) turn, whose reply is an error.
     if "error" not in reply:
         reminder = _turn_stream.decision_reminder(
-            config, turn_started_at, request_metadata=turn_metadata,
+            config, reminder_mark, request_metadata=turn_metadata,
             answering=bool(hitl_resume or overflow_retry or hold is _turn_control._HITL_RESUME),
             autonomous=auto.autonomous,
         )

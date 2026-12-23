@@ -1278,7 +1278,7 @@ async def _run_turn_stream(
 DECISION_REMINDER = 'Still waiting on your decision: "{question}"'
 
 
-def decision_reminder(config: dict, started_at: str, *, request_metadata: dict | None,
+def decision_reminder(config: dict, mark: int | None, *, request_metadata: dict | None,
                       answering: bool, autonomous: bool) -> str:
     """The reminder line for this turn's reply, or ``""``; a non-empty line is already
     stamped as given (``reminded_at``), so the caller MUST append it.
@@ -1290,7 +1290,7 @@ def decision_reminder(config: dict, started_at: str, *, request_metadata: dict |
     caller, the fleet service token or an unattended/autonomous turn, whose reply neither
     carries the question nor stamps the record. Pause-id decisions are never matched. A
     ledger failure drops the reminder rather than the turn."""
-    if answering or autonomous or (request_metadata or {}).get("decision_id"):
+    if mark is None or answering or autonomous or (request_metadata or {}).get("decision_id"):
         return ""
     thread_id = ((config or {}).get("configurable") or {}).get("thread_id") or ""
     try:
@@ -1299,7 +1299,7 @@ def decision_reminder(config: dict, started_at: str, *, request_metadata: dict |
 
         if not thread_id or not caller_is_operator():
             return ""
-        rec = decision_store().claim_reminder(thread_id, started_at)
+        rec = decision_store().claim_reminder(thread_id, mark)
     except Exception:  # noqa: BLE001 — a reminder must never fail the reply
         log.warning("[decision] could not read or stamp the open-decision reminder", exc_info=True)
         return ""

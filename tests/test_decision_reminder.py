@@ -1,6 +1,7 @@
 """The operator is reminded once, in a reply, that a no-pause decision is still waiting (#5678 7b)."""
 
 import importlib
+from datetime import UTC, datetime
 from typing import Annotated, TypedDict
 
 import pytest
@@ -16,6 +17,8 @@ from graph.middleware.request_context import verified_principal_scope
 from runtime.state import STATE
 from server.turn_sync import _native_turn
 
+pytestmark = pytest.mark.platform_sensitive
+
 chat = importlib.import_module("server.chat")
 control = importlib.import_module("server.turn_control")
 
@@ -30,7 +33,8 @@ class State(TypedDict):
 
 @pytest.fixture
 def store(monkeypatch):
-    ledger = DecisionStore(":memory:")
+    now = datetime(2026, 12, 23, tzinfo=UTC)
+    ledger = DecisionStore(":memory:", clock=lambda: now)
     monkeypatch.setattr(STATE, "decision_store", ledger)
     monkeypatch.setattr(STATE, "graph_config", LangGraphConfig())
     monkeypatch.setattr(STATE, "goal_controller", None)
@@ -171,10 +175,29 @@ async def test_pause_id_decision_is_untouched(store):
     assert store.get(rec.id).reminded_at is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver", DRIVERS)
+async def test_unavailable_turn_mark_leaves_reminder_for_next_turn(store, driver, monkeypatch):
+    rec = ask(store)
+
+    def unavailable():
+        raise OSError("ledger unavailable")
+
+    with verified_principal_scope("shared-operator-bearer"):
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "turn_mark", unavailable)
+            reply = await DRIVERS[driver]("hello")
+            assert reply and "Still waiting" not in reply
+        assert store.get(rec.id).reminded_at is None
+        assert (await DRIVERS[driver]("status?")).endswith(REMINDER)
+
+
 def test_claim_reminder_is_once_per_decision_oldest_first(store):
     first, second = ask(store), ask(store, "Ship the docs?")
-    later = "9999-01-01T00:00:00+00:00"
-    assert store.claim_reminder(THREAD, later).id == first.id
-    assert store.claim_reminder(THREAD, later).id == second.id
-    assert store.claim_reminder(THREAD, later) is None
-    assert store.claim_reminder("", later) is None
+    mark = store.turn_mark()
+    current = ask(store, "Notify?")
+    assert store.claim_reminder(THREAD, mark).id == first.id
+    assert store.claim_reminder(THREAD, mark).id == second.id
+    assert store.claim_reminder(THREAD, mark) is None
+    assert store.claim_reminder("", mark) is None
+    assert store.claim_reminder(THREAD, store.turn_mark()).id == current.id
