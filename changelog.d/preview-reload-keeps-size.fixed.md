@@ -1,0 +1,1 @@
+- **Preview keeps its size after Reload.** Reloading or navigating the Preview no longer shrinks the page to a narrow strip with clicks and picks landing in the wrong place: the browser stream now resends the panel size (or the chosen device preset) before it restarts the screencast after a navigation.

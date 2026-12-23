@@ -75,6 +75,46 @@ _INSPECT = """function(properties) {
 }"""
 
 
+# Where the numbered badges' elements are now. A pick is held by a WeakRef in a
+# symbol-keyed page-global map (no DOM attribute), so it follows its element through scrolls
+# and edits that move it; a node React replaced or removed reads as gone. The DOM
+# path anchors a pick only when the map has no entry (a new document after a
+# reload), and only if it still names the same tag.
+_LOCATE = """function(items) {
+  const key = Symbol.for('protoagent.previewPicks');
+  const reg = window[key] || (window[key] = new Map());
+  const out = {};
+  for (const {key: id, path, tag} of items) {
+    let el = reg.get(id)?.deref();
+    if (!reg.has(id)) {
+      const found = path.reduce((e, i) => e?.children[i], document.documentElement);
+      if (found && found.localName === tag) { reg.set(id, new WeakRef(found)); el = found; }
+    }
+    if (!el || !el.isConnected) { out[id] = null; continue; }
+    const r = el.getBoundingClientRect();
+    out[id] = (r.width || r.height) && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+      ? [r.left, r.top, r.right, r.bottom] : null;
+  }
+  return [location.origin, innerWidth, innerHeight, out];
+}"""
+
+
+def _locate_items(items) -> list[dict]:
+    if not isinstance(items, list) or len(items) > 64:
+        raise ValueError
+    clean = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError
+        key, path, tag = item.get("key"), item.get("path"), item.get("tag")
+        if not (isinstance(key, str) and 0 < len(key) <= 64 and isinstance(tag, str) and len(tag) <= 100
+                and isinstance(path, list) and len(path) <= 256
+                and all(type(i) is int and 0 <= i < 1_000_000 for i in path)):
+            raise ValueError
+        clean.append({"key": key, "path": path, "tag": tag})
+    return clean
+
+
 @dataclass(frozen=True)
 class Source:
     """Resolver contract: 1-based original line and JSX tag, plus the *loaded*
@@ -481,6 +521,21 @@ class Picker:
                 "rect": element["rect"], "viewport": viewport, "size": element.get("size"),
                 "tag": element["tag"][:100],
                 "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
+
+    async def locate(self, items) -> dict:
+        """Current viewport rects of the picked elements (``None`` = off screen or gone).
+        Read-only on the page and cheap: no debugger, source maps or screenshot."""
+        items = _locate_items(items)
+        server = self.manager.server
+        if not server or not server.running():
+            raise ValueError
+        url = urlsplit(server.url)
+        expr = f"({_LOCATE})({json.dumps(items)})"
+        result = await self.cdp.call("Runtime.evaluate", expression=expr, returnByValue=True)
+        origin, w, h, rects = result["result"]["value"]
+        if origin != f"{url.scheme}://{url.netloc}":   # the tab left the preview: nothing to anchor
+            rects = {}
+        return {"t": "pick-locate", "rects": rects, "viewport": [w, h]}
 
     async def inspect(self, x, y, *, path=None, move=None):
         """Hover or move the keyboard cursor without resolving source or reloading."""

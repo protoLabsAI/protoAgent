@@ -283,6 +283,7 @@ class CDPStream:
         self._last_vp = None          # last applied (css_w, css_h, scale) — dedupe resize thrash
         self._device = None           # Preview device preset (css_w, css_h) pinning the viewport, or None
         self._panel = None            # last panel (w, h, dpr), re-applied when a preset is cleared
+        self._metrics = None          # last setDeviceMetricsOverride params, resent before a nav re-arm
         self._ws = None
         self._id = 0
         self._last_arm = 0.0          # debounce re-arms (multi-frame pages fire many events)
@@ -375,8 +376,8 @@ class CDPStream:
         if (cw, ch, scale) == self._last_vp:
             return
         self._last_vp = (cw, ch, scale)
-        await self._send("Emulation.setDeviceMetricsOverride",
-                         {"width": cw, "height": ch, "deviceScaleFactor": scale, "mobile": False})
+        self._metrics = {"width": cw, "height": ch, "deviceScaleFactor": scale, "mobile": False}
+        await self._send("Emulation.setDeviceMetricsOverride", dict(self._metrics))
         self._cast = (mw, mh)
         await self._arm_cast()
 
@@ -392,6 +393,7 @@ class CDPStream:
                 return
             self._device = None
             self._last_vp = None
+            self._metrics = None   # override cleared; set_viewport below re-remembers the panel's
             if self._panel is not None:
                 await self.set_viewport(*self._panel)
             else:
@@ -402,8 +404,8 @@ class CDPStream:
             return
         self._device = (cw, ch)
         self._last_vp = ("device", cw, ch)
-        await self._send("Emulation.setDeviceMetricsOverride",
-                         {"width": cw, "height": ch, "deviceScaleFactor": 0, "mobile": False})
+        self._metrics = {"width": cw, "height": ch, "deviceScaleFactor": 0, "mobile": False}
+        await self._send("Emulation.setDeviceMetricsOverride", dict(self._metrics))
         self._cast = (mw, mh)
         await self._arm_cast()
 
@@ -468,6 +470,13 @@ class CDPStream:
                 if now - self._last_arm > 0.2:
                     self._last_arm = now
                     try:
+                        # A reload/navigation can drop the emulated size (the page lays out
+                        # at the window's width while frames stay at the cast cap), and
+                        # set_viewport dedupes an unchanged size — so resend the last
+                        # override before re-arming, or Preview shrinks to a strip and
+                        # clicks/picks land in the wrong place.
+                        if self._metrics is not None:
+                            await self._send("Emulation.setDeviceMetricsOverride", dict(self._metrics))
                         await self._arm_cast()   # bring the screencast back
                     except Exception:  # noqa: BLE001 — transient during teardown
                         pass

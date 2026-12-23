@@ -575,7 +575,16 @@ function Running({ project, state, phase, layout }: {
   ];
   const phone = layout === "phone";
   const compact = layout === "compact";
-  const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, phone);
+  // The pane width only shapes the bar. Touch wording follows the pointer (a real
+  // phone or a coarse pointer), and Back to message only shows when chat is hidden.
+  const isMobile = useIsMobile();
+  const fullSize = useUI((s) => s.surfaceModal?.viewId === "code");
+  const chatHidden = isMobile || fullSize;
+  const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, isMobile);
+  // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
+  const movedRef = useRef(picks.moved);
+  movedRef.current = picks.moved;
+  useEffect(() => { movedRef.current(); }, [stage.width, stage.height, device]);
 
   function backToMessage() {
     setPick(false);
@@ -598,7 +607,7 @@ function Running({ project, state, phase, layout }: {
           ) : null}
           <Tooltip label={compact || phone ? "Reload" : ""}>
             <Button size="sm" icon={compact || phone} variant="ghost" aria-label="Reload"
-              onClick={() => void api.previewNav("reload").catch(() => undefined)}>
+              onClick={() => { picks.moved(); void api.previewNav("reload").catch(() => undefined); }}>
               <RotateCw size={14} aria-hidden />
               {compact || phone ? null : "Reload"}
             </Button>
@@ -677,7 +686,7 @@ function Running({ project, state, phase, layout }: {
         </div>
       </div>
       {picks.hint}
-      {phone && (picking || picks.count > 0) ? (
+      {chatHidden && (picking || picks.count > 0) ? (
         <div className="preview-picks__back">
           <span>{picks.count} {picks.count === 1 ? "pick" : "picks"}</span>
           <Button variant="primary" size="sm" onClick={backToMessage}>Back to message</Button>

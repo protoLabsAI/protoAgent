@@ -567,7 +567,8 @@
   position: absolute;
   inset: 0;
   cursor: crosshair;
-  touch-action: manipulation;
+  /* A touch drag over the overlay scrolls the page in the stream, not the console. */
+  touch-action: none;
   outline-offset: -3px;
 }
 .preview-picks__outline,

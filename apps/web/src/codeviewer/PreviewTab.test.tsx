@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
+import { SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject } from "./store";
+import { useUI } from "../state/uiStore";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -540,14 +542,32 @@ function stream() {
       }));
     });
   }
-  return { overlay, post, reply, cursor };
+  type Sent = { t: string; request: number; picks?: { key: string }[]; dx?: number; dy?: number };
+  const sent = () => post.mock.calls.map((c) => c[0] as Sent);
+  const last = (t: string) => sent().filter((m) => m.t === t).pop();
+  function deliver(body: Record<string, unknown>) {
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: iframe.contentWindow, origin: new URL(iframe.src).origin,
+        data: { type: "preview-pick-reply", reply: body },
+      }));
+    });
+  }
+  /** Answer the latest badge measurement with each pick's box (null = off screen or gone). */
+  function locate(box: number[] | null, request = last("pick-locate")!) {
+    deliver({ t: "pick-locate", request: request.request,
+      boxes: Object.fromEntries(request.picks!.map((p) => [p.key, box])) });
+  }
+  return { overlay, post, reply, cursor, sent, last, deliver, locate };
 }
+
+const badge = () => host.querySelector<HTMLElement>(".preview-picks__badge");
 
 it("enters the page only on focus, moves with arrows and toggles a pick with Enter or Space", async () => {
   fakeSession(stateOf(server()));
   await render(<PreviewTab project="app" />);
   act(() => { button("Pick").focus(); button("Pick").click(); });
-  const { overlay, post, reply } = stream();
+  const { overlay, post, reply, locate } = stream();
   expect(document.activeElement).toBe(button("Pick"));
   act(() => overlay.focus());
   reply({}, "https://other.example");
@@ -564,8 +584,11 @@ it("enters the page only on focus, moves with arrows and toggles a pick with Ent
   }
   key("Enter");
   reply({ reloaded: true });
-  expect(host.querySelector(".preview-picks__badge")?.textContent).toBe("1");
+  // The reply measured the page before its reload: the badge waits for a fresh measurement.
+  expect(badge()).toBeNull();
   expect(host.querySelector(".preview-picks__notice")?.textContent).toBe("Preview reloaded to find the current line.");
+  locate([.1, .2, .4, .5]);
+  expect(badge()?.textContent).toBe("1");
   key(" ");
   reply();
   expect(host.querySelector(".preview-picks__badge")).toBeNull();
@@ -590,6 +613,143 @@ it("lets a touch operator move the latest pick without adding a second pick", as
   expect(host.textContent).toContain("Picked: Main");
   expect(host.querySelectorAll(".preview-picks__badge")).toHaveLength(1);
   expect(hasButton("Back to message")).toBe(true);
+});
+
+describe("picking on a page that moves", () => {
+  async function advance(ms: number) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  }
+  async function picked() {
+    vi.useFakeTimers();
+    fakeSession(stateOf(server()));
+    await render(<PreviewTab project="app" />);
+    act(() => button("Pick").click());
+    const s = stream();
+    act(() => { s.overlay.dispatchEvent(new MouseEvent("pointermove", { bubbles: true })); });
+    s.reply({ t: "pick-hover" });
+    expect(host.querySelector(".preview-picks__outline")).not.toBeNull();
+    act(() => s.overlay.click());
+    s.reply();
+    expect(badge()?.style.top).toBe("20%");
+    return s;
+  }
+
+  it("a wheel over the overlay scrolls the page, hides the badge until it is measured again and refreshes the hover", async () => {
+    const s = await picked();
+    const wheel = new WheelEvent("wheel", { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true });
+    act(() => { s.overlay.dispatchEvent(wheel); });
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(s.last("pick-scroll")).toMatchObject({ dx: 0, dy: 48 });
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(1);
+    expect(badge()).toBeNull();
+    expect(host.querySelector(".preview-picks__outline")).toBeNull();
+
+    // A measurement from before the scroll never places the badge.
+    const before = s.last("pick-locate")!;
+    s.locate([.1, .2, .4, .5], before);
+    expect(badge()).toBeNull();
+    const hovers = s.sent().filter((m) => m.t === "pick-hover").length;
+    await advance(SETTLE_MS);
+    expect(s.sent().filter((m) => m.t === "pick-hover")).toHaveLength(hovers + 1);
+    const after = s.last("pick-locate")!;
+    expect(after.request).toBeGreaterThan(before.request);
+    s.locate([.1, -.05, .4, .1], after);
+    expect(badge()?.style.top).toBe("0%");
+    s.locate(null, after);
+    act(() => { s.overlay.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true })); });
+    await advance(SETTLE_MS);
+    s.locate(null);   // scrolled off screen: no badge anywhere
+    expect(badge()).toBeNull();
+  });
+
+  it("a touch drag scrolls the page without picking", async () => {
+    const s = await picked();
+    const touch = (type: string, y: number) => act(() => {
+      s.overlay.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 5, pointerType: "touch", clientX: 10, clientY: y }));
+    });
+    touch("pointerdown", 200);
+    touch("pointermove", 197);   // within the tap slop: still a tap
+    expect(s.last("pick-scroll")).toBeUndefined();
+    touch("pointermove", 170);
+    expect(s.last("pick-scroll")).toMatchObject({ dx: 0, dy: 30 });
+    touch("pointerup", 170);
+    act(() => s.overlay.click());
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(1);
+    expect(badge()).toBeNull();
+    // The next tap picks again.
+    touch("pointerdown", 100);
+    touch("pointerup", 100);
+    act(() => s.overlay.click());
+    expect(s.sent().filter((m) => m.t === "pick")).toHaveLength(2);
+  });
+
+  it("badges follow their element through a layout change and hide when it is gone", async () => {
+    const s = await picked();
+    const n = s.sent().filter((m) => m.t === "pick-locate").length;
+    s.locate([.1, .2, .4, .5]);
+    // A new frame (an edit re-rendered the page) measures the badges again.
+    s.deliver({ t: "frame" });
+    await advance(200);
+    expect(s.sent().filter((m) => m.t === "pick-locate").length).toBeGreaterThan(n);
+    s.locate([.5, .7, .6, .8]);
+    expect(badge()?.style.left).toBe("50%");
+    expect(badge()?.style.top).toBe("70%");
+    s.deliver({ t: "frame" });
+    await advance(200);
+    s.locate(null);   // React replaced or removed the element
+    expect(badge()).toBeNull();
+
+    // The page scrolled or navigated by itself: hidden at once, back when measured.
+    s.deliver({ t: "frame" });
+    await advance(200);
+    s.locate([.5, .7, .6, .8]);
+    expect(badge()).not.toBeNull();
+    s.deliver({ t: "moved" });
+    expect(badge()).toBeNull();
+    await advance(SETTLE_MS);
+    s.locate([.2, .3, .4, .5]);
+    expect(badge()?.style.top).toBe("30%");
+  });
+});
+
+describe("pointer type, not pane width, picks the touch controls", () => {
+  afterEach(() => { useUI.setState({ surfaceModal: null }); });
+
+  it("a mouse in a narrow pane beside chat gets the Click hint and no Back to message", async () => {
+    fakeSession(stateOf(server()));
+    width = 360;
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("phone");
+    act(() => button("Pick").click());
+    expect(host.textContent).toContain("Click to pick or drop");
+    expect(host.textContent).not.toContain("Tap to pick");
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    expect(host.textContent).not.toContain("Picked:");
+    expect(hasButton("Parent")).toBe(false);
+    expect(hasButton("Back to message")).toBe(false);
+    // Full size hides the chat: now there is a way back to the message.
+    act(() => useUI.setState({ surfaceModal: { viewId: "code", state: {} as never } }));
+    expect(hasButton("Back to message")).toBe(true);
+  });
+
+  it("a coarse pointer in a wide pane gets the Tap hint with Parent and Child", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {},
+    }));
+    fakeSession(stateOf(server()));
+    await render(<PreviewTab project="app" />);
+    expect(tab().dataset.layout).toBe("full");
+    act(() => button("Pick").click());
+    expect(host.textContent).toContain("Tap to pick · Tap a pick again to drop · Done to stop");
+    const { overlay, reply } = stream();
+    act(() => overlay.click());
+    reply();
+    expect(host.textContent).toContain("Picked: Button");
+    expect(hasButton("Parent") && hasButton("Child")).toBe(true);
+    expect(hasButton("Back to message")).toBe(false);
+  });
 });
 
 describe("session recovery", () => {

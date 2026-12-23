@@ -206,6 +206,43 @@ async def test_the_screencast_still_re_arms_on_navigation():
     await asyncio.wait_for(reader, 2)
 
 
+async def test_a_navigation_resends_the_page_size_before_the_re_arm():
+    """Reload must keep the emulated size: the nav re-arm resends the last override
+    (panel size, then a device preset) BEFORE startScreencast; clearing it forgets it."""
+    s = _stream([])
+    sock = s._ws
+    reader = asyncio.create_task(s._read_loop())
+
+    def nav_tail():
+        i = max(k for k, m in enumerate(sock.sent) if m["method"] == "Page.startScreencast")
+        return sock.sent[i - 1]
+
+    for setter, want in (
+        (lambda: s.set_viewport(339, 600, 1), {"width": 339, "height": 600, "deviceScaleFactor": 1.0}),
+        (lambda: s.set_device((390, 844)), {"width": 390, "height": 844, "deviceScaleFactor": 0}),
+    ):
+        await setter()
+        n = len(sock.sent)
+        s._last_arm = 0.0
+        sock.feed({"method": "Page.loadEventFired", "params": {}})
+        await _settle()
+        assert any(m["method"] == "Page.startScreencast" for m in sock.sent[n:])
+        prev = nav_tail()
+        assert prev["method"] == "Emulation.setDeviceMetricsOverride"
+        assert {k: prev["params"][k] for k in want} == want
+
+    s._panel = None
+    await s.set_device(None)   # no panel to fall back to → override cleared, nothing resent
+    assert s._metrics is None
+    n = len(sock.sent)
+    s._last_arm = 0.0
+    sock.feed({"method": "Page.loadEventFired", "params": {}})
+    await _settle()
+    assert [m["method"] for m in sock.sent[n:] if m["method"].startswith("Emulation")] == []
+    sock.feed(None)
+    await asyncio.wait_for(reader, 2)
+
+
 async def test_attaching_asks_for_the_page_already_open():
     """The panel attached mid-session must show the URL right away, not after the next nav."""
     s = _stream([])

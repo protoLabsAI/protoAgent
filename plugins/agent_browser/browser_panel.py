@@ -282,6 +282,17 @@ def build_panel_data_router(cfg: dict | None):
                         click = picking and kind == "mouse" and msg.get("button", "left") == "left"
                         if click and msg.get("action") == "up":
                             continue
+                        if kind == "pick-locate":
+                            # Where the numbered badges' elements are now (scroll, edit, reload).
+                            try:
+                                reply = await picker.locate(msg.get("picks"))
+                            except Exception:  # noqa: BLE001 — unverifiable: the host hides every badge
+                                reply = {"t": "pick-locate", "rects": {}, "viewport": [1, 1]}
+                            if type(msg.get("request")) is int:
+                                reply["request"] = msg["request"]
+                            await picks.put(reply)
+                            pending.set()
+                            continue
                         if kind in ("pick", "pick-hover") or (click and msg.get("action") == "down"):
                             try:
                                 action = picker.inspect if kind == "pick-hover" else picker.pick
@@ -584,9 +595,10 @@ function scheduleRetry(){ clearTimeout(retry); retry=setTimeout(connect,1200); }
 async function onMsg(ev){
   if(typeof ev.data==="string"){
     let m; try{ m=JSON.parse(ev.data); }catch(_){ return; }
+    if(EMBED && m.t==="nav") pickReply({t:"moved"});   // a navigation moves every Preview badge
     if(m.t==="meta"){ if(m.w) devW=m.w; if(m.h) devH=m.h; setStatus("ok",live()); }
     else if(m.t==="nav"){ applyNav(m); }
-    else if(EMBED && ["pick","pick-hover","pick-error"].includes(m.t)){ pickReply(m); }
+    else if(EMBED && ["pick","pick-hover","pick-error","pick-locate"].includes(m.t)){ pickReply(m); }
     else if(m.t==="error"){ setStatus("err","no page"); showStart(m.msg); }
     return;
   }
@@ -594,6 +606,7 @@ async function onMsg(ev){
     const bmp=await createImageBitmap(new Blob([ev.data]));
     if(cv.width!==bmp.width||cv.height!==bmp.height){ cv.width=bmp.width; cv.height=bmp.height; }
     ctx.drawImage(bmp,0,0); bmp.close(); hideMsg(); setStatus("ok",live());
+    if(EMBED) pickReply({t:"frame"});   // the page may have moved: the host re-measures its badges
   }catch(_){}
 }
 
@@ -610,15 +623,19 @@ function pos(e){ const r=cv.getBoundingClientRect();
 // Private channel for the embedded Preview. The host overlay works in fractions
 // of the frame; use the same canvas transform as ordinary input in both directions.
 let previewOrigin=null;
+function toBox(rect,[w,h]){
+  const scale=Math.min(cv.clientWidth/w,cv.clientHeight/h);
+  return rect.map((v,i)=>{
+    const size=i%2 ? h : w, extent=i%2 ? cv.clientHeight : cv.clientWidth;
+    return .5+(v-size/2)*scale/extent;
+  });
+}
 function pickReply(reply){
   if(!previewOrigin) return;
-  if(reply.cursor){
-    const c=reply.cursor, [w,h]=c.viewport;
-    const scale=Math.min(cv.clientWidth/w,cv.clientHeight/h);
-    c.box=c.rect.map((v,i)=>{
-      const size=i%2 ? h : w, extent=i%2 ? cv.clientHeight : cv.clientWidth;
-      return .5+(v-size/2)*scale/extent;
-    });
+  if(reply.cursor) reply.cursor.box=toBox(reply.cursor.rect,reply.cursor.viewport);
+  if(reply.rects){
+    reply.boxes={};
+    for(const [k,r] of Object.entries(reply.rects)) reply.boxes[k]=r ? toBox(r,reply.viewport) : null;
   }
   parent.postMessage({type:"preview-pick-reply",reply},previewOrigin);
 }
@@ -626,11 +643,20 @@ if(EMBED) window.addEventListener("message",e=>{
   if(e.source!==parent || parent===window) return;
   if(e.data?.type==="protoagent:init") previewOrigin=e.origin;
   if(e.origin!==previewOrigin || e.data?.type!=="preview-pick") return;
-  const {t,x,y,path,move,request}=e.data;
-  if(t!=="pick" && t!=="pick-hover") return;
-  if(!connected){ pickReply({t:"pick-error",request}); return; }
+  const {t,x,y,path,move,request,dx,dy,picks}=e.data;
+  if(!["pick","pick-hover","pick-scroll","pick-locate"].includes(t)) return;
+  if(!connected){ if(t!=="pick-scroll") pickReply({t:"pick-error",request}); return; }
+  if(t==="pick-locate"){ send({t,request,picks}); return; }
   const r=cv.getBoundingClientRect();
   const point=path ? {} : pos({clientX:r.left+x*r.width,clientY:r.top+y*r.height});
+  if(t==="pick-scroll"){
+    // The host overlay covers the canvas while picking: scroll the page as the
+    // canvas wheel would, in page CSS px (a scaled device frame moves more).
+    const k=r.width ? pos({clientX:r.left+r.width,clientY:r.top}).x-pos({clientX:r.left,clientY:r.top}).x : 0;
+    const f=k>0 ? k/r.width : 1;
+    send({t:"wheel",...point,dx:(+dx||0)*f,dy:(+dy||0)*f});
+    return;
+  }
   send({t,request,...point,path,move});
 });
 const BTN={0:"left",1:"middle",2:"right"};
@@ -644,7 +670,8 @@ cv.addEventListener("mousemove",(e)=>{ lastMove=e; if(moveQueued)return; moveQue
     send({t:"mouse",action:"move",x:p.x,y:p.y,buttons:lastMove.buttons,...mods(lastMove)}); }); });
 cv.addEventListener("contextmenu",(e)=>e.preventDefault());
 cv.addEventListener("wheel",(e)=>{ e.preventDefault(); const p=pos(e);
-  send({t:"wheel",x:p.x,y:p.y,dx:e.deltaX,dy:e.deltaY,...mods(e)}); },{passive:false});
+  send({t:"wheel",x:p.x,y:p.y,dx:e.deltaX,dy:e.deltaY,...mods(e)});
+  if(EMBED) pickReply({t:"moved"}); },{passive:false});
 function printable(e){ return e.key && e.key.length===1 && !e.ctrlKey && !e.metaKey; }
 // The focused stream lives in a separate document. Let the Preview host end Pick
 // on Escape while preserving the canvas's normal keyboard forwarding.

@@ -1,11 +1,17 @@
 import { Button } from "@protolabsai/ui/primitives";
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 
 import { chatStore } from "../chat/chat-store";
 import { togglePick, useDraftPicks, type DraftPick, type PickCursor, type PickReply } from "../chat/pickAttachments";
 
-type Target = { x: number; y: number } | { path: number[]; move?: string };
-type Request = { t: "pick" | "pick-hover"; sessionId: string | null; replace?: DraftPick };
+type Point = { x: number; y: number };
+type Target = Point | { path: number[]; move?: string }
+  | (Point & { dx: number; dy: number }) | { picks: { key: string; path: number[]; tag: string }[] };
+type Kind = "pick" | "pick-hover" | "pick-scroll" | "pick-locate";
+type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number };
+type Box = [number, number, number, number];
+/** Badge positions, valid only for the epoch they were measured in. */
+type Measured = { epoch: number; boxes: Record<string, Box | null> };
 const arrows: Record<string, string> = {
   ArrowUp: "parent", ArrowDown: "child", ArrowLeft: "left", ArrowRight: "right",
 };
@@ -15,15 +21,22 @@ function tag(cursor: PickCursor) {
   return [cursor.tag, cursor.component, cursor.size?.join("×")].filter(Boolean).join(" · ");
 }
 
-function point(event: MouseEvent) {
-  const r = event.currentTarget.getBoundingClientRect();
+function point(event: MouseEvent | WheelEvent) {
+  const r = (event.currentTarget as Element).getBoundingClientRect();
   return { x: (event.clientX - r.left) / r.width, y: (event.clientY - r.top) / r.height };
 }
 
 const percent = (n: number) => `${n * 100}%`;
+const clamp = (n: number) => Math.min(1, Math.max(0, n));
+/** Wait this long after the last scroll before measuring again. */
+export const SETTLE_MS = 150;
+/** Live badge measurements while frames arrive: at most one in flight, then this gap. */
+const LOCATE_GAP_MS = 120;
+const LOCATE_LOST_MS = 2_000;
+const DRAG_SLOP_PX = 8;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
 
-export function usePreviewPicks(project: string, run: string, picking: boolean, phone: boolean) {
+export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean) {
   const sessionId = useSyncExternalStore(chatStore.subscribe, currentSession);
   const picks = useDraftPicks(sessionId);
   const frame = useRef<HTMLDivElement>(null);
@@ -31,12 +44,29 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const [latest, setLatest] = useState<DraftPick>();
   const [notice, setNotice] = useState("");
   const [coarse, setCoarse] = useState(false);
-  const touch = phone || coarse;
+  // Pointer type, not pane width: a mouse in a narrow pane still gets the Click hint.
+  const touch = mobile || coarse;
   const pending = useRef(new Map<number, Request>());
   const sequence = useRef(0);
   const hover = useRef(0);
   const page = useRef<HTMLDivElement>(null);
   const queuedPoint = useRef<Target | null>(null);
+  const runPicks = picks.filter(p => p.run === run);
+  const picksRef = useRef(runPicks);
+  picksRef.current = runPicks;
+  // Every scroll, reload or layout change we know of starts a new epoch; a badge
+  // shows only at a position measured in the current one.
+  const [epoch, setEpoch] = useState(0);
+  const epochRef = useRef(0);
+  const [measured, setMeasured] = useState<Measured>({ epoch: 0, boxes: {} });
+  /** When the in-flight measurement was sent (0 = none). A lost reply expires. */
+  const locating = useRef(0);
+  const relocate = useRef(false);
+  const locateTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lastPoint = useRef<Point | null>(null);
+  const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  const dragged = useRef(false);
 
   useEffect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -53,26 +83,96 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     setCursor(undefined);
   }
 
-  function send(t: Request["t"], target: Target, replace?: DraftPick) {
+  function send(t: Kind, target: Target, replace?: DraftPick) {
     const iframe = frame.current?.querySelector("iframe");
     if (!iframe?.contentWindow) {
       if (t === "pick") setNotice("Preview is still opening.");
-      return;
+      return false;
     }
     const request = ++sequence.current;
     if (t === "pick-hover") hover.current = request;
-    else {
+    else if (t === "pick") {
       clearHover();
       setNotice("");
     }
-    const id = currentSession() ?? (t === "pick" ? chatStore.createSession().id : null);
-    pending.current.set(request, { t, sessionId: id, replace });
+    if (t !== "pick-scroll") {
+      const id = currentSession() ?? (t === "pick" ? chatStore.createSession().id : null);
+      pending.current.set(request, { t, sessionId: id, replace, epoch: epochRef.current });
+    }
     iframe.contentWindow.postMessage({ type: "preview-pick", t, request, ...target }, new URL(iframe.src).origin);
+    return true;
   }
+
+  /** Measure every badge's element again (live: one in flight, then a short gap). */
+  function locate() {
+    if (!picksRef.current.length) return;
+    if ((locating.current && Date.now() - locating.current < LOCATE_LOST_MS) || locateTimer.current) {
+      relocate.current = true;
+      return;
+    }
+    const sent = send("pick-locate", {
+      picks: picksRef.current.map(p => ({ key: p.chip.id, path: p.cursor.path, tag: p.cursor.tag })),
+    });
+    locating.current = sent ? Date.now() : 0;
+  }
+
+  function locateDone() {
+    locating.current = 0;
+    if (!relocate.current) return;
+    relocate.current = false;
+    locateTimer.current = setTimeout(() => {
+      locateTimer.current = undefined;
+      locate();
+    }, LOCATE_GAP_MS);
+  }
+
+  /** The page moved under the badges: hide them until a measurement after it settles. */
+  function moved() {
+    epochRef.current += 1;
+    setEpoch(epochRef.current);
+    clearHover();
+    clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(() => {
+      settleTimer.current = undefined;
+      locate();
+      if (lastPoint.current && page.current) send("pick-hover", lastPoint.current);
+    }, SETTLE_MS);
+  }
+
+  function scroll(at: Point, dx: number, dy: number) {
+    if (!dx && !dy) return;
+    send("pick-scroll", { ...at, dx, dy });
+    moved();
+  }
+
+  // The overlay takes the wheel so it must forward it: React's wheel listener is
+  // passive, and the console behind the Preview must not scroll instead.
+  useEffect(() => {
+    const el = page.current;
+    if (!picking || !el) return;
+    function onWheel(event: WheelEvent) {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el!.clientHeight : 1;
+      scroll(point(event), event.deltaX * unit, event.deltaY * unit);
+    }
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  });
+
+  useEffect(() => () => {
+    clearTimeout(settleTimer.current);
+    clearTimeout(locateTimer.current);
+  }, []);
+
+  // A new or dropped pick: measure the set again (the new one is seeded from its reply).
+  const pickKeys = runPicks.map(p => p.chip.id).join(" ");
+  useEffect(() => { if (pickKeys) locate(); }, [pickKeys]);
 
   useEffect(() => {
     clearHover();
     setLatest(undefined);
+    lastPoint.current = null;
+    drag.current = null;
     if (picking) setNotice("");
   }, [picking, sessionId, run]);
 
@@ -82,8 +182,18 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       const iframe = frame.current?.querySelector("iframe");
       if (!iframe || event.source !== iframe.contentWindow || event.origin !== new URL(iframe.src).origin
           || event.data?.type !== "preview-pick-reply") return;
-      const reply: PickReply & { request: number; t: string } = event.data.reply;
+      const reply: PickReply & { request: number; t: string; boxes?: Record<string, Box | null> } = event.data.reply;
+      if (reply?.t === "frame") {
+        locate();   // a new frame may have moved the page: follow the badges
+        return;
+      }
+      if (reply?.t === "moved") {
+        moved();    // the operator scrolled the page itself, or it navigated
+        return;
+      }
       if (reply?.t === "offline" || reply?.t === "ready") {
+        locating.current = 0;
+        moved();
         // Never let a lost hover block the next connection. Keyboard users
         // may have tabbed in while the panel was still connecting.
         if (reply.t === "offline" && [...requests.values()].some(r => r.t === "pick")) {
@@ -98,6 +208,12 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       const req = requests.get(reply?.request);
       if (!req) return;
       requests.delete(reply.request);
+      if (req.t === "pick-locate") {
+        locateDone();
+        // Measured before a later scroll or reload: the trailing settle measures again.
+        if (req.epoch === epochRef.current) setMeasured({ epoch: req.epoch, boxes: reply.boxes ?? {} });
+        return;
+      }
       if (req.t === "pick-hover") {
         if (hover.current !== reply.request) return;
         hover.current = 0;
@@ -108,7 +224,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         }
         return;
       }
-      if (reply.reloaded) setNotice("Preview reloaded to find the current line.");
+      if (reply.reloaded) {
+        setNotice("Preview reloaded to find the current line.");
+        moved();
+      }
       if (reply.t !== "pick" || !req.sessionId) {
         setNotice("Could not pick this Preview element.");
         return;
@@ -116,6 +235,13 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       if (!chatStore.getSnapshot().sessions.some(s => s.id === req.sessionId)) return;
       try {
         const picked = togglePick(req.sessionId, project, run, reply, req.replace);
+        // The reply measured the element just now, unless the page reloaded since.
+        if (picked && !reply.reloaded && req.epoch === epochRef.current) {
+          setMeasured(m => ({
+            epoch: req.epoch,
+            boxes: { ...(m.epoch === req.epoch ? m.boxes : {}), [picked.chip.id]: reply.cursor.box },
+          }));
+        }
         if (page.current && currentSession() === req.sessionId) {
           setLatest(picked);
           setCursor(reply.cursor);
@@ -147,20 +273,60 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     </div>
   );
 
+  function touchDrag(e: PointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = d.x - e.clientX, dy = d.y - e.clientY;
+    if (!d.moved && Math.hypot(dx, dy) < DRAG_SLOP_PX) return;
+    d.moved = true;
+    dragged.current = true;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    scroll(point(e), dx, dy);
+  }
+
+  function endDrag(e: PointerEvent<HTMLDivElement>) {
+    if (drag.current?.id === e.pointerId) drag.current = null;
+  }
+
+  const shown = measured.epoch === epoch ? measured.boxes : {};
   const overlay = (
     <>
       {picking && (
         <div ref={page} className="preview-picks__overlay" tabIndex={0} role="application"
           aria-label="Pick an element. Arrow keys move, Enter or Space picks, Escape stops."
           onFocus={() => { if (!cursor) send("pick-hover", center); }}
+          onPointerDown={e => {
+            if (e.pointerType !== "touch") return;
+            drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+            dragged.current = false;
+          }}
           onPointerMove={e => {
-            if (e.pointerType === "touch") return;
+            if (e.pointerType === "touch") {
+              touchDrag(e);
+              return;
+            }
+            lastPoint.current = point(e);
             // One outstanding hover and one latest point, even on a slow remote.
             if (hover.current) queuedPoint.current = point(e);
             else send("pick-hover", point(e));
           }}
-          onPointerLeave={e => { if (e.pointerType !== "touch") clearHover(); }}
-          onClick={e => send("pick", point(e))}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onPointerLeave={e => {
+            if (e.pointerType !== "touch") {
+              lastPoint.current = null;
+              clearHover();
+            }
+          }}
+          onClick={e => {
+            // A touch drag scrolls the page; it never picks.
+            if (dragged.current) {
+              dragged.current = false;
+              return;
+            }
+            send("pick", point(e));
+          }}
           onKeyDown={e => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
@@ -184,11 +350,16 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           )}
         </div>
       )}
-      {picks.filter(p => p.run === run).map(p => (
-        <span key={p.chip.id} aria-hidden className="pl-prompt__chip-num preview-picks__badge"
-          style={{ left: percent(p.cursor.box[0]), top: percent(p.cursor.box[1]) }}>{p.chip.number}</span>
-      ))}
+      {runPicks.map(p => {
+        // Only where the element was measured since the last move; off screen or gone hides it.
+        const box = shown[p.chip.id];
+        if (!box || box[2] <= 0 || box[3] <= 0 || box[0] >= 1 || box[1] >= 1) return null;
+        return (
+          <span key={p.chip.id} aria-hidden className="pl-prompt__chip-num preview-picks__badge"
+            style={{ left: percent(clamp(box[0])), top: percent(clamp(box[1])) }}>{p.chip.number}</span>
+        );
+      })}
     </>
   );
-  return { frame, overlay, hint, notice, count: picks.length };
+  return { frame, overlay, hint, notice, count: picks.length, moved };
 }
