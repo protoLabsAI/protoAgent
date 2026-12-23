@@ -142,7 +142,17 @@ def register(registry) -> None:
     try:
         from .browser_panel import build_panel_data_router, build_panel_router
         registry.register_router(build_panel_router(cfg))
-        registry.register_router(build_panel_data_router(cfg), prefix="/api/plugins/agent_browser")
+        data_router = build_panel_data_router(cfg)
+        # Preview text edit (text_edit.py): save one source literal from a picked element,
+        # with one undo. INCLUDED into the data router, never registered beside it: the host
+        # keeps one router per plugin and prefix, so a second router at
+        # /api/plugins/agent_browser is dropped and its routes 404.
+        try:
+            from .text_edit import build_text_edit_router
+            data_router.include_router(build_text_edit_router(cfg))
+        except Exception:  # noqa: BLE001 — an add-on; the panel and tools still serve
+            log.exception("[agent_browser] mounting the preview text edit routes failed")
+        registry.register_router(data_router, prefix="/api/plugins/agent_browser")
     except ImportError:
         log.info("[agent_browser] browser panel not present yet — tools still serve")
     except Exception:  # noqa: BLE001
