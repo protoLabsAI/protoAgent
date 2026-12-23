@@ -28,7 +28,7 @@ from . import boundaries
 
 _MAX_SOURCE = 1 << 20
 _MAX_MAP = 4 << 20
-_AREA_LIMIT = 12
+_AREA_LIMIT = 8
 _STYLES = ("color", "background-color", "font-family", "font-size", "font-weight",
            "line-height", "display", "gap", "padding", "margin", "border", "border-radius",
            "box-shadow", "width", "height")
@@ -109,9 +109,10 @@ _INSPECT = """function(properties, summary = false) {
 
 
 # Compare rendered boxes rather than hit-testing a point (a child or overlay
-# can cover the center). Only read text and React stacks for the final shortlist.
-_AREA = """function([left, top, right, bottom], limit, inspect, styles) {
-  let container, smallest = Infinity;
+# can cover the center). Count every match but only read text and React stacks
+# for a bounded batch. DOM traversal order breaks ties between equal-sized boxes.
+_AREA = """function([left, top, right, bottom], limit, inspect, styles, after) {
+  let container, smallest = Infinity, total = 0;
   const inside = [], pending = [document.documentElement];
   while (pending.length) {
     const el = pending.pop();
@@ -126,14 +127,21 @@ _AREA = """function([left, top, right, bottom], limit, inspect, styles) {
       // For equal-size nested wrappers prefer the descendant.
       if (size <= smallest) { container = el; smallest = size; }
     } else if (r.left >= left && r.top >= top && r.right <= right && r.bottom <= bottom) {
+      const order = ++total;
+      if (after && (size > after[0] || (size === after[0] && order <= after[1]))) continue;
+      // Additional batches are only for source lookup. Both resolvers need a fiber.
+      if (after && !Object.keys(el).some(k => k.startsWith('__reactFiber$'))) continue;
       if (inside.length === limit && size <= inside[limit - 1].size) continue;
-      inside.push({el, size});
+      inside.push({el, size, order});
       inside.sort((a, b) => b.size - a.size);
       if (inside.length > limit) inside.pop();
     }
   }
   if (!container) return null;
   const result = inspect.call(container, styles);
+  result.total = total;
+  const last = inside.at(-1);
+  result.after = inside.length === limit ? [last.size, last.order] : null;
   result.elements = inside.map(({el}) => inspect.call(el, [], true));
   return result;
 }"""
@@ -710,7 +718,7 @@ class Picker:
                 return
             await asyncio.sleep(min(_SETTLE_POLL_S, remaining))
 
-    async def _inspect(self, x, y, *, path=None, move=None, handle=None, area=None):
+    async def _inspect(self, x, y, *, path=None, move=None, handle=None, area=None, after=None):
         cdp = self.cdp
         state = await cdp.call("Runtime.evaluate", returnByValue=True,
                                expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
@@ -720,7 +728,8 @@ class Picker:
         if area is not None:
             if area[2] > min(w, 8192) or area[3] > min(h, 8192):
                 raise ValueError
-            expr = f"({_AREA})({json.dumps(area)}, {_AREA_LIMIT}, {_INSPECT}, {json.dumps(_STYLES)})"
+            expr = (f"({_AREA})({json.dumps(area)}, {_AREA_LIMIT}, {_INSPECT}, "
+                    f"{json.dumps(_STYLES)}, {json.dumps(after)})")
             result = await cdp.call("Runtime.evaluate", expression=expr, returnByValue=True)
             element = result["result"]["value"]
             if not element:
@@ -807,6 +816,27 @@ class Picker:
     async def pick(self, x, y, *, path=None, move=None, handle=None) -> dict:
         return await self._pick(x, y, path=path, move=move, handle=handle)
 
+    async def _unlisted_location(self, area, scroll, element, root, new_resolver):
+        """Look beyond the eight summaries only if none of them has a source."""
+        after = element["after"]
+        try:
+            # Bound extra work on large pages with missing or unusable maps.
+            async with asyncio.timeout(3):
+                for _ in range(_AREA_LIMIT, element["total"], _AREA_LIMIT):
+                    if not after:
+                        break
+                    batch, pos, _ = await self._inspect(*area[:2], area=area, after=after)
+                    if pos != scroll or any(batch[k] != element[k] for k in ("handle", "total", "rect")):
+                        break
+                    for child in batch["elements"][:_AREA_LIMIT]:
+                        source = await self._resolve(new_resolver(), child)
+                        if found := await self._location(root, source):
+                            return found
+                    after = batch["after"]
+        except (RuntimeError, TimeoutError, KeyError, ValueError):
+            pass  # Losing the container during fallback must not discard the pick.
+        return None
+
     async def _pick(self, x, y, *, path=None, move=None, handle=None, area=None) -> dict:
         server = await self.prepare()
         root = Path(server.root).resolve()
@@ -881,14 +911,31 @@ class Picker:
             # Verify the original shortlist against disk after any reload.
             current = self._generation
             locations = await asyncio.gather(*(self._location(root, s) for s in sources))
-            if self._generation != current:
-                raise ValueError
             summaries = []
             for child, found in zip(elements, locations):
                 file, row, confidence = found or (None, None, "approximate")
                 summaries.append({"tag": child["tag"][:100], "text": child["text"][:128],
                                   "file": file, "line": row, "line_status": confidence})
-            content.update(kind="area", rect=area, elements=summaries)
+            total = element["total"]
+            omitted = total - len(summaries)
+            content.update(kind="area", rect=area, elements=summaries, omitted=omitted)
+            if not path:
+                content["container_source"] = "source unknown"
+                fallback = next((loc for loc in locations if loc), None)
+                if not fallback and omitted and factory:
+                    fallback = await self._unlisted_location(area, scroll, element, root, new_resolver)
+                if fallback:
+                    # Only change the source. The badge and both crops still use the container.
+                    path, line, status = fallback
+                    content["file"] = path
+            if self._generation != current:
+                raise ValueError
+            # Match element chip names without copying page text or attributes
+            # out of the fence. The chip names fewer elements than the attachment.
+            names = [child["tag"].capitalize() for child in summaries[:3]]
+            detail = f"Inside {tag.capitalize()}: " + (", ".join(names) or "no visible elements")
+            if total > len(names):
+                detail += f" +{total - len(names)}"
         marker = boundaries.Marker(secrets.token_hex(16), "preview")
         try:
             # The locator key goes back into the page. Keep it independent of
@@ -906,8 +953,8 @@ class Picker:
                   "untrusted": boundaries.wrap(json.dumps(content), marker)}
         if area:
             prefix = "~" if status == "approximate" else ""
-            label = f"{Path(path).name}:{prefix}{line}" if path and line else "Source unknown"
-            result.update(kind="area", label=f"Area · {label}", rect=area)
+            label = f"{Path(path).name}:{prefix}{line}" if path and line else "source unknown"
+            result.update(kind="area", label=f"Area · {label}", detail=detail, omitted=omitted, rect=area)
         if reloaded and original_handle and cursor["handle"] != original_handle:
             result["original_handle"] = original_handle  # a second click still drops the pre-reload pick
         if screenshot is None:

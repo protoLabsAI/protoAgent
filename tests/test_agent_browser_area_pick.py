@@ -51,6 +51,7 @@ def test_small_area_is_one_normal_click(socket):
 _DOM = """
 const innerWidth = 400, innerHeight = 300;
 const window = {scrollX, scrollY};
+const crypto = {getRandomValues: a => a};  // stable page handle across CDP reads
 const location = {origin: 'http://localhost:5173', pathname: '/'};
 const getComputedStyle = () => ({getPropertyValue: () => 'untrusted style'});
 function add(parent, tag, text, left, top, width, height, line, visible=true) {
@@ -66,10 +67,15 @@ const root = add(null, 'html', '', 0, 0, 400, 300, 1);
 const document = {documentElement:root};
 const main = add(root, 'main', '', 0, 0, 300, 200, 1);
 if (!gone) {
-  const hero = add(main, 'section', 'untrusted hero', 20, 20, 200, 120, 1);
+  const hero = add(main, bare ? 'div' : 'section', 'untrusted hero', 20, 20, 200, 120, 1);
+  if (bare) delete hero.__reactFiber$test;
   add(hero, 'aside', 'outside', 180, 35, 30, 80, 2);
   add(hero, 'span', 'hidden', 40, 35, 110, 70, 2, false);
-  for (let i=1; i<=15; i++) add(hero, 'button', 'item '+i, 42, 35+i*5, i*6, 4, 2);
+  for (let i=count; i>=1; i--) {
+    const link = i===1 || i===9;
+    const child = add(hero, link ? 'a' : 'button', 'item '+i, 42, 35+i*5, i*6, 4, link ? 3 : 2);
+    if (i > mapped) delete child.__reactFiber$test;
+  }
 }
 """
 
@@ -79,12 +85,13 @@ def region(app, monkeypatch):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not on PATH")
-    source = "<section>\n<button/>\n</section>"
+    source = "<section>\n<button/>\n<a/>\n</section>"
     path = app.root / "src" / "Hero.tsx"
     path.parent.mkdir()
     path.write_bytes(source.encode())
-    mapping = json.dumps({"sources": ["Hero.tsx"], "sourcesContent": [source], "mappings": "AAAA;AACA"})
+    mapping = json.dumps({"sources": ["Hero.tsx"], "sourcesContent": [source], "mappings": "AAAA;AACA;AACA"})
     page = app.page
+    page.region = {"count": 11, "bare": False, "mapped": 11}
     page.scroll = (10, 100)
     call = page.call
 
@@ -97,6 +104,7 @@ def region(app, monkeypatch):
         expr = params.get("expression", "")
         if "protoagent.previewElements" in expr:
             script = (f"const [scrollX, scrollY] = {list(page.scroll)}, gone = {json.dumps(page.rect is None)};"
+                      f"const {{count, bare, mapped}} = {json.dumps(page.region)};"
                       + _DOM + f"console.log(JSON.stringify({expr}));")
             value = subprocess.check_output([node, "-e", script], timeout=10)
             return {"result": {"value": json.loads(value)}}
@@ -106,11 +114,19 @@ def region(app, monkeypatch):
     return path
 
 
-def test_area_pick_has_one_number_and_fences_all_details(app, region, socket):
+@pytest.mark.parametrize("count, omitted, names", [
+    (11, 3, "Button, Button, A +8"),
+    (5, 0, "Button, Button, Button +2"),
+    (2, 0, "Button, A"),
+])
+def test_area_pick_has_one_number_and_fences_all_details(app, region, socket, count, omitted, names):
+    app.page.region["count"] = count
     socket.send_json(AREA)
     reply = socket.receive_json()
     assert (reply["t"], reply["request"], reply["number"], reply["kind"]) == ("pick", 7, 1, "area")
     assert reply["label"] == "Area · Hero.tsx:1"
+    assert reply["detail"] == f"Inside Section: {names}"
+    assert reply["omitted"] == omitted
     assert (reply["line"], reply["line_status"]) == (1, "exact")
     assert reply["cursor"]["path"] == [0, 0]
     with Image.open(BytesIO(base64.b64decode(reply["screenshot"]))) as image:
@@ -127,19 +143,41 @@ def test_area_pick_has_one_number_and_fences_all_details(app, region, socket):
     data = json.loads(inner)
     assert (data["tag"], data["file"], data["text"]) == ("section", "src/Hero.tsx", "untrusted hero")
     assert data["styles"]["color"] == "untrusted style"
-    assert [e["text"] for e in data["elements"]] == [f"item {n}" for n in range(15, 3, -1)]
+    assert data["omitted"] == omitted
+    assert [e["text"] for e in data["elements"]] == [f"item {n}" for n in range(count, omitted, -1)]
     first = data["elements"][0]
     assert (first["tag"], first["file"], first["line"], first["line_status"]) == ("button", "src/Hero.tsx", 2, "exact")
     assert "untrusted" not in json.dumps({k: v for k, v in reply.items() if k != "untrusted"})
 
 
-def test_missing_source_keeps_area_and_stream_recovers(region, socket):
-    region.rename(region.with_suffix(".old"))
-    socket.send_json({**AREA, "w": 500})
-    assert socket.receive_json()["t"] == "pick-error"
+@pytest.mark.parametrize("mapped, stale, line, status, label", [
+    (10, False, 2, "exact", "Hero.tsx:2"),
+    (10, True, 2, "approximate", "Hero.tsx:~2"),
+    (1, False, 3, "exact", "Hero.tsx:3"),  # Only an unlisted child has a source.
+    (0, False, None, "approximate", "source unknown"),
+])
+def test_bare_container_uses_largest_resolvable_child(app, region, socket, mapped, stale, line, status, label):
+    app.page.region.update(bare=True, mapped=mapped)
+    if stale:
+        region.write_bytes(b"<a/>")
     socket.send_json(AREA)
     reply = socket.receive_json()
-    assert reply["label"] == "Area · Source unknown" and reply["line"] is None
+    data = json.loads(pkg.pick.boundaries.strip(reply["untrusted"]))
+    assert (reply["label"], reply["line"], reply["line_status"]) == (f"Area · {label}", line, status)
+    assert data["file"] == ("src/Hero.tsx" if line else None)
+    assert data["container_source"] == "source unknown"
+    assert data["tag"] == reply["cursor"]["tag"] == "div"
+    assert len(data["elements"]) == 8 and reply["omitted"] == 3
+
+
+def test_missing_source_keeps_area_and_stream_recovers(region, socket):
+    region.rename(region.with_suffix(".old"))
+    for bad in ({"w": 500}, {"x": -1}, {"h": -1}, {"w": True}, {"y": None}):
+        socket.send_json({**AREA, **bad})
+        assert socket.receive_json()["t"] == "pick-error"
+    socket.send_json(AREA)
+    reply = socket.receive_json()
+    assert reply["label"] == "Area · source unknown" and reply["line"] is None
     assert reply["number"] == 1
 
 
