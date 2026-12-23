@@ -31,6 +31,7 @@ beforeEach(async () => {
   const history = { runs: [{ ...record, steps_done: 0, steps_total: 0 }] };
   client.setQueryData(queryKeys.workflowRunHistory, history);
   client.setQueryData(queryKeys.workflowRun("past"), record);
+  vi.spyOn(api, "workflowRun").mockRejectedValue(new Error("Run unavailable"));
   vi.spyOn(api, "workflowRuns").mockResolvedValue({ runs: [paused] });
   vi.spyOn(api, "workflowRunHistory").mockResolvedValue(history);
   container = document.createElement("div");
@@ -116,4 +117,8 @@ it("asks before an opened run discards an unsaved builder draft", async () => {
   expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
   expect(container.querySelector(".workflow-builder")).toBeNull();
   expect(visible(container.querySelector(".run-timeline"))).toBe(true);
+  // A terminal run refreshes both lists, without refetching its own fresh record.
+  expect(api.workflowRunHistory).toHaveBeenCalled();
+  expect(api.workflowRuns).toHaveBeenCalled();
+  expect(api.workflowRun).not.toHaveBeenCalled();
 });
