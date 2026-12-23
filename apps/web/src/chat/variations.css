@@ -114,29 +114,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Touch: 44×44px tap areas on touch devices only (§6). A coarse-pointer rule, never a width
-   or phone class, so a narrow desktop window keeps the compact size; the area grows with an
-   ::after overlay so layout does not move. */
-@media (hover: none) {
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .variations-row .pl-btn,
-  .preview-tab__compare-toggle {
-    position: relative;
-  }
-
-  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
-  .variations-row .pl-btn::after,
-  .preview-tab__compare-toggle::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-}
-
 /* Compare hides the live page with `hidden` (the stream stays mounted behind the grid); the
    stage's own display rule would otherwise keep it on screen. */
 .preview-tab__stage[hidden] {

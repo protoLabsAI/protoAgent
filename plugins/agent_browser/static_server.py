@@ -28,9 +28,12 @@ import mimetypes
 import os
 import stat
 import threading
+from collections import deque
+from contextlib import nullcontext
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, unquote, urlsplit
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
@@ -70,37 +73,63 @@ def _refused_segments(parts: list[str]) -> bool:
     return False
 
 
+class _Refused(ValueError):
+    """A reason safe to log without including any request or filesystem data."""
+
+
 def resolve_request(root: Path, raw_path: str) -> Path | None:
     """The regular file under ``root`` that ``raw_path`` (the request target's path) names,
     or None when the request must be refused. ``root`` must already be resolved."""
-    if "\\" in raw_path or "%5c" in raw_path.lower() or "\0" in raw_path:
+    try:
+        return _resolve_file(root, raw_path)[0]
+    except (_Refused, UnicodeDecodeError):
         return None
+
+
+def _resolve_file(root: Path, raw_path: str) -> tuple[Path, bool]:
+    """Resolve the file and remember whether a directory supplied its index."""
     path = unquote(raw_path, errors="strict") if raw_path else "/"
-    if not path.startswith("/") or "\\" in path or "\0" in path:
-        return None
+    if not path.startswith("/") or path.startswith("//"):
+        raise _Refused("absolute or invalid request target")
     parts = [p for p in path.split("/") if p != ""]
     if _refused_segments(parts):
-        return None
+        raise _Refused("unsafe or hidden path segment")
     candidate = root.joinpath(*parts)
-    for _ in range(2):  # the requested entry, then (for a directory) its index.html
+    for directory_index in (False, True):
+        requested = candidate.relative_to(root)
+        if requested.parts and _secret(requested.as_posix()):
+            raise _Refused("secret-like path")
         try:
             resolved = candidate.resolve(strict=True)
         except (OSError, RuntimeError):
-            return None
+            raise _Refused("missing or inaccessible file") from None
         try:
             rel = resolved.relative_to(root)
-        except ValueError:  # a symlink (or anything) that lands outside the root
-            return None
-        requested = candidate.relative_to(root)
+        except ValueError:
+            raise _Refused("target outside the project") from None
         if rel.parts and (_refused_segments(list(rel.parts)) or _secret(rel.as_posix())):
-            return None
-        if requested.parts and _secret(requested.as_posix()):
-            return None
-        if resolved.is_dir():
+            raise _Refused("hidden or secret-like target")
+        if resolved.is_dir() and not directory_index:
             candidate = candidate / "index.html"
             continue
-        return resolved if resolved.is_file() else None
-    return None
+        if resolved.is_file():
+            return resolved, directory_index
+        break
+    raise _Refused("not a regular file")
+
+
+def _open_file(target: Path) -> int:
+    # Pin the parent like the Code pane does. O_NOFOLLOW alone only protects
+    # the last component if a folder is replaced with a link after resolution.
+    try:
+        from tools.code_workspace import pinned_directory
+    except ImportError:  # Same host-free fallback as the secret-name check.
+        parent = nullcontext(None)
+    else:
+        parent = pinned_directory(target.parent)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    with parent as fd:
+        return os.open(target if fd is None else target.name, flags, dir_fd=fd)
 
 
 class _Watcher:
@@ -108,13 +137,21 @@ class _Watcher:
 
     def __init__(self, root: Path, poll_s: float):
         self.root = root
-        self.poll_s = poll_s
+        self.poll_s = max(_POLL_S, poll_s)
         self.version = 0
         self.changed = threading.Condition()
         self.stopped = threading.Event()
-        self._snapshot = self._scan()
+        self._snapshot = self._timed_scan()
         self._thread = threading.Thread(target=self._run, name="preview-static-watch", daemon=True)
         self._thread.start()
+
+    def _timed_scan(self) -> dict[str, tuple[int, int]]:
+        # Include the initial scan and failed walks in the same ~5% duty cycle.
+        started = monotonic()
+        try:
+            return self._scan()
+        finally:
+            self._delay = max(self.poll_s, 20 * (monotonic() - started))
 
     def _scan(self) -> dict[str, tuple[int, int]]:
         out: dict[str, tuple[int, int]] = {}
@@ -125,7 +162,7 @@ class _Watcher:
                     continue
                 full = os.path.join(dirpath, name)
                 try:
-                    st = os.stat(full)
+                    st = os.stat(full, follow_symlinks=False)
                 except OSError:
                     continue
                 out[full] = (st.st_mtime_ns, st.st_size)
@@ -134,9 +171,9 @@ class _Watcher:
         return out
 
     def _run(self) -> None:
-        while not self.stopped.wait(self.poll_s):
+        while not self.stopped.wait(self._delay):
             try:
-                snap = self._scan()
+                snap = self._timed_scan()
             except Exception:  # noqa: BLE001 — a vanished root must not kill the thread
                 log.debug("[agent_browser] static preview scan failed", exc_info=True)
                 continue
@@ -162,7 +199,10 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002 — the stdlib's signature
         log.debug("[agent_browser] static preview: " + format, *args)
 
-    def _not_found(self) -> None:
+    def _not_found(self, reason: str) -> None:
+        message = f"Static preview: 404 ({reason})"
+        log.info("[agent_browser] %s", message)
+        self.server.log.append(message)
         body = b"Not found\n"
         self.send_response(HTTPStatus.NOT_FOUND)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -181,37 +221,50 @@ class _Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):  # noqa: N802
+        if self.server.watcher.stopped.is_set():
+            self.close_connection = True
+            return self._not_found("server stopped")
         if not self._host_ok():
-            return self._not_found()
+            return self._not_found("invalid host")
+        # BaseHTTPRequestHandler normalizes leading // before setting self.path.
+        raw_target = self.requestline.split()[1]
+        if not raw_target.startswith("/") or raw_target.startswith("//"):
+            return self._not_found("absolute or invalid request target")
         parts = urlsplit(self.path)
         if self.command == "GET" and parts.path == EVENTS_PATH:
             return self._events(parts.query)
         try:
-            target = resolve_request(self.server.root, parts.path)
-        except (UnicodeDecodeError, ValueError):
-            target = None
-        if target is None:
-            return self._not_found()
-        if target.name == "index.html" and not parts.path.endswith(("/", "/index.html")):
+            target, directory_index = _resolve_file(self.server.root, parts.path)
+        except _Refused as exc:
+            return self._not_found(str(exc))
+        except UnicodeDecodeError:
+            return self._not_found("invalid path encoding")
+        if directory_index and not parts.path.endswith("/"):
             # A directory asked for without its slash: redirect, so relative links resolve.
             self.send_response(HTTPStatus.MOVED_PERMANENTLY)
             self.send_header("Location", parts.path + "/" + (f"?{parts.query}" if parts.query else ""))
             self.send_header("Content-Length", "0")
             self.end_headers()
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
-            fd = os.open(target, flags)
+            fd = _open_file(target)
         except OSError:
-            return self._not_found()
+            return self._not_found("file open failed")
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                return self._not_found()
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                return self._not_found("not a regular file")
+            name = "index.html" if directory_index else target.name
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
             if ctype == "text/html":
                 version = self.server.watcher.version
-                body = _inject(fh.read(), version)
-                ctype = "text/html; charset=utf-8"
+                data = fh.read()
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass  # Leave the original bytes and the page's charset declaration in charge.
+                else:
+                    ctype = "text/html; charset=utf-8"
+                body = _inject(data, version)
             else:
                 body = fh.read()
         self.send_response(HTTPStatus.OK)
@@ -271,6 +324,7 @@ class _HTTPServer(ThreadingHTTPServer):
     def __init__(self, root: Path, watcher: _Watcher, port: int):
         self.root = root
         self.watcher = watcher
+        self.log = deque(maxlen=60)
         super().__init__((HOST, port), _Handler)
 
 
@@ -290,6 +344,7 @@ class StaticServer:
         except OSError:
             self._watcher.stop()
             raise
+        self.log = self._httpd.log
         self._exit: int | None = None
         self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.05},
                                         name="preview-static-http", daemon=True)

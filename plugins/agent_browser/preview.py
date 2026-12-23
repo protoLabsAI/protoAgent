@@ -128,11 +128,13 @@ class NoPreviewCommand(ValueError):
 
 
 def _has_index(root) -> bool:
-    """The project root holds a regular ``index.html`` (not a link out of the folder)."""
-    index = Path(root) / "index.html"
+    """Offer the folder only when the static server can serve its root index."""
+    from .static_server import resolve_request
+
     try:
-        return index.is_file() and not index.is_symlink()
-    except OSError:
+        directory = Path(root).resolve(strict=True)
+        return directory.is_dir() and resolve_request(directory, "/") is not None
+    except (OSError, RuntimeError):
         return False
 
 
@@ -443,6 +445,7 @@ class PreviewManager:
                 proc = self._serve_static(root)
                 srv = DevServer(project, str(root), command, proc, proc.url,
                                 approved_revision=revision or "", approved_scripts={})
+                srv.log = getattr(proc, "log", srv.log)
                 srv.log.append(f"Serving {root} at {proc.url}")
                 srv.url_seen.set()
                 self._server = srv

@@ -213,7 +213,11 @@ describe("not started", () => {
       .toBe("Serves site as plain files, on this computer only");
     expect(card.textContent).toContain("Pressing Serve this folder is your OK.");
     expect(card.textContent).not.toContain("Pressing Start");
-    expect(host.querySelector("[data-testid=preview-static-runs]")?.textContent?.trim())
+    const runs = card.querySelector("details")!;
+    expect(runs.querySelector("summary")?.textContent).toBe("What runs");
+    await act(async () => runs.querySelector("summary")!.click());
+    expect(runs.open).toBe(true);
+    expect(runs.querySelector("[data-testid=preview-static-runs]")?.textContent?.trim())
       .toBe("Built-in static server · site/ · loopback only");
     expect(host.querySelector("[data-testid=preview-command]")).toBeNull();
     expect(hasButton("Start dev server")).toBe(false);

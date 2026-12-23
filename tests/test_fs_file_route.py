@@ -143,6 +143,15 @@ def test_secret_denied_even_when_missing(client):
     assert "hunter2" not in _get(client, ".env").text
 
 
+@pytest.mark.parametrize("path", ["secrets.json", "src/secrets.toml"])
+def test_secret_config_files_always_return_plain_404(writable, proj, path):
+    assert _get(writable, path).status_code == 404
+    (proj / path).write_text("private")
+    for response in (_get(writable, path), _save(writable, path, create=True)):
+        assert (response.status_code, response.text) == (404, "Not found\n")
+    assert not writable.get("/api/fs/explore", params={"project": "repo", "query": "private"}).json()["entries"]
+
+
 def test_env_example_is_allowed(client):
     r = _get(client, ".env.example")
     assert r.status_code == 200 and r.json()["language"] == "dotenv"

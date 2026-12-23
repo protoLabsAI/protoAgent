@@ -1,0 +1,1 @@
+- **Workspace controls now use the design system’s touch sizing.** Preview, Undo, Redo and variation controls keep their larger tap areas on touchscreens and stay compact on desktop.

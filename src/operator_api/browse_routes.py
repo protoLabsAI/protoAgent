@@ -123,6 +123,7 @@ def _listing(target: Path, *, files: bool, hidden: bool) -> tuple[list[dict], bo
 
 def register_browse_routes(app) -> None:
     from fastapi import HTTPException
+    from fastapi.responses import PlainTextResponse
 
     @app.get("/api/fs/browse")
     async def _api_fs_browse(path: str = "", files: bool = False, hidden: bool = False):
@@ -203,7 +204,15 @@ def register_browse_routes(app) -> None:
         proj, target = _resolve(project, path)
         return proj.root, target
 
-    def _read_file(project: str, path: str, start: int, end: int | None) -> dict:
+    def _concealed(path: str, resolved: Path) -> bool:
+        from tools.fs_secrets import is_concealed_path
+
+        if is_concealed_path(path) or is_concealed_path(resolved):
+            log.info("Code pane refused a secret-like path")
+            return True
+        return False
+
+    def _read_file(project: str, path: str, start: int, end: int | None) -> dict | PlainTextResponse:
         import os
 
         from tools.fs_secrets import is_secret_path
@@ -218,6 +227,8 @@ def register_browse_routes(app) -> None:
         # Denied BEFORE any existence check — a 403-vs-404 split would be an oracle for
         # which secret files exist. Checked on the requested name AND on the resolved
         # target, so `notes.txt -> .env` is refused too.
+        if _concealed(path, target.relative_to(root)):
+            return PlainTextResponse("Not found\n", status_code=404)
         reason = is_secret_path(path) or is_secret_path(target.relative_to(root))
         if reason:
             raise _fs_error(403, "denied", f"secret-like file: {reason}")
@@ -274,7 +285,7 @@ def register_browse_routes(app) -> None:
     async def _api_fs_file(project: str, path: str, start: str = "1", end: str | None = None):
         """Lines ``start..end`` of a fenced project file for the console code pane.
 
-        Same fence as ``read_file``; secret-like names are 403 ``denied``; a binary file
+        Same fence as ``read_file``; concealed names return 404, other secrets 403 ``denied``. A binary file
         answers with metadata and ``text: null``. Capped per response (2 MB of text,
         20,000 lines, 2,000 chars per line) with ``truncated`` set — page with
         ``start=end+1``. Read-only.
@@ -304,6 +315,8 @@ def register_browse_routes(app) -> None:
             if not path.strip() or ".." in Path(path).parts:
                 raise ValueError("Choose a project-relative path.")
             proj, target = _resolve(project, path)
+            if _concealed(path, target.relative_to(proj.root)):
+                return PlainTextResponse("Not found\n", status_code=404)
             rel = target.relative_to(proj.root).as_posix()
             if hidden(path) or hidden(rel):
                 raise _fs_error(403, "denied", "This path is hidden.")
