@@ -46,7 +46,7 @@ from urllib.parse import urlencode
 
 from croniter import croniter
 
-from a2a_impl.wire import task_id_from_response
+from a2a_impl.wire import post_get_task, task_id_from_response
 from events import ACTIVITY_CONTEXT
 from infra import keep_awake, job_sessions
 from infra.sqlite_locks import file_lock
@@ -2100,11 +2100,8 @@ class LocalScheduler:
             return False
 
     async def _get_task(self, client, task_id: str) -> dict:
-        response = await client.post(
-            f"{self._invoke_url}/a2a",
-            headers={"A2A-Version": "1.0", **self._auth_headers()},
-            json={"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": "GetTask",
-                  "params": {"id": task_id}},
+        response = await post_get_task(
+            client, f"{self._invoke_url}/a2a", task_id, headers={"A2A-Version": "1.0", **self._auth_headers()}
         )
         response.raise_for_status()
         return response.json()

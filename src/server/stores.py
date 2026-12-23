@@ -960,7 +960,7 @@ def _build_background_manager(config):
         log.exception("[background] failed to build store at %s; background disabled", path)
         return None
     try:
-        reconciled = store.reconcile_interrupted()
+        reconciled = store.reconcile_interrupted(defer_recovery=True)
         if reconciled:
             log.info("[background] reconciled %d interrupted job(s) on startup", reconciled)
     except Exception:

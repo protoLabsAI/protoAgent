@@ -314,6 +314,16 @@ class DelegateRegistry:
             logger.exception("[delegates] forgetting session %r conversations failed", session_id)
             return 0
 
+    async def collect_background_task(self, name: str, task_id: str) -> tuple[bool, str]:
+        """Recover a detached delegation by handle only. Never enter dispatch, even for a park."""
+        from . import late
+
+        d = self.get(name)
+        if d is None or d.type != "a2a" or not task_id:
+            return False, f"Cannot collect the task from A2A delegate {name!r}."
+        outcome, text, _, _ = await late.collect_task(d, task_id, require_identity=True)
+        return outcome in (late.ANSWERED, late.PARKED), text or f"@{name} no longer has task {task_id}."
+
     def collect_late(self, conversation_key: str, name: str, *, session_id: str = "", incognito: bool = False) -> bool:
         """Start collecting ``name``'s unfinished task in one conversation, if its last
         address left one (#3360b); returns whether a collection is running for it.

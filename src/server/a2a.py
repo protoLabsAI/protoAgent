@@ -1567,7 +1567,7 @@ def _a2a_progress(context_id: str, task_id: str, frame: dict) -> None:
     )
 
 
-def _handle_background_terminal(outcome) -> None:
+def _handle_background_terminal(outcome, *, recovered: bool = False) -> None:
     """Settle a finished background subagent job (ADR 0050).
 
     Marks the store row terminal with the turn's final text and publishes a
@@ -1603,7 +1603,11 @@ def _handle_background_terminal(outcome) -> None:
     # total is recorded (the same rule its cost-v1 extension applies).
     cost = float(getattr(outcome, "cost_usd", 0.0) or 0.0)
     try:
-        mgr.store.mark_complete(job_id, status, text, cost_usd=cost if cost > 0 else None, error=error)
+        transitioned = mgr.store.mark_complete(
+            job_id, status, text, cost_usd=cost if cost > 0 else None, error=error, record_duration=not recovered
+        )
+        if recovered and not transitioned:
+            return  # an operator stop won the race with the drive
     except Exception:  # noqa: BLE001
         log.exception("[background] failed to settle job %s", job_id)
         return

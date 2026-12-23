@@ -253,6 +253,7 @@ async def collect_task(
     sleep: Callable[[float], Awaitable] | None = None,
     clock: Callable[[], float] | None = None,
     max_wait_s: float | None = None,
+    require_identity: bool = False,
 ) -> tuple[str, str, str, str]:
     """Poll ONE task id read-only (``GetTask``) at a low, backing-off cadence until it settles
     or the bounded window closes — the bare-task counterpart to :func:`collect`, with no
@@ -310,7 +311,10 @@ async def collect_task(
         if result is None:
             # The peer no longer knows the task — it restarted, or its retention expired.
             return WITHDRAWN, "", last_state, last_msg
-        state = ((result.get("task", result) or {}).get("status") or {}).get("state")
+        task = result.get("task", result) or {}
+        if require_identity and task.get("id") != task_id:
+            return FAILED, f"@{d.name} did not return the requested task.", last_state, last_msg
+        state = (task.get("status") or {}).get("state")
         if _is_input_required(state):
             question = extract_park_question(result)
             return PARKED, _park_message(d.name, task_id, question), state, question

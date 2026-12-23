@@ -1497,15 +1497,11 @@ class A2aAdapter(Adapter):
         blocked = policy.check_url(d.url)
         if blocked:
             raise DelegateError(blocked.replace("destination", f"delegate {d.name!r}", 1))
-        body = {
-            "jsonrpc": "2.0",
-            "id": str(uuid.uuid4()),
-            "method": "GetTask",
-            "params": {"id": str(task_id), "historyLength": 0},
-        }
+        from a2a_impl.wire import post_get_task
+
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
-                r = await client.post(d.url, json=body, headers=_a2a_headers(d))
+                r = await post_get_task(client, d.url, str(task_id), headers=_a2a_headers(d), history_length=0)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             raise DelegateError(
                 f"delegate {d.name!r} unreachable at {d.url} ({type(exc).__name__})", kind=KIND_UNREACHABLE

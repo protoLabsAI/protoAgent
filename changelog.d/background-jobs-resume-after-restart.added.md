@@ -1,0 +1,1 @@
+- **Background jobs can resume after a restart.** Local subagents continue from their checkpoint once, and peer delegations retrieve the original task’s result without sending the request again. If recovery is unavailable or interrupted again, the originating chat receives an interruption notice. Refs #6032.
