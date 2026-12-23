@@ -1,0 +1,163 @@
+/* The turn result block (TurnResult.tsx, docs/design/engineer-workspace.md §4.6–§4.7). */
+
+.turn-result {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  margin-top: var(--pl-space-2);
+  padding: var(--pl-space-3);
+  border: var(--pl-border-width) solid var(--pl-color-border);
+  border-radius: var(--pl-radius-md);
+  background: var(--pl-color-bg-raised);
+  color: var(--pl-color-fg);
+}
+
+/* Undone: muted text at FULL opacity and a dashed border (§4.6 — an opacity fade failed
+   contrast on the active Redo). */
+.turn-result--undone,
+.turn-result--partly {
+  border-style: dashed;
+  color: var(--pl-color-fg-muted);
+}
+
+.turn-result__head {
+  display: flex;
+  align-items: center;
+  gap: var(--pl-space-2);
+}
+
+.turn-result__title {
+  font-size: var(--pl-font-size-sm);
+  font-weight: 600;
+}
+
+.turn-result__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pl-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.turn-result__files li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.turn-result__files .pl-btn {
+  max-width: 100%;
+  font-family: var(--pl-font-mono);
+}
+
+/* Ellipsis on the label, not the button: the button keeps no overflow clip so the touch
+   overlay below can reach past it. */
+.turn-result__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-result__note,
+.turn-result__alert-text {
+  margin: 0;
+  font-size: var(--pl-font-size-sm);
+}
+
+.turn-result__alert:focus {
+  outline: none;
+}
+
+.turn-result__alert:focus-visible .pl-alert {
+  outline: 2px solid var(--pl-color-focus);
+  outline-offset: 2px;
+}
+
+/* Title, text and actions stack in one column (§4.7). */
+.turn-result__alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pl-space-2);
+  margin-top: var(--pl-space-2);
+}
+
+.turn-result__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pl-space-2);
+}
+
+/* Before/after: side by side, or one at a time behind a toggle in a narrow column (§4.6). */
+.turn-result__toggle {
+  display: none;
+  gap: var(--pl-space-1);
+}
+
+.turn-result__pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--pl-space-2);
+  max-width: 560px;
+}
+
+.turn-result__shot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-1);
+  margin: 0;
+  min-width: 0;
+}
+
+.turn-result__shot .pl-thumb {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+}
+
+.turn-result__shot .pl-thumb__img {
+  object-fit: contain;
+}
+
+.turn-result__shot figcaption {
+  font-size: var(--pl-font-size-xs);
+  color: var(--pl-color-fg-muted);
+}
+
+@container (max-width: 420px) {
+  .turn-result__toggle {
+    display: flex;
+  }
+
+  .turn-result__pair {
+    grid-template-columns: 1fr;
+  }
+
+  .turn-result__compare[data-shown="after"] .turn-result__shot--before,
+  .turn-result__compare[data-shown="before"] .turn-result__shot--after {
+    display: none;
+  }
+}
+
+/* Touch: 44×44px tap areas on touch devices only (§6). A coarse-pointer rule, never a width
+   or phone class, so a narrow desktop window keeps the compact size; the area grows with an
+   ::after overlay so layout does not move. */
+@media (hover: none) {
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .turn-result .pl-btn,
+  .pl-dialog:has(.turn-result-confirm) .pl-dialog__foot .pl-btn {
+    position: relative;
+  }
+
+  /* local 44px tap area until @protolabsai/ui-css ships ds-s76 */
+  .turn-result .pl-btn::after,
+  .pl-dialog:has(.turn-result-confirm) .pl-dialog__foot .pl-btn::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}

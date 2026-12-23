@@ -2,7 +2,7 @@ import { Button, Chip, Empty } from "@protolabsai/ui/primitives";
 import { Spinner } from "@protolabsai/ui/data";
 import { Conversation, Message } from "@protolabsai/ui/ai";
 import { TerminalSquare } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import type { ChatMessage, QueuedSteer, RuntimeStatus } from "../lib/types";
@@ -11,6 +11,8 @@ import { ChatMessageView, type ChatMessageActions } from "./ChatMessageView";
 import { hideDismissedToolCalls } from "./dismissedToolCalls";
 import { HomeAnnouncer, HomeDivider, homeDividers, useHomeNewAnchor, useHomeToday } from "./HomeDividers";
 import { useStreamFollow } from "./streamFollow";
+import { keepStableModels, mapUndoTurns, TurnUndoFeed, useTurnUndoStore, type TurnUndoModel } from "./turnUndo";
+import { useCodePaneEnabled } from "../codeviewer/enabled";
 import { useSessionFeedback } from "./useSessionFeedback";
 import { STARTER_PROMPTS } from "./starterPrompts";
 
@@ -44,6 +46,9 @@ type ChatTranscriptProps = {
   /** A form/question/approval is open on this thread: a queued message is held until it is
    *  answered (the parked turn makes no model call, so the queue cannot drain, #5106). */
   formOpen?: boolean;
+  /** Put text into the composer's draft without sending (a turn result's "Ask Engineer to
+   *  revert it"). Omitted ⇒ that action is not offered. */
+  onDraft?: (text: string) => void;
 };
 
 /** Why a queued message is waiting (#5106). Informational, never an error: the message is
@@ -58,6 +63,8 @@ type TranscriptMessageRowProps = {
   onCancelDelegation: (id: string) => void;
   onDismissToolCall: (id: string) => void;
   activityLabel?: string | null;
+  turnResult?: TurnUndoModel;
+  onDraft?: (text: string) => void;
 };
 
 const TranscriptMessageRow = memo(function TranscriptMessageRow({
@@ -67,6 +74,8 @@ const TranscriptMessageRow = memo(function TranscriptMessageRow({
   onCancelDelegation,
   onDismissToolCall,
   activityLabel,
+  turnResult,
+  onDraft,
 }: TranscriptMessageRowProps) {
   // Filtering a dismissed card creates a derived message object. Retain that identity until
   // either its source row or the dismissal set changes, so another row's stream cannot make
@@ -85,6 +94,8 @@ const TranscriptMessageRow = memo(function TranscriptMessageRow({
       onDismissToolCall={onDismissToolCall}
       actions={actions}
       activityLabel={activityLabel}
+      turnResult={turnResult}
+      onDraft={onDraft}
     />
   );
 });
@@ -119,6 +130,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   onEditStarterPrompts,
   followSignal = 0,
   formOpen = false,
+  onDraft,
 }: ChatTranscriptProps) {
   const feedback = useSessionFeedback(sessionId, messages, actions.incognito);
   const feedbackActions = useMemo(() => feedback.available ? { ...actions, feedback } : actions, [actions, feedback]);
@@ -141,6 +153,19 @@ export const ChatTranscript = memo(function ChatTranscript({
   // other session gets `null` here and renders exactly the rows it always did.
   const today = useHomeToday(home);
   const newAnchor = useHomeNewAnchor(home && homeOpen, homeLastReadAt);
+  // Per-turn Undo (engineer-workspace §4.6): the undo journal paired with this transcript's
+  // turns. Only while the code pane is on (its routes 404 otherwise) and never in Home.
+  const undoOn = useCodePaneEnabled() && !home;
+  const undoRows = useTurnUndoStore((s) => s.rows[sessionId]);
+  const undoGroups = useTurnUndoStore((s) => s.groups);
+  const stableResults = useRef<Map<string, TurnUndoModel> | null>(null);
+  const turnResults = useMemo(() => {
+    const next = undoOn ? mapUndoTurns(sessionId, messages, undoRows, undoGroups) : null;
+    stableResults.current = keepStableModels(stableResults.current, next);
+    return stableResults.current;
+  }, [undoOn, sessionId, messages, undoRows, undoGroups]);
+  const lastMessage = messages[messages.length - 1];
+  const settleKey = `${messages.length}:${lastMessage?.status ?? ""}`;
   const dividers = useMemo(
     () => (home ? homeDividers(messages, { lastReadAt: newAnchor, now: today }) : null),
     [home, messages, newAnchor, today],
@@ -153,6 +178,7 @@ export const ChatTranscript = memo(function ChatTranscript({
           mobile-shell.css drops this visually-hidden one so the heading is not announced twice. */}
       {home && <h2 className="conversations-tab__sr chat-home-heading">Home</h2>}
       {home && <HomeAnnouncer messages={messages} open={homeOpen} />}
+      {undoOn ? <TurnUndoFeed sessionId={sessionId} settleKey={settleKey} /> : null}
       {feedback.error ? <p role="alert">{feedback.error}</p> : null}
       {messages.length === 0 && home ? (
         <Empty>Your agent posts briefs, alerts and results here. Reply any time.</Empty>
@@ -202,6 +228,8 @@ export const ChatTranscript = memo(function ChatTranscript({
               onDismissToolCall={onDismissToolCall}
               actions={feedbackActions}
               activityLabel={liveId && message.id === liveId ? serverTurnLabel : null}
+              turnResult={message.id ? turnResults?.get(message.id) : undefined}
+              onDraft={onDraft}
             />
           );
           const divider = dividers?.[index];

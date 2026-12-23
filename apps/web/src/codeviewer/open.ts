@@ -110,6 +110,21 @@ export function openCode(ref: CodeRef, opts: OpenCodeOptions = {}): void {
   }
 }
 
+/** Show `project`'s changes in the pane's Diff tab (with `path` picked when given) and bring
+ *  the pane on screen — the operator's "Open in Diff" (a chat turn result's file links,
+ *  docs/design/engineer-workspace.md §4.6/§4.7). Same placement rules as `openCode`. */
+export function openDiff(project: string, path?: string): void {
+  if (!isCodePaneEnabled() || !project) return;
+  if (path) focusDiffFile(project, path);
+  else useCodeViewer.setState({ tab: "diff", diffProject: project });
+  if (!isMobileViewport()) widenOnce(placeCodeSurface());
+  try {
+    flushSync(() => openView(CODE_SURFACE_ID));
+  } catch {
+    openView(CODE_SURFACE_ID);
+  }
+}
+
 // ── Follow mode ─────────────────────────────────────────────────────────────────────────
 let lastJump = 0;
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;

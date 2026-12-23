@@ -2063,6 +2063,7 @@ export function ChatSessionSlot({
                 onDismissToolCall={transcriptDismissToolCall}
                 onCancelSteer={transcriptCancelSteer}
                 onStarterPrompt={setDraft}
+                onDraft={setDraft}
                 starterPrompts={runtime?.starter_prompts}
                 onEditStarterPrompts={editStarterPrompts}
                 followSignal={followSignal}

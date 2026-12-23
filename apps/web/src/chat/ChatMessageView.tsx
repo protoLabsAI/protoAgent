@@ -38,6 +38,8 @@ import { openRunInspector } from "../runs/store";
 import { ReasoningCard } from "./ReasoningCard";
 import { useRevealedText } from "./revealText";
 import { ToolCalls } from "./ToolCalls";
+import { TurnResult } from "./TurnResult";
+import type { TurnUndoModel } from "./turnUndo";
 import { WorkBlock, findInlineArtifactRef, inlineArtifactPreview, spotlightToolId } from "./WorkBlock";
 import { loadFullScheduledResult } from "./fullScheduledResult";
 import { foldPlan, toolsForGroup } from "./parts";
@@ -85,6 +87,8 @@ export function ChatMessageView({
   onDismissToolCall,
   actions,
   activityLabel,
+  turnResult,
+  onDraft,
 }: {
   message: ChatMessage;
   onCancelDelegation?: (id: string) => void;
@@ -96,6 +100,11 @@ export function ChatMessageView({
   /** A server-fired turn's label ("responding to background reports…"), shown beside this
    *  live message's own activity spinner — so the turn has ONE cue, not two. */
   activityLabel?: string | null;
+  /** This turn changed files (the undo journal, chat/turnUndo.ts): its result block — the
+   *  changed files with Undo / Redo (TurnResult, engineer-workspace §4.6). */
+  turnResult?: TurnUndoModel;
+  /** Put text into this chat's draft (the turn result's "Ask Engineer to revert it"). */
+  onDraft?: (text: string) => void;
 }) {
   // A turn PAUSED on the operator (#3946) keeps status "streaming" — the server still owns
   // it — but nothing is producing, so it renders settled-and-waiting, not live: no
@@ -435,6 +444,11 @@ export function ChatMessageView({
           <PauseCircle size={13} aria-hidden />
           <span>Waiting for your input</span>
         </div>
+      ) : null}
+      {/* The turn result (engineer-workspace §4.6): changed files, before/after and Undo, at
+          the end of a SETTLED assistant turn that changed files. */}
+      {turnResult && message.role === "assistant" && !revealStreaming ? (
+        <TurnResult model={turnResult} onDraft={onDraft} />
       ) : null}
       {/* Footer meta row (#3458): usage stats and the sent time on one line (see showUsage and
           sentStamp above). System notes and the specialized cards (returned above) never get here. */}

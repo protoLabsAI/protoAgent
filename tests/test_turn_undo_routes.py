@@ -316,3 +316,26 @@ def test_a_turn_starting_mid_request_is_refused_before_the_write(ws, root, monke
         turn_activity.end("s")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "turn_running"
     assert a.read_bytes() == b"agent\n"
+
+
+def test_preview_route_returns_the_pair_as_data_urls_and_404s_without_one(ws, root, monkeypatch):
+    ws.call("write_file", "a", content="agent\n")
+    # No Preview was running during the turn: nothing to show.
+    missing = ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "t"})
+    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "no_preview"
+    assert ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "nope"}).status_code == 404
+    assert ws.get("/api/fs/undo/preview", params={"session": "s"}).status_code == 400
+
+    seen = []
+
+    def pair(key, project, registry):
+        seen.append((key, project))
+        return {"before": "QkVG", "after": None, "path": "a"}
+
+    monkeypatch.setattr(turn_undo, "preview_for_turn", pair)
+    got = ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "t"})
+    assert got.status_code == 200
+    assert got.json() == {"before": "data:image/jpeg;base64,QkVG", "after": None}
+    assert seen == [(("s", "t"), "p")]
+    monkeypatch.setattr(STATE, "graph_config", _cfg(root, pane=False), raising=False)
+    assert ws.get("/api/fs/undo/preview", params={"session": "s", "turn": "t"}).json()["detail"]["code"] == "disabled"

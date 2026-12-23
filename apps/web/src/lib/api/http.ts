@@ -44,7 +44,14 @@ export type RequestOptions = Omit<RequestInit, "body"> & {
 export class ApiError extends Error {
   /** `status` is the HTTP status; `code` is the machine-readable `detail.code` when the
    *  server sent a structured `{detail: {code, reason}}` (e.g. the fs routes, ADR 0112). */
-  constructor(readonly status: number, message: string, readonly code?: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+    /** The parsed structured `detail` object, when the server sent one — e.g. the undo
+     *  route's 409 `{code, reason, conflicts}` (ADR 0112). Absent for a plain-string detail. */
+    readonly detail?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "ApiError";
   }
@@ -100,6 +107,17 @@ export function parseErrorBody(raw: string, fallback: string): { detail: string;
     if (first && typeof first.msg === "string") return { detail: first.msg };
   }
   return { detail: raw || fallback };
+}
+
+/** The error body's `detail` when it is a structured object (`{code, reason, …}`), else
+ *  undefined — carried on `ApiError.detail` for routes whose errors hold data. */
+function structuredDetail(raw: string): Record<string, unknown> | undefined {
+  try {
+    const d = (JSON.parse(raw) as { detail?: unknown } | null)?.detail;
+    return d && typeof d === "object" && !Array.isArray(d) ? (d as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Cold start: the backend isn't answering *yet*, but will be shortly — retry through
@@ -206,7 +224,7 @@ async function requestJson<T>(path: string, options: RequestOptions): Promise<T>
     if (response.status === 401 && !isMemberScoped(path, host)) notifyAuthRequired(headers.get("Authorization"));
     // A device-scope refusal always reads as a sentence, never a bare code (ADR 0121 D4).
     const message = code === DEVICE_SCOPE_CODE && (!detail || detail === code) ? DEVICE_SCOPE_MESSAGE : detail;
-    throw new ApiError(response.status, message || "request failed", code);
+    throw new ApiError(response.status, message || "request failed", code, structuredDetail(raw));
   }
 
   if (response.status === 204) return undefined as T;
