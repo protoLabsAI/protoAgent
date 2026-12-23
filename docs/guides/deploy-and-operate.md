@@ -39,6 +39,7 @@ Verify health after updating before resuming scheduled work. A snapshot copies a
 
 - [Run multiple instances](/guides/multi-instance)
 - [Create and manage a fleet](/guides/fleet)
+- [Build and change UI with Engineer](/guides/engineer-workspace)
 - [Use the fleet terminal](/guides/fleet-deck)
 - [Operate and recover a fleet](/guides/operating-a-fleet)
 - [Pair a remote fleet member](/guides/pair-an-agent)

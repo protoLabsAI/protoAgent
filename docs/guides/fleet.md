@@ -135,7 +135,8 @@ For UI changes, open **Preview** in the **Code** pane and start the dev server.
 Use **Pick** to attach elements from the running app to your chat draft. Tell
 Engineer what to change and watch the result in Preview. Ask for variations and
 choose **Use this** on the one you want. Use **Undo** on a chat turn to revert
-its recorded file edits.
+its recorded file edits. [Build and change UI with Engineer](./engineer-workspace.md)
+walks through the whole loop and what undo can restore.
 
 Already using Engineer? With the Engineer plugin enabled, open **Personality** and
 choose **Preview Engineer preset**. Review the new persona, carry over any custom
