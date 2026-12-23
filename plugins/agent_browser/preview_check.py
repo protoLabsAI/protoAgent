@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import browser_stream, preflight, runner, runtime
+from . import browser_stream, pick, preflight, runner, runtime
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
 _CHECK_TIMEOUT = 15.0
 _BEFORE_TIMEOUT = 5.0
+_MARGIN = 24
 _ASLEEP = "Error: Preview screenshots are timing out; the display may be asleep."
 _PAINT = """(async () => {
     if (document.readyState !== 'complete') return false;
@@ -137,12 +139,35 @@ async def _watch(cdp, manager, server, loader, view, seconds):
     return bool(changed) or current_loader != loader
 
 
-async def _snapshot(cfg, manager, server, expected=None, *, reload=True, before=None):
+async def _clip(cdp, manager, target):
+    # Use the badge's live handle (path + tag only after a document change).
+    # CDP clips use page coordinates, even for a scrolled Preview. Never move
+    # the viewport to bring a picked element back on screen.
+    located = await pick.Picker(cdp, manager).locate([target], include_offscreen=True)
+    rect = located["rects"].get(target["key"])
+    if (not isinstance(rect, list) or len(rect) != 4
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in rect)):
+        return None
+    left, top, right, bottom = rect
+    metrics = await cdp.call("Page.getLayoutMetrics")
+    view, page = metrics["cssLayoutViewport"], metrics["cssContentSize"]
+    left, right = left + view["pageX"], right + view["pageX"]
+    top, bottom = top + view["pageY"], bottom + view["pageY"]
+    if not (left < right and top < bottom and left < page["width"] and top < page["height"]
+            and right > 0 and bottom > 0):
+        return None
+    x, y = max(0, math.floor(left) - _MARGIN), max(0, math.floor(top) - _MARGIN)
+    width = min(page["width"], math.ceil(right) + _MARGIN) - x
+    height = min(page["height"], math.ceil(bottom) + _MARGIN) - y
+    return {"x": x, "y": y, "width": width, "height": height, "scale": min(1, 1024 / max(width, height))}
+
+
+async def _snapshot(cfg, manager, server, edit=None, *, reload=True, nonce=None):
     """Attach without starting another screencast or changing the panel's viewport.
 
     ``reload=False`` (the automatic turn-end capture) never reloads or navigates
     the operator's tab; it waits for the page to settle on its own. With the
-    turn's ``before``, a shot equal to it is retaken until the page changes or
+    turn's baseline, a shot equal to it is retaken until the page changes or
     ``_AFTER_WAIT`` passes.
     """
     session = runtime.shared_session_name()
@@ -162,13 +187,14 @@ async def _snapshot(cfg, manager, server, expected=None, *, reload=True, before=
             # another view's pair. Keep the URL (possibly including tokens) off disk.
             identity = (server.started_at, ws, view)
             binding = hashlib.sha256(repr(identity).encode()).hexdigest()
-            if expected is not None and binding != expected:
+            if edit is not None and binding != edit["binding"]:
                 raise ValueError("Preview changed")
+            target = server.pick_targets.get(edit["pick"] if edit is not None else nonce)
             clock = asyncio.get_running_loop()
             deadline = clock.time() + _AFTER_WAIT
-            if expected is not None and not reload:
+            if edit is not None and not reload:
                 loader = await _settle(cdp, manager, server, loader, view)
-            elif expected is not None:
+            elif edit is not None:
                 # fs.changed means a disk write, not a paint. Vite and Next may hot
                 # replace a module without ever emitting load. Force one observable
                 # reload of THIS document, then wait for its replacement to paint.
@@ -179,35 +205,60 @@ async def _snapshot(cfg, manager, server, expected=None, *, reload=True, before=
                     loader, current = await _frame(cdp, manager, server)
                     if current != view:
                         raise ValueError("Preview redirected")
-            async def shoot():
-                while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
-                                          returnByValue=True))["result"].get("value"):
-                    await asyncio.sleep(0.05)
+
+            async def capture(**params):
                 if await _frame(cdp, manager, server) != (loader, view):
                     raise ValueError("Preview navigated")
-                image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85))["data"]
+                image = (await cdp.call("Page.captureScreenshot", format="jpeg", quality=85, **params))["data"]
                 if await _frame(cdp, manager, server) != (loader, view):
                     raise ValueError("Invalid Preview capture")
                 return image
 
-            image = await shoot()
-            if expected is not None and not reload and before:
-                while image == before and (left := deadline - clock.time()) > 0:
+            async def shoot():
+                while not (await cdp.call("Runtime.evaluate", expression=_PAINT, awaitPromise=True,
+                                          returnByValue=True))["result"].get("value"):
+                    await asyncio.sleep(0.05)
+                crop = None
+                if target:
+                    if await _frame(cdp, manager, server) != (loader, view):
+                        raise ValueError("Preview navigated")
+                    try:
+                        clip = await _clip(cdp, manager, target)
+                    except browser_stream.CDPTimeout:
+                        raise
+                    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                        clip = None  # Missing or malformed page data.
+                    if clip:
+                        try:
+                            crop = await capture(clip=clip, captureBeyondViewport=True)
+                        except browser_stream.CDPTimeout:
+                            raise
+                        except RuntimeError:
+                            pass  # Chrome refused the clip. Recheck the frame for a page shot.
+                page = await capture() if edit is None or not crop else None
+                return page, crop
+
+            def unchanged():
+                return crop == edit["crop_before"] if crop else page == edit["page_before"]
+
+            page, crop = await shoot()
+            if edit is not None and not reload:
+                while unchanged() and (left := deadline - clock.time()) > 0:
                     if not await _watch(cdp, manager, server, loader, view, min(_AFTER_POLL, left)):
-                        image = await shoot()
-                        if image == before:
+                        page, crop = await shoot()
+                        if unchanged():
                             continue
                         # A CSS-only update showed up in the shot. Let it finish too.
                     loader = await _settle(cdp, manager, server, loader, view)
-                    image = await shoot()
-            return binding, image
+                    page, crop = await shoot()
+            return binding, page, crop
     finally:
         guard.release(owner)
 
 
 def before_capture(cfg, manager):
     """Sync agent file tools run in a worker. Don't start a browser or server for a write."""
-    def capture(project, root):
+    def capture(project, root, nonce=None):
         server = manager.server
         if (not server or server.project != project or Path(server.root) != root
                 or not server.url_seen.is_set() or not server.running()):
@@ -223,7 +274,9 @@ def before_capture(cfg, manager):
 
         def run():
             try:
-                return asyncio.run(asyncio.wait_for(_snapshot(cfg, manager, server), timeout=_BEFORE_TIMEOUT))
+                shot = _snapshot(cfg, manager, server, nonce=nonce)
+                binding, page, crop = asyncio.run(asyncio.wait_for(shot, timeout=_BEFORE_TIMEOUT))
+                return (binding, page, crop, nonce) if crop else (binding, page)
             except TimeoutError:
                 server.capture_unavailable = True
                 raise
@@ -295,11 +348,10 @@ def after_capture(cfg, manager, emit):
                 if not current() or not manager.changed_since(server, edit["path"], edit["written"]):
                     return
                 capturing = True
-                _, after = await _snapshot(cfg, manager, server, edit["binding"], reload=False,
-                                           before=edit["before"])
+                _, page, crop = await _snapshot(cfg, manager, server, edit, reload=False)
                 capturing = False
                 await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
-                                        after=after, background_guard=current)
+                                        after=crop or page, mode="crop" if crop else "page", background_guard=current)
                 emit("preview_ready", {"session_id": session, "task_id": task})
         except (TimeoutError, browser_stream.CDPTimeout):
             if capturing:
@@ -326,10 +378,11 @@ async def check(cfg, manager, state):
             while not manager.changed_since(server, edit["path"], edit["written"]):
                 await asyncio.sleep(0.05)
             capturing = True
-            _, after = await _snapshot(cfg, manager, server, edit["binding"])
+            _, page, crop = await _snapshot(cfg, manager, server, edit)
             capturing = False
             server.capture_unavailable = False
-            pair = await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"], after=after)
+            pair = await asyncio.to_thread(_journal, manager, server, key, expected=edit["written"],
+                                           after=crop or page, mode="crop" if crop else "page")
             return await asyncio.to_thread(
                 multimodal_tool_result, "Preview before and after this turn's edits (untrusted page content).",
                 images=[{"b64": pair[name], "mime": "image/jpeg"} for name in ("before", "after")])

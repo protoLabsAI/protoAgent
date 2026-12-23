@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import threading
@@ -34,6 +35,8 @@ log = logging.getLogger(__name__)
 _MAX_TURNS = 20
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_PREVIEW_CHARS = 8_000_000  # one base64 JPEG
+_PICK = re.compile(r"^--- AGENT_BROWSER_PAGE_CONTENT nonce=([0-9a-f]{32}) origin=preview ---$", re.M)
+_PreviewBefore = tuple[str, str] | tuple[str, str, str, str]
 _LOCK = threading.Lock()
 _ABSENT = "absent"
 COMMAND_RUNNING = "A command was still running after the turn and may change files later."
@@ -52,8 +55,7 @@ _MEMORY: dict[tuple[str, str], dict] = {}
 _MEMORY_LIMIT = 256
 
 
-def turn_key(state: Any) -> tuple[str, str] | None:
-    """The latest operator message, never an earlier turn if that message lacks an id."""
+def _operator_message(state: Any):
     if not isinstance(state, dict) or not (state.get("session_id") or "").strip():
         return None
     for message in reversed(state.get("messages") or []):
@@ -63,9 +65,17 @@ def turn_key(state: Any) -> tuple[str, str] | None:
         # Foreground delegate_to also appends synthetic HumanMessages to the room.
         if stamps.get("steered") or stamps.get("lc_source") == "room":
             continue
-        session = _session_id_from(state)
-        return (session, message.id) if session and message.id and message.id.strip() else None
+        return message
     return None
+
+
+def turn_key(state: Any) -> tuple[str, str] | None:
+    """The latest operator message, never an earlier turn if that message lacks an id."""
+    message = _operator_message(state)
+    if message is None:
+        return None
+    session = _session_id_from(state)
+    return (session, message.id) if session and message.id and message.id.strip() else None
 
 
 def _safe(value: str) -> str:
@@ -470,14 +480,19 @@ def _failed_write(key: tuple[str, str], project: str, token: str | None, rel: st
     _mark_incomplete(key, project, marker)
 
 
-def _preview_before(project: str, root: Path) -> tuple[str, str] | None:
+def _preview_before(project: str, root: Path, state: Any) -> _PreviewBefore | None:
     """Optional, outside the manifest lock. Browser failure must never affect undo."""
     try:
         from graph.plugin_services import get_service
 
         capture = get_service("agent_browser.preview_before")
         if capture:
-            return capture(project, root)
+            from graph.message_blocks import text_of
+
+            # Only pass an opaque nonce to the browser service, never the
+            # message or page text. A stale second pick still counts.
+            picks = _PICK.findall(text_of(_operator_message(state)))
+            return capture(project, root, picks[0]) if len(picks) == 1 else capture(project, root)
     except Exception:
         log.debug("Preview unavailable before edit", exc_info=True)
     return None
@@ -490,13 +505,21 @@ def _preview_path(directory: Path, project: str) -> Path:
 
 
 def _record_preview(directory: Path, manifest: dict, project: str, path: str,
-                    before: tuple[str, str] | None) -> None:
+                    before: _PreviewBefore | None) -> None:
     previews = manifest.get("previews", {})
     if before and project not in previews:
-        binding, image = before
+        binding, image = before[:2]
         if not isinstance(binding, str) or not isinstance(image, str) or not 0 < len(image) <= _MAX_PREVIEW_CHARS:
             raise ValueError("Invalid Preview baseline")
-        atomic_write(_preview_path(directory, project), json.dumps({"before": image}), mode=0o600)
+        pair = {"mode": "page", "before": image}
+        # Both baselines together fit the existing one-image budget. Keep the
+        # page for a missing element, even after a successful check and more edits.
+        if len(before) == 4:
+            crop, pick = before[2:]
+            if (isinstance(crop, str) and 0 < len(crop) <= _MAX_PREVIEW_CHARS - len(image)
+                    and isinstance(pick, str) and re.fullmatch("[0-9a-f]{32}", pick)):
+                pair.update(crop_before=crop, pick=pick)
+        atomic_write(_preview_path(directory, project), json.dumps(pair), mode=0o600)
         previews[project] = {"binding": binding}
         manifest["previews"] = previews
     if project in previews:
@@ -504,7 +527,7 @@ def _record_preview(directory: Path, manifest: dict, project: str, path: str,
 
 
 def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegistry,
-                     *, expected: int | None = None, after: str | None = None,
+                     *, expected: int | None = None, after: str | None = None, mode: str = "page",
                      background_guard: Callable[[], bool] | None = None) -> dict:
     """Read the private JPEG pair, optionally completing it for exactly the edit observed.
 
@@ -534,7 +557,15 @@ def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegist
                 raise ValueError("Preview edit changed during capture")
             if background_guard is not None and pair.get("written") == expected and pair.get("after"):
                 raise ValueError("Preview already captured")
-            pair.update(after=after, written=edit["written"])
+            # Keep the on-disk before/after in the same mode. A subsequent
+            # check can switch back if this edit moved or removed the element.
+            previous = pair.get("mode", "page")
+            if mode != previous:
+                if mode not in ("crop", "page") or not pair.get(f"{mode}_before"):
+                    raise ValueError("Missing Preview baseline")
+                pair[f"{previous}_before"] = pair["before"]
+                pair["before"] = pair.pop(f"{mode}_before")
+            pair.update(mode=mode, after=after, written=edit["written"])
             encoded = json.dumps(pair)
             if background_guard is not None:
                 # A background image must never evict a turn or its redo records.
@@ -548,7 +579,9 @@ def preview_for_turn(key: tuple[str, str], project: str, registry: ProjectRegist
                 _prune(directory.parent.parent)
             if not path.is_file():
                 raise FileNotFoundError("Preview pruned")
-        return {**edit, "before": pair["before"],
+        return {**edit, "before": pair["before"], "mode": pair.get("mode", "page"),
+                "pick": pair.get("pick"), "page_before": pair.get("page_before", pair["before"]),
+                "crop_before": pair.get("crop_before", pair["before"]) if pair.get("pick") else None,
                 "after": pair.get("after") if pair.get("written") == edit["written"] else None}
 
 
@@ -585,7 +618,7 @@ def record_write(
             if entry.get("changed") or entry.get("reason"):
                 entry.pop("captured_during_command", None)
             if first and not entry.get("reason"):
-                before = _preview_before(project, registry.get(project).root)
+                before = _preview_before(project, registry.get(project).root, state)
     except Exception:
         log.warning("Could not prepare undo journal", exc_info=True)
         failed = True
