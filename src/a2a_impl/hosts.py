@@ -182,9 +182,8 @@ def tailnet_proxy_refusal(host: str | None) -> str | None:
 # ``Host``, so without these the desktop console couldn't open a remote member's live view.
 _DESKTOP_ORIGINS = frozenset({"tauri://localhost", "http://tauri.localhost"})
 
-# The origins the server's CORS middleware grants (``server/__init__.py`` passes this as
-# ``allow_origin_regex``; one definition so the two can't drift): the desktop webview and
-# loopback on any port. Matched against a lowercased Origin.
+# Shared by console CORS and the open-mode cross-site gate: the desktop webview and
+# loopback on any port.
 CONSOLE_ORIGIN_REGEX = r"^(tauri://localhost|http://tauri\.localhost|https?://(localhost|127\.0\.0\.1)(:\d+)?)$"
 CONSOLE_ORIGIN_RE = re.compile(CONSOLE_ORIGIN_REGEX)
 
@@ -358,25 +357,13 @@ def _header(scope, name: bytes) -> str | None:
     return None
 
 
-async def _send_json(send, status: int, detail: str) -> None:
-    body = json.dumps({"detail": detail}).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
-
-
 class HostGuardMiddleware:
     """Pure-ASGI gate in front of the whole app — HTTP **and** WebSocket scopes.
 
     It is pure ASGI (not ``BaseHTTPMiddleware``) because ``@app.websocket`` routes — the fleet
     WS proxy, plugin live sockets — never pass through ``A2AAuthMiddleware``, which only sees
-    ``http`` scopes. Installed outermost so a refused request touches nothing: no route, no
-    CORS, no static file.
+    ``http`` scopes. Checks Host before CORS can answer an OPTIONS preflight. A refusal
+    gets the same CORS headers as other responses without reaching any route or static file.
 
     Open mode only (see the module docstring for why a gated instance is left alone):
 
@@ -407,7 +394,36 @@ class HostGuardMiddleware:
     without re-installing anything."""
 
     def __init__(self, app) -> None:
-        self.app = app
+        from starlette.middleware.cors import CORSMiddleware
+
+        # Wrap the credential checks so the desktop can read a 401 and retry with its token.
+        self.app = CORSMiddleware(
+            app,
+            allow_origin_regex=CONSOLE_ORIGIN_REGEX,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            # The desktop webview needs both the reviewed digest and the selected attachment name.
+            expose_headers=["Content-Disposition", "X-Snapshot-Definition-SHA256", "X-Snapshot-Review"],
+            allow_credentials=True,
+        )
+
+    async def _send_json(self, scope, send, status: int, detail: str) -> None:
+        from starlette.datastructures import Headers
+
+        body = json.dumps({"detail": detail}).encode()
+        start = {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        }
+        # Only apply CORS response headers here. Running the request through CORS would
+        # replace a refused preflight with its own OPTIONS response (#6048).
+        headers = Headers(scope=scope)
+        if "origin" in headers:
+            await self.app.send(start, send=send, request_headers=headers)
+        else:
+            await send(start)
+        await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope, receive, send):
         kind = scope.get("type")
@@ -424,7 +440,7 @@ class HostGuardMiddleware:
             if kind == "websocket":
                 await send({"type": "websocket.close", "code": 1008, "reason": "host not allowed"})
                 return
-            return await _send_json(send, 403, "Forbidden: untrusted Host header")
+            return await self._send_json(scope, send, 403, "Forbidden: untrusted Host header")
         tailnet_refusal = tailnet_proxy_refusal(host)
         if tailnet_refusal is not None:
             if not _TAILNET_REFUSAL_LOGGED:
@@ -439,7 +455,7 @@ class HostGuardMiddleware:
             if kind == "websocket":
                 await send({"type": "websocket.close", "code": 1008, "reason": "no auth token"})
                 return
-            return await _send_json(send, 403, tailnet_refusal)
+            return await self._send_json(scope, send, 403, tailnet_refusal)
         method = "GET" if kind == "websocket" else (scope.get("method") or "GET").upper()
         if kind == "websocket" or method not in _BODYLESS_METHODS:
             from starlette.datastructures import Headers
@@ -451,12 +467,12 @@ class HostGuardMiddleware:
                 if kind == "websocket":
                     await send({"type": "websocket.close", "code": 1008, "reason": "cross-site request"})
                     return
-                return await _send_json(send, 403, "Forbidden: cross-site request")
+                return await self._send_json(scope, send, 403, "Forbidden: cross-site request")
         if (
             kind == "http"
             and method not in _BODYLESS_METHODS
             and _json_surface(path)
             and not json_content_type(_header(scope, b"content-type"))
         ):
-            return await _send_json(send, 415, "Unsupported Media Type: expected Content-Type: application/json")
+            return await self._send_json(scope, send, 415, "Unsupported Media Type: expected Content-Type: application/json")
         return await self.app(scope, receive, send)
