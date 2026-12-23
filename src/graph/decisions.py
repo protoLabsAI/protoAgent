@@ -566,12 +566,36 @@ class DecisionStore:
             finally:
                 self._close(db)
 
-    def pending_unpaused_since(self, thread_id: str, started_at: str) -> list[Decision]:
-        """Pending no-pause asks created on this thread during the locked graph pass.
+    def turn_mark(self) -> int:
+        """Capture the ledger position at the start of a locked graph pass.
 
-        Creation timestamps retain microseconds to distinguish turns in one second.
-        Query directly rather than the bounded inbox list.
+        Decisions are inserted once and closed in place, so the largest rowid
+        advances with each new ask, even when the clock repeats or goes backwards.
         """
+        with self._reading():
+            db = self._connect()
+            try:
+                return db.execute("SELECT COALESCE(MAX(rowid), 0) FROM decisions").fetchone()[0]
+            finally:
+                self._close(db)
+
+    def pending_unpaused_after(self, thread_id: str, mark: int) -> list[Decision]:
+        """This thread's pending no-pause asks inserted after the mark, in insertion order."""
+        if not thread_id:
+            return []
+        with self._reading():
+            db = self._connect()
+            try:
+                return [Decision.from_row(row) for row in db.execute(
+                    "SELECT * FROM decisions WHERE thread_id = ? AND interrupt_id = '' "
+                    "AND state = ? AND rowid > ? ORDER BY rowid",
+                    (thread_id, STATE_PENDING, mark),
+                )]
+            finally:
+                self._close(db)
+
+    def pending_unpaused_since(self, thread_id: str, started_at: str) -> list[Decision]:
+        """Legacy timestamp lookup for callers that have not switched to turn_mark yet."""
         if not thread_id:
             return []
         with self._reading():
@@ -746,21 +770,24 @@ class DecisionStore:
         :class:`DecisionNotFound` for an unknown id. Returns the record as it now stands."""
         return self._stamp(decision_id, "reminded_at")
 
-    def claim_reminder(self, thread_id: str, created_before: str) -> Decision | None:
-        """Stamp ``reminded_at`` on this thread's oldest open no-pause decision asked before
-        ``created_before`` and never reminded, and return it (#5678 7b); None when there is
-        none. One atomic claim under the writers' lock, so two replies racing on the same
-        thread can never both carry the reminder for one decision. Pause-id decisions are
-        never claimed: their interrupt already holds the turn."""
+    def claim_reminder(self, thread_id: str, created_before: int | str) -> Decision | None:
+        """Atomically claim the oldest unreminded no-pause ask open before this turn.
+
+        The turn mark includes the last row present at turn start. Legacy timestamp
+        callers still use an exclusive cutoff. The claim and stamp share a transaction
+        so racing replies cannot both carry the same reminder (#5678 7b).
+        """
         if not thread_id:
             return None
+        cutoff = ("created_at < ? ORDER BY created_at, rowid" if isinstance(created_before, str)
+                  else "rowid <= ? ORDER BY rowid")
         with self._lock:
             db = self._connect()
             try:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
                     "SELECT * FROM decisions WHERE thread_id = ? AND interrupt_id = '' AND state = ? "
-                    "AND reminded_at IS NULL AND created_at < ? ORDER BY created_at, rowid LIMIT 1",
+                    f"AND reminded_at IS NULL AND {cutoff} LIMIT 1",
                     (thread_id, STATE_PENDING, created_before),
                 ).fetchone()
                 if row is not None:
@@ -918,15 +945,32 @@ def decision_store() -> DecisionStore:
     return store if store is not None else DecisionStore()
 
 
-def turn_decision_payloads(thread_id: str, started_at: str) -> list[dict]:
-    """Best-effort completed-turn cards, using the same payload as decision pauses."""
+def decision_turn_mark() -> int | None:
+    """Best-effort turn boundary. A failed read must not look like an empty ledger (0)."""
     try:
+        return decision_store().turn_mark()
+    except Exception:  # noqa: BLE001 — a ledger failure must not block the turn
+        log.warning("Could not read decision turn mark", exc_info=True)
+        return None
+
+
+def turn_decision_payloads(thread_id: str, mark: int | str | None = None, *, started_at: str | None = None) -> list[dict]:
+    """Best-effort completed-turn cards, using the same payload as decision pauses."""
+    # Accept positional and named timestamps until the graph pass callers migrate.
+    if mark is None:
+        mark = started_at
+    if mark is None:
+        return []
+    try:
+        store = decision_store()
+        records = (store.pending_unpaused_since(thread_id, mark) if isinstance(mark, str)
+                   else store.pending_unpaused_after(thread_id, mark))
         return [
             {"kind": "decision", "decision_id": rec.id, "question": rec.question,
              "options": rec.options, "context": rec.context,
              "default_option": rec.default_option, "default_action": rec.default_action,
              "expires_at": rec.expires_at, "requires_pick": rec.requires_pick}
-            for rec in decision_store().pending_unpaused_since(thread_id, started_at)
+            for rec in records
         ]
     except Exception:  # noqa: BLE001 — a ledger read must not fail a finished turn
         log.warning("Could not read completed-turn decisions for %s", thread_id, exc_info=True)
