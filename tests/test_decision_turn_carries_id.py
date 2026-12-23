@@ -1,7 +1,7 @@
 """Completed turns expose only their own pending no-pause decisions (#5678)."""
 
 import importlib
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, TypedDict
 
 import httpx
@@ -16,7 +16,7 @@ from langgraph.types import interrupt
 
 from a2a_impl.executor import HITL_MIME
 from graph.config import LangGraphConfig
-from graph.decisions import DecisionStore
+from graph.decisions import DecisionStore, turn_decision_payloads
 from runtime.state import STATE
 from server.turn_sync import _native_turn
 from tests._a2a_app import build_app, drain_handlers, poll_terminal, send_msg
@@ -24,6 +24,9 @@ from tests._a2a_app import build_app, drain_handlers, poll_terminal, send_msg
 chat = importlib.import_module("server.chat")
 control = importlib.import_module("server.turn_control")
 OPTIONS = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+
+# The Windows clock ties readings that Linux separates — exactly the case this file pins.
+pytestmark = pytest.mark.platform_sensitive
 
 
 class State(TypedDict):
@@ -143,25 +146,48 @@ async def test_a2a_final_task_carries_cards_without_parking(rig, mode, monkeypat
 def test_lookup_excludes_old_foreign_closed_and_paused_records(monkeypatch):
     now = datetime(2026, 11, 22, tzinfo=UTC)
     store = DecisionStore(":memory:", clock=lambda: now)
+    monkeypatch.setattr(STATE, "decision_store", store)
     monkeypatch.setattr("graph.decisions._notify_created", lambda rec: None)
-    store.create("s", "Earlier same second", [], thread_id="t")
-    now += timedelta(microseconds=1)
-    start = now.isoformat()
+    store.create("s", "Earlier same reading", [], thread_id="t")
+    mark = store.turn_mark()
     store.create("s", "Foreign", [], thread_id="other")
     store.create("s", "Paused", [], thread_id="t", interrupt_id="pause")
     closed = store.create("s", "Closed", [], thread_id="t")
     store.cancel(closed.id)
     current = store.create("s", "Current", [], thread_id="t")
-    assert [r.id for r in store.pending_unpaused_since("t", start)] == [current.id]
+    assert [card["decision_id"] for card in turn_decision_payloads("t", mark)] == [current.id]
 
 
 @pytest.mark.asyncio
-async def test_failed_ledger_read_does_not_fail_completion(rig, monkeypatch):
+async def test_earlier_decision_on_the_same_clock_reading_stays_out(rig, monkeypatch):
+    """The earlier ask and the turn start share ONE clock reading: only the turn's own carry."""
+    store, created = rig
+    tick = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return tick
+
+    monkeypatch.setattr(store, "_clock", lambda: tick)
+    # Pins any clock the server turn would read; absent once the turn uses the ledger mark.
+    monkeypatch.setattr("server.turn_sync.datetime", Frozen, raising=False)
+    earlier = store.create("s", "Earlier ask", OPTIONS, thread_id="a2a:s")
+    sink = {"state": "completed"}
+    reply = await sync("ask", sink)
+    assert sink["state"] == "completed"
+    assert {rec.created_at for rec in [earlier, *created]} == {tick.isoformat()}
+    assert [card["decision_id"] for card in reply[0]["decisions"]] == [rec.id for rec in created]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["turn_mark", "pending_unpaused_after"])
+async def test_failed_ledger_read_does_not_fail_completion(rig, method, monkeypatch):
 
     def unavailable(*args):
         raise OSError("unavailable")
 
-    monkeypatch.setattr(rig[0], "pending_unpaused_since", unavailable)
+    monkeypatch.setattr(rig[0], method, unavailable)
     sink = {"state": "completed"}
     reply = await sync("ask", sink)
     assert sink["state"] == "completed"

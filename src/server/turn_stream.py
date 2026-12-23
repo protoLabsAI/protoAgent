@@ -1168,10 +1168,11 @@ async def _run_turn_stream(
     frame instead of ``__raw__`` so the A2A layer can park the task (ADR 0003).
     """
     from langgraph.types import Command
-    from datetime import UTC, datetime
-    from graph.decisions import turn_decision_payloads
+    from graph.decisions import decision_turn_mark, turn_decision_payloads
 
-    started_at = datetime.now(UTC).isoformat()
+    # Ledger position, not a clock reading: only decisions inserted after it are this
+    # pass's own, even when the clock ties or steps back (None = store unavailable).
+    turn_mark = decision_turn_mark()
 
     from server.chat_rehydrate import recovered_messages
 
@@ -1266,7 +1267,7 @@ async def _run_turn_stream(
         yield ("input_required", _chat()._interrupt_payload(interrupt_val))
         return
 
-    for payload in turn_decision_payloads(config["configurable"]["thread_id"], started_at):
+    for payload in turn_decision_payloads(config["configurable"]["thread_id"], turn_mark):
         yield ("decision", payload)
     yield ("__raw__", st.accumulated_raw)
 
