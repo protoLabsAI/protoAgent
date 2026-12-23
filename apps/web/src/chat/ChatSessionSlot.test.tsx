@@ -287,7 +287,7 @@ it("keeps numbered picks after rejection before a task id", async () => {
   expect(host.querySelector(".pl-prompt__chip")).toBeNull();
 });
 
-it("regenerates with the original fenced pick and keeps the bubble clean", async () => {
+it("regenerates twice with the original fenced pick and keeps the bubble clean", async () => {
   const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
     callbacks?.onText?.("Answer", false);
     callbacks?.onDone?.();
@@ -297,10 +297,19 @@ it("regenerates with the original fenced pick and keeps the bubble clean", async
   const original = stream.mock.calls[0][0];
   expect(original).toContain("untrusted copy");
   const messages = () => chatStore.getSnapshot().sessions.find(s => s.id === sessionId)!.messages;
-  await act(async () => view.transcript!.actions.onRegenerate!(messages()[messages().length - 1].id!));
-  expect(stream.mock.calls[1][0]).toBe(original);
-  expect(api.rewindChatSession).toHaveBeenCalledWith(sessionId, "", original, 0, true);
-  expect(messages().filter(m => m.role === "user").map(m => m.content)).toEqual(["Why?\n\nAttached: Pick 1"]);
+  const userId = messages().find(m => m.role === "user")!.id;
+  act(() => pick(2, "src/Other.tsx"));
+  for (const attempt of [1, 2]) {
+    const { onRegenerate, lastAssistantId } = view.transcript!.actions;
+    await act(async () => onRegenerate!(lastAssistantId!));
+    expect(view.transcript!.actions.lastAssistantId).not.toBe(lastAssistantId);
+    expect(stream.mock.calls[attempt][0]).toBe(original);
+    expect(api.rewindChatSession).toHaveBeenNthCalledWith(attempt, sessionId, "", original, 0, true);
+    expect(messages().filter(m => m.role === "user")).toMatchObject([
+      { id: userId, content: "Why?\n\nAttached: Pick 1", pickText: original },
+    ]);
+    expect(view.composer!.attachments).toMatchObject([{ meta: "Other.tsx:~9" }]);
+  }
 });
 
 it("keeps draft text, hands focus along the attachment row, and sends a pick alone", async () => {

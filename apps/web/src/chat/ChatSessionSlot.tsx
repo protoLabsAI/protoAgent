@@ -1037,6 +1037,8 @@ export function ChatSessionSlot({
       onError(`Couldn't regenerate: ${errMsg(e)}`);
       return;
     }
+    // Keep the user message and its pickText for the next regeneration. The
+    // hidden resend replaces only the assistant reply and consumes no draft picks.
     chatStore.updateMessages(session.id, snap.messages.slice(0, i));
     void runTurn(user.content, {
       hidden: true, sendAs: user.pickText,
@@ -1191,7 +1193,7 @@ export function ChatSessionSlot({
       ?? (opts.composer ? composerDraftContext(session.id, content) : ""));
     const payload = opts.sendAs ?? content;
     const sent = continuationContext ? `${payload}\n\n${continuationContext}` : payload;
-    const userMessage: ChatMessage = {
+    const userMessage: ChatMessage | undefined = opts.hidden ? undefined : {
       id: messageId(),
       role: "user",
       content,
@@ -1242,7 +1244,7 @@ export function ChatSessionSlot({
       session.id,
       resuming
         ? base.map((m) => (m.id === assistantId ? { ...unpauseBubble(m), status: "streaming" } : m))
-        : opts.hidden
+        : !userMessage
           ? [...base, assistant]
           : [
               // A form/question answer continues in a new bubble: the one that paused is done.
