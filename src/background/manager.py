@@ -16,7 +16,7 @@ synchronously), then the row is already terminal via the terminal hook. A delive
 over (the client's read timed out or the connection dropped on a long turn) does not: the
 turn is still running or already done server-side, and its own terminal hook settles the
 row with its real result (#5797). A turn the server never finishes is still settled: a
-wedged turn fails as stalled, and a crash is reconciled to ``failed`` at the next boot.
+wedged turn fails as stalled, and a crash is reconciled at the next boot.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import logging
 import os
 import uuid
 
-from background.store import BackgroundStore
+from background.store import INTERRUPTED_RESULT, BackgroundJob, BackgroundStore
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ _DEFAULT_MAX_CONCURRENCY = 3  # cap on concurrent background turns so a fan-out 
 # Straggler safety valve (#1766): if a fan-out batch hasn't fully settled within this many
 # seconds (a member hung), force a PARTIAL push-resume so the finished reports still land.
 _DEFAULT_BATCH_JOIN_TIMEOUT_S = 900.0
+_RESUME_CONNECT_DELAYS_S = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0, 2.0)
 _TERMINAL_STATUSES = ("completed", "failed", "canceled")
 
 # The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
@@ -157,9 +158,9 @@ class BackgroundManager:
         # Hold the detached fire tasks so they aren't GC'd mid-flight (the cause of
         # "Task was destroyed but it is pending"); discard on completion.
         self._fire_tasks: set[asyncio.Task] = set()
-        # job_id -> the running asyncio.Task for a ``spawn_work`` (deterministic) job, so
-        # ``cancel`` can stop the coroutine directly (a work job has no A2A task handle).
+        # Work jobs and restart recovery run in-process. Cancel their coroutine directly.
         self._work_tasks: dict[str, asyncio.Task] = {}
+        self._recovery = None
         self._adopted_jobs: set[str] = set()
         # Fan-out batch-join (#1766). A batch (all jobs sharing a spawning turn id)
         # push-resumes ONCE, when its last member settles. ``_joined_batches`` is the
@@ -346,14 +347,66 @@ class BackgroundManager:
             self._run_work(job_id, kind, description, origin_session or "", work, before=before),
             name=f"background.work.{job_id}",
         )
+        self._track_work(job_id, t)
+        log.info("[background] spawned work %s (%s): %s", job_id, kind, description)
+        self._publish_started(job_id, kind, description, origin_session or "")
+        return job_id
+
+    def _track_work(self, job_id: str, t: asyncio.Task) -> None:
         self._work_tasks[job_id] = t
         self._fire_tasks.add(t)
         t.add_done_callback(self._fire_tasks.discard)
         t.add_done_callback(lambda _t, jid=job_id: self._work_tasks.pop(jid, None))
         t.add_done_callback(lambda _t, jid=job_id: self._adopted_jobs.discard(jid))
-        log.info("[background] spawned work %s (%s): %s", job_id, kind, description)
-        self._publish_started(job_id, kind, description, origin_session or "")
-        return job_id
+
+    def interrupted_task_handles(self) -> set[str]:
+        """Spare only local handles from A2A restart failure and the TTL sweep."""
+        return {j.a2a_task_id for j in self.store.deferred_jobs if j.a2a_task_id and not j.peer_task_id}
+
+    def start_recovery(self, recovery, delegates) -> None:
+        """Run the boot snapshot under the normal concurrency and cancellation controls."""
+        if not self.store.deferred_jobs:
+            return
+        self._recovery = recovery
+        jobs, self.store.deferred_jobs = self.store.deferred_jobs, []
+        for job in jobs:
+            task = asyncio.create_task(
+                self._recover(job, delegates), name=f"background.recover.{job.id}"
+            )
+            self._track_work(job.id, task)
+
+    async def _recover(self, job: BackgroundJob, delegates) -> None:
+        async with self._sem:
+            if job.peer_task_id:
+                # GetTask spends no local resume attempt. Still check for a stop
+                # or settlement while this collector waited for a slot.
+                current = self.store.get(job.id)
+                if current is None or current.status != "running" or current.peer_task_id != job.peer_task_id:
+                    return
+            elif not self.store.claim_resume(job.id):
+                return
+            try:
+                if job.peer_task_id:
+                    # A peer handle ALWAYS takes precedence, even if the roster changed.
+                    collect = getattr(delegates, "collect_background_task", None)
+                    if collect is None:
+                        ok, text = False, "The peer task cannot be collected because the delegate is unavailable."
+                    else:
+                        ok, text = await collect(job.result_author, job.peer_task_id)
+                    status = "completed" if ok else "failed"
+                    if self.store.mark_complete(job.id, status, text, record_duration=False):
+                        self._notify_work_terminal(
+                            job.id, status, job.subagent_type, job.description, job.origin_session, text
+                        )
+                    return
+                if await self._recovery.resume_background(job):
+                    return  # the local A2A terminal hook delivered the result
+            except Exception:  # noqa: BLE001 — a broken checkpoint must not strand the job
+                log.exception("[background] recovery failed for %s", job.id)
+            if self.store.fail_interrupted(job.id):
+                self._notify_work_terminal(
+                    job.id, "failed", job.subagent_type, job.description, job.origin_session, INTERRUPTED_RESULT
+                )
 
     async def adopt_work(self, *, task: asyncio.Task, result_text=str, **kwargs) -> str:
         """Track already-running work; ownership transfers only on success."""
@@ -414,6 +467,11 @@ class BackgroundManager:
                 status, text = "failed", (str(exc) or "Background work failed.")
         if not self.store.mark_complete(job_id, status, text):
             return  # already terminal (e.g. canceled mid-flight) — don't double-announce
+        self._notify_work_terminal(job_id, status, kind, description, origin_session, text)
+
+    def _notify_work_terminal(
+        self, job_id: str, status: str, kind: str, description: str, origin_session: str, text: str
+    ) -> None:
         self._publish_completed(job_id, status, kind, description, origin_session, text)
         if self._on_terminal is not None:
             try:
@@ -544,6 +602,10 @@ class BackgroundManager:
         if work_task is not None:
             work_task.cancel()
             self.store.mark_complete(job_id, "canceled", "Canceled.")
+            # A queued recovery has not entered the driver's finally block yet.
+            # Release its spared handle so it cannot remain working indefinitely.
+            if job.a2a_task_id and not job.peer_task_id and not job.resume_attempted and self._recovery:
+                await self._recovery.fail_task(job.a2a_task_id, reason="Canceled before restart recovery.")
             self._publish_completed(
                 job_id, "canceled", job.subagent_type, job.description, job.origin_session, "Canceled."
             )
@@ -652,8 +714,20 @@ class BackgroundManager:
                 },
             },
         }
+        # Boot redelivery and fast recovery can race the server binding its port.
+        # Retry only nudges that never connected, never a job fire or a request
+        # the server may already have accepted. Keep one message id throughout.
+        delays = iter(_RESUME_CONNECT_DELAYS_S if metadata.get("origin") == "background-resume" else ())
         async with httpx.AsyncClient(timeout=self._fire_timeout_s) as client:
-            r = await client.post(f"{self._invoke_url}/a2a", headers=self._a2a_headers(), json=body)
+            while True:
+                try:
+                    r = await client.post(f"{self._invoke_url}/a2a", headers=self._a2a_headers(), json=body)
+                    break
+                except httpx.ConnectError:
+                    delay = next(delays, None)
+                    if delay is None:
+                        raise
+                    await asyncio.sleep(delay)
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         from a2a_impl.wire import task_id_from_response

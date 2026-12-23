@@ -15,6 +15,7 @@ degrades to the old unscoped behavior, it never raises into a fire.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 
@@ -29,3 +30,15 @@ def task_id_from_response(payload: Any) -> str:
     if not isinstance(task, dict):
         task = result
     return str(task.get("id") or "")
+
+
+async def post_get_task(client, url: str, task_id: str, *, headers: dict, history_length: int | None = None):
+    """Read an accepted task without resending. Callers own credentials and error policy."""
+    params = {"id": task_id}
+    if history_length is not None:
+        params["historyLength"] = history_length
+    return await client.post(
+        url,
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": "GetTask", "params": params},
+    )

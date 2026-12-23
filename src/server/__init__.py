@@ -1061,6 +1061,10 @@ def _main():
             from server.stores import _start_background_redelivery_once
 
             _start_background_redelivery_once()
+            # The manager captured only pre-boot jobs. Start their drives after the
+            # redelivery scan is queued, so their own terminal hooks own the push.
+            if STATE.background_mgr is not None:
+                STATE.background_mgr.start_recovery(STATE.interrupted_recovery, STATE.delegate_registry)
         except Exception:  # noqa: BLE001 — never break boot
             log.exception("[background] redelivery startup scheduling failed")
 
@@ -1629,8 +1633,9 @@ def _main():
     _scheduler_claim_handles = (
         getattr(STATE.scheduler, "unresolved_task_handles", set)() if STATE.scheduler is not None else set()
     )
+    _background_handles = STATE.background_mgr.interrupted_task_handles() if STATE.background_mgr else set()
     _interrupted_job_tasks = asyncio.run(
-        initialize_a2a_stores(task_store, push_config_store, spare_task_ids=_scheduler_claim_handles)
+        initialize_a2a_stores(task_store, push_config_store, spare_task_ids=_scheduler_claim_handles | _background_handles)
     )
     # Hand the engine to the periodic prune loop so the 24h TTL sweep keeps
     # running on an always-on agent (boot-only before — rows grew unbounded
@@ -1651,7 +1656,7 @@ def _main():
             # its recovery pass also repairs the Needs-you card of every occurrence
             # still held from an earlier boot (S7 — an answer a crash cut down between
             # the ledger CAS and the action must get its card back).
-            _note_interrupted(_interrupted_job_tasks, recovery=STATE.interrupted_recovery)
+            _note_interrupted(_interrupted_job_tasks & _scheduler_claim_handles, recovery=STATE.interrupted_recovery)
     log.info("[a2a] durable stores ready (tasks=%s, push=%s)", task_db, push_db)
 
     async def _structured_finalizer(skill_id: str, final_text: str):

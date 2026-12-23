@@ -1750,3 +1750,318 @@ async def test_background_batch_stamps_session_and_spawns_all(monkeypatch):
     # Every spec's job shares ONE batch_id — the emitting turn's id (#1766) — so their
     # completions coalesce into a single push-resume.
     assert {s["batch_id"] for s in bg.spawns} == {"turn-batch-1"}
+
+
+# ── Restart recovery (#6032) ─────────────────────────────────────────────────
+
+
+def _restart_background(tmp_path, monkeypatch):
+    from runtime.state import STATE
+    from server import stores
+
+    monkeypatch.setattr(stores, "_agent_store_db", lambda _: tmp_path / "background" / "jobs.db")
+    monkeypatch.setattr(stores, "_BACKGROUND_REDELIVERY_DONE", False)
+    mgr = stores._build_background_manager(None)
+    monkeypatch.setattr(STATE, "background_mgr", mgr)
+    return mgr
+
+
+@pytest.mark.parametrize("mid_tool, decision", [(False, False), (True, False), (False, True)])
+async def test_restart_resumes_checkpoint_once_and_delivers_to_origin(tmp_path, monkeypatch, mid_tool, decision):
+    from a2a.server.context import ServerCallContext
+    from a2a.types import a2a_pb2
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.types import interrupt
+
+    from a2a_impl import stores
+    from graph.decisions import DecisionStore
+    from graph.middleware.request_context import current_request_metadata
+    from runtime.state import STATE
+    from server import a2a
+    from server.chat import _drain_background_messages
+    from server.interrupted_turns import INTERRUPTED_TOOL_RESULT, InterruptedTurnRecovery
+
+    store = _store(tmp_path)
+    jid = store.create(
+        agent_name="a", origin_session="chat", subagent_type="researcher", description="dig",
+        prompt="go", origin_fence=["lookup"],
+    )
+    store.set_a2a_task_id(jid, "local-task")
+    question = "Which environment should I check?"
+    if decision:
+        monkeypatch.setattr(STATE, "decision_store", DecisionStore(tmp_path / "decisions.db"))
+    steps = []
+
+    def prepare(state):
+        steps.append("prepare")
+        if mid_tool:
+            call = {"name": "lookup", "args": {}, "id": "pending"}
+            return {"messages": [AIMessage(content="", tool_calls=[call])]}
+        return {}
+
+    def answer(state):
+        steps.append("answer")
+        assert current_request_metadata()["subagent_fence"] == ["lookup"]
+        if mid_tool:
+            assert state["messages"][-1].content == INTERRUPTED_TOOL_RESULT
+        if decision:
+            interrupt({"kind": "decision", "question": question, "options": ["staging", "prod"]})
+        return {"messages": [AIMessage(content="found it")]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("prepare", prepare)
+    builder.add_node("answer", answer)
+    builder.add_edge(START, "prepare")
+    if mid_tool:
+        builder.add_node("tools", lambda state: pytest.fail("replayed an uncertain call"))
+        builder.add_edge("prepare", "tools")
+        builder.add_edge("tools", "answer")
+    else:
+        builder.add_edge("prepare", "answer")
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": f"a2a:background:{jid}"}}
+    first = builder.compile(checkpointer=saver, interrupt_before=["tools" if mid_tool else "answer"])
+    await first.ainvoke({"messages": [HumanMessage(content="go")]}, config)
+    monkeypatch.setattr(STATE, "graph", builder.compile(checkpointer=saver))
+    tasks = stores.ReasoningCoalescingTaskStore(stores.make_sqlite_engine(str(tmp_path / "tasks.db")))
+    push = stores.ValidatingPushNotificationConfigStore(stores.make_sqlite_engine(str(tmp_path / "push.db")))
+    monkeypatch.setattr(STATE, "a2a_task_engine", tasks.engine)
+    delivered = []
+
+    def drain(mgr, job):
+        delivered.extend(m.content for m in _drain_background_messages(job.origin_session))
+
+    monkeypatch.setattr(a2a, "_spawn_background_resume", drain)
+    try:
+        ctx = ServerCallContext()
+        await tasks.initialize()
+        await tasks.save(a2a_pb2.Task(
+            id="local-task", context_id=f"background:{jid}",
+            status=a2a_pb2.TaskStatus(state=a2a_pb2.TASK_STATE_WORKING),
+        ), ctx)
+        mgr = _restart_background(tmp_path, monkeypatch)
+        assert await stores.initialize_a2a_stores(
+            tasks, push, spare_task_ids=mgr.interrupted_task_handles()
+        ) == {"local-task"}
+        mgr.start_recovery(InterruptedTurnRecovery(), None)
+        await asyncio.gather(*mgr._fire_tasks)
+        assert steps == ["prepare", "answer"]
+        task = await tasks.get("local-task", ctx)
+        job = store.get(jid)
+        assert len(delivered) == 1
+        if decision:
+            assert task.status.state == a2a_pb2.TASK_STATE_INPUT_REQUIRED
+            assert job.status == "failed" and job.error == question
+            assert question in delivered[0]
+        else:
+            assert task.status.state == a2a_pb2.TASK_STATE_COMPLETED
+            assert job.status == "completed"
+            assert "found it" in delivered[0]
+        assert _drain_background_messages("chat") == []
+    finally:
+        stores.mark_restart_spared_tasks(())
+        await tasks.engine.dispose()
+        await push.engine.dispose()
+
+
+@pytest.mark.parametrize("reply_id, interruptions", [
+    ("peer-task", 0), ("peer-task", 2), ("wrong-task", 0), (None, 0),
+])
+async def test_restart_only_collects_the_accepted_peer_task(tmp_path, monkeypatch, reply_id, interruptions):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from plugins.delegates import late
+    from plugins.delegates.registry import DelegateRegistry
+    from server import a2a
+    from server.chat import _drain_background
+
+    store = _store(tmp_path)
+    jid = store.create(agent_name="a", origin_session="chat", subagent_type="delegate", description="ask",
+                       prompt="do it", deterministic=True, result_author="peer")
+    store.set_peer_identity(jid, "peer-task", "sent-once")
+    url = "https://peer.example/a2a"
+    roster = DelegateRegistry([{"type": "a2a", "name": "peer", "url": url}])
+    monkeypatch.setattr(roster, "dispatch", AsyncMock())
+    calls = []
+
+    async def post(self, url, headers, json):
+        calls.append((url, json["method"], json["params"].get("id")))
+        if len(calls) <= interruptions:
+            raise asyncio.CancelledError  # process stopped during GetTask
+        if reply_id is None:
+            return _FakeResponse(200, body={"error": {"code": -32001}})
+        task = {"id": reply_id, "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"parts": [{"text": "published once"}]}]}
+        return _FakeResponse(200, body={"result": {"task": task}})
+
+    delivered = []
+    monkeypatch.setattr(a2a, "_spawn_background_resume", lambda mgr, job: delivered.extend(_drain_background(job.origin_session)[1]))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr("security.policy.check_url", lambda url: None)
+    monkeypatch.setattr(late, "_FIRST_POLL_S", 0)
+    for _ in range(interruptions):
+        mgr = _restart_background(tmp_path, monkeypatch)
+        mgr.start_recovery(None, roster)
+        await asyncio.gather(*mgr._fire_tasks, return_exceptions=True)
+        assert store.get(jid).status == "running"
+        assert not store.get(jid).resume_attempted
+        assert not delivered
+    mgr = _restart_background(tmp_path, monkeypatch)
+    mgr.start_recovery(None, roster)
+    await asyncio.gather(*mgr._fire_tasks)
+    roster.dispatch.assert_not_called()
+    assert calls == [(url, "GetTask", "peer-task")] * (interruptions + 1)
+    assert len(delivered) == 1 and delivered[0]["author"] == "peer"
+    if reply_id == "peer-task":
+        assert store.get(jid).status == "completed"
+        assert delivered[0]["text"] == "published once"
+    else:
+        assert store.get(jid).status == "failed"
+        assert "published once" not in delivered[0]["text"]
+
+
+@pytest.mark.parametrize("path", ["redelivery", "fast_failure", "still_offline", "read_timeout"])
+async def test_restart_retries_only_unaccepted_idle_chat_pushes(tmp_path, monkeypatch, path):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from background.store import INTERRUPTED_RESULT
+    from server import a2a, stores
+    from server.chat import _drain_background_messages
+
+    store = _store(tmp_path)
+    # Two jobs exercise the grouped boot push. A missing checkpoint takes the
+    # terminal hook's singleton path as soon as recovery starts.
+    jobs = [
+        store.create(agent_name="a", origin_session="chat", subagent_type="researcher",
+                     description="dig", prompt="go", deterministic=path != "fast_failure")
+        for _ in range(2 if path == "redelivery" else 1)
+    ]
+    pushes, delivered = [], []
+
+    async def post(self, url, headers, json):
+        msg = json["params"]["message"]
+        pushes.append(msg["contextId"])
+        if path == "read_timeout":
+            raise httpx.ReadTimeout("request already sent")
+        if len(pushes) == 1 or path == "still_offline":
+            raise httpx.ConnectError("All connection attempts failed")
+        delivered.extend(m.content for m in _drain_background_messages(msg["contextId"]))
+        return _FakeResponse(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(a2a, "_BG_WAKE_TASKS", set())
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    mgr = _restart_background(tmp_path, monkeypatch)
+    if path == "fast_failure":
+        recovery = AsyncMock()
+        recovery.resume_background.return_value = False
+        mgr.start_recovery(recovery, None)
+        await asyncio.gather(*mgr._fire_tasks)
+        await asyncio.gather(*a2a._BG_WAKE_TASKS)
+    else:
+        assert await stores.redeliver_undelivered_background() == 1
+
+    if path in ("still_offline", "read_timeout"):
+        if path == "read_timeout":
+            assert pushes == ["chat"]
+        else:
+            assert len(pushes) > 1
+            assert 0 < sum(call.args[0] for call in sleep.await_args_list) <= 10
+        assert store.get(jobs[0]).delivery == "undelivered"
+    else:
+        assert pushes == ["chat", "chat"]
+        assert len(delivered) == len(jobs)
+        assert all(INTERRUPTED_RESULT in text for text in delivered)
+        assert all(store.get(jid).notified for jid in jobs)
+
+
+@pytest.mark.parametrize("checkpoint", ["missing", "unreadable", "stale"])
+async def test_restart_without_checkpoint_reports_interruption_but_skips_canceled_jobs(tmp_path, monkeypatch, checkpoint):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from langchain_core.messages import HumanMessage
+
+    from background.store import INTERRUPTED_ERROR, INTERRUPTED_RESULT
+    from runtime.state import STATE
+    from server import a2a, stores
+    from server.chat import _drain_background_messages
+    from server.interrupted_turns import InterruptedTurnRecovery
+
+    store = _store(tmp_path)
+    args = dict(agent_name="a", origin_session="chat", subagent_type="researcher", description="dig", prompt="go")
+    interrupted = store.create(**args)
+    stopped = store.create(**args)
+    peer = store.create(**args, deterministic=True, result_author="peer")
+    store.set_peer_identity(peer, "accepted")
+    for jid in (stopped, peer):
+        store.mark_complete(jid, "canceled", "Canceled.")
+
+    graph = AsyncMock()
+    graph.aget_state.return_value = None
+    if checkpoint == "unreadable":
+        graph.aget_state.side_effect = RuntimeError("read failed")
+    elif checkpoint == "stale":
+        graph.aget_state.return_value = SimpleNamespace(values={"messages": [HumanMessage(content="another turn")]})
+    monkeypatch.setattr(STATE, "graph", graph)
+    delegates = AsyncMock()
+    delivered = []
+
+    def drain(mgr, job):
+        delivered.extend(m.content for m in _drain_background_messages(job.origin_session))
+
+    monkeypatch.setattr(a2a, "_spawn_background_resume", drain)
+    mgr = _restart_background(tmp_path, monkeypatch)
+    assert await stores.redeliver_undelivered_background() == 0
+    mgr.start_recovery(InterruptedTurnRecovery(), delegates)
+    await asyncio.gather(*mgr._fire_tasks)
+    assert store.get(interrupted).error == INTERRUPTED_ERROR
+    assert len(delivered) == 1 and INTERRUPTED_RESULT in delivered[0]
+    assert all(store.get(jid).status == "canceled" for jid in (stopped, peer))
+    graph.aget_state.assert_awaited_once()
+    graph.ainvoke.assert_not_called()
+    delegates.collect_background_task.assert_not_called()
+
+
+async def test_restart_during_recovery_cannot_start_a_second_drive(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from background.store import INTERRUPTED_RESULT
+    from server import stores
+
+    store = _store(tmp_path)
+    jid = store.create(agent_name="a", origin_session="chat", subagent_type="researcher", description="dig", prompt="go")
+    recovery = AsyncMock()
+    observed = []
+
+    async def crash(job):
+        observed.append(_store(tmp_path).get(job.id).resume_attempted)
+        raise asyncio.CancelledError
+
+    recovery.resume_background.side_effect = crash
+    first = _restart_background(tmp_path, monkeypatch)
+    first.start_recovery(recovery, None)
+    await asyncio.gather(*first._fire_tasks, return_exceptions=True)
+    assert observed == [True] and store.get(jid).status == "running"
+
+    second = _restart_background(tmp_path, monkeypatch)
+    second.start_recovery(recovery, None)
+    await asyncio.gather(*second._fire_tasks)
+    assert observed == [True]
+    assert store.get(jid).status == "failed"
+    delivered = []
+
+    async def push(session, jobs):
+        delivered.extend(job.result for job in second.store.drain_pending(session))
+        return True
+
+    monkeypatch.setattr(second, "resume_origin_session", push)
+    assert await stores.redeliver_undelivered_background() == 1
+    assert delivered == [INTERRUPTED_RESULT]

@@ -16,6 +16,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -91,6 +92,7 @@ class BackgroundJob:
     # The earlier job this delegation amends (#5053) — the link a peer otherwise has no way
     # to make, since each background delegation opens its own peer context.
     amends: str = ""
+    resume_attempted: bool = False
 
     @property
     def delivery(self) -> str:
@@ -151,6 +153,7 @@ def _row_to_job(row: sqlite3.Row) -> BackgroundJob:
         error=(row["error"] if "error" in keys else "") or "",
         peer_task_id=(row["peer_task_id"] if "peer_task_id" in keys else "") or "",
         peer_message_id=(row["peer_message_id"] if "peer_message_id" in keys else "") or "",
+        resume_attempted=bool(row["resume_attempted"] if "resume_attempted" in keys else 0),
         amends=(row["amends"] if "amends" in keys else "") or "",
     )
 
@@ -188,6 +191,7 @@ class BackgroundStore:
         # on one jobs.db serialize too.
         self._lock = file_lock(self.path)
         self._init_db()
+        self.deferred_jobs: list[BackgroundJob] = []
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path)
@@ -227,6 +231,7 @@ class BackgroundStore:
                     error          TEXT NOT NULL DEFAULT '',
                     peer_task_id   TEXT NOT NULL DEFAULT '',
                     peer_message_id TEXT NOT NULL DEFAULT '',
+                    resume_attempted INTEGER NOT NULL DEFAULT 0,
                     amends         TEXT NOT NULL DEFAULT ''
                     )
                     """
@@ -263,6 +268,8 @@ class BackgroundStore:
                 for col in ("peer_task_id", "peer_message_id", "amends"):
                     if col not in cols:
                         db.execute(f"ALTER TABLE background_jobs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                if "resume_attempted" not in cols:
+                    db.execute("ALTER TABLE background_jobs ADD COLUMN resume_attempted INTEGER NOT NULL DEFAULT 0")
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS ix_bg_session_pending ON background_jobs(origin_session, status, notified)"
                 )
@@ -563,30 +570,39 @@ class BackgroundStore:
         finally:
             db.close()
 
-    def reconcile_interrupted(self) -> int:
-        """Fail any job still ``running`` at startup — its detached turn died with
-        the process. Returns the number of jobs reconciled. (Mirrors the A2A task
-        store's restart reconciliation.)
+    def claim_resume(self, job_id: str) -> bool:
+        """Commit the one lifetime attempt before driving a local checkpoint."""
+        with self._lock, closing(self._connect()) as db, db:
+            return db.execute(
+                "UPDATE background_jobs SET resume_attempted = 1 "
+                "WHERE id = ? AND status = 'running' AND peer_task_id = '' AND resume_attempted = 0",
+                (job_id,),
+            ).rowcount == 1
 
-        Each job is settled through ``mark_complete`` — the one funnel that also closes
-        the delegation-ledger edge the job opened at spawn (#3943). A bulk ``UPDATE``
-        here used to skip it, so every job a restart interrupted kept an open edge and
-        the org chart showed it running forever."""
-        now = datetime.now(UTC)
-        db = self._connect()
-        try:
-            ids = [r["id"] for r in db.execute("SELECT id FROM background_jobs WHERE status = 'running'").fetchall()]
-        finally:
-            db.close()
+    def fail_interrupted(self, job_id: str) -> bool:
+        # The ledger must not count server downtime as time spent doing the work.
+        return self.mark_complete(
+            job_id, "failed", INTERRUPTED_RESULT, error=INTERRUPTED_ERROR, record_duration=False
+        )
+
+    def reconcile_interrupted(self, *, defer_recovery: bool = False) -> int:
+        """Snapshot prior-process jobs before new spawns can arrive. Defer candidates
+        until the graph and peer roster are ready. Without a recovery runner, keep
+        the original fail-on-boot behavior. Return the number settled here."""
+        with self._lock, closing(self._connect()) as db, db:
+            # The operator already stopped these. Retire their pending notifications
+            # so a sibling's restart nudge cannot drain them into the same chat.
+            db.execute("UPDATE background_jobs SET notified = 1 WHERE status = 'canceled' AND notified = 0")
+            rows = db.execute("SELECT * FROM background_jobs WHERE status = 'running'").fetchall()
+        self.deferred_jobs.clear()
         reconciled = 0
-        for job_id in ids:
-            # Idempotent per row: a job that settles between the SELECT and here is
-            # left alone (``mark_complete`` only transitions a still-``running`` row).
-            # No duration: the job died at some unknown point before the restart, and
-            # boot-time minus spawn-time would record the downtime as its work time.
-            if self.mark_complete(
-                job_id, "failed", INTERRUPTED_RESULT, now=now, error=INTERRUPTED_ERROR, record_duration=False
-            ):
+        for row in rows:
+            job = _row_to_job(row)
+            local = not job.deterministic and bool(job.a2a_task_id or job.prompt)
+            # A read-only GetTask is safe even for a peer row marked by an older boot.
+            if defer_recovery and (job.peer_task_id or (local and not job.resume_attempted)):
+                self.deferred_jobs.append(job)
+            elif self.fail_interrupted(job.id):
                 reconciled += 1
         return reconciled
 

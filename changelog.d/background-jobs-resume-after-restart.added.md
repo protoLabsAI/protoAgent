@@ -1,0 +1,1 @@
+- **Background jobs can resume after a restart.** Local subagents continue from their checkpoint once. After each restart, peer delegations check the original task for a result without sending the request again. Idle chats receive results and interruption notices as the server comes online. Refs #6032.

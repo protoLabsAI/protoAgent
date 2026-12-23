@@ -272,6 +272,44 @@ class InterruptedTurnRecovery:
             return STALE_CHECKPOINT
         return MID_TOOL_CALL if _dangling_tool_calls(messages) else CLEAN
 
+    async def resume_background(self, job) -> bool:
+        """Continue a detached turn on its own thread and settle through its live hook."""
+        from a2a_impl.executor import TurnOutcome
+        from a2a_impl.stores import reopen_restart_failed_task, restart_spared_task_ids
+        from background.fire_auth import context_for
+        from server.a2a import _handle_background_terminal
+
+        context_id = context_for(job.id)
+        task_id = job.a2a_task_id
+
+        async def finish(task_id, *, state, text):
+            if task_id:
+                await _finalize_task(task_id, state=state, text=text)
+            outcome = TurnOutcome(
+                task_id=task_id, context_id=context_id, origin="background", trigger=job.id,
+                state=state, text=text if state == "completed" else "",
+                error=text if state in ("failed", "input_required") else "", incognito=job.origin_incognito,
+            )
+            _handle_background_terminal(outcome, recovered=True)
+
+        drove = False
+        try:
+            if await self.classify(context_id, prompt=job.prompt) not in (CLEAN, MID_TOOL_CALL):
+                return False
+            # A working handle was spared at boot. An expired one can be
+            # re-created under the same id, never overwriting another outcome.
+            if task_id and task_id not in restart_spared_task_ids():
+                if not await reopen_restart_failed_task(STATE.a2a_task_engine, task_id, context_id=context_id):
+                    return False
+            drove = await self.resume(
+                context_id, task_id, report_dangling=True, prompt=job.prompt, job_id=job.id,
+                origin="background", fence=job.origin_fence, incognito=job.origin_incognito, finalize=finish,
+            )
+            return drove
+        finally:
+            if not drove and task_id in restart_spared_task_ids():
+                await self.fail_task(task_id)
+
     async def resume(
         self,
         context_id: str,
@@ -283,6 +321,8 @@ class InterruptedTurnRecovery:
         job_id: str = "",
         origin: str = "scheduler",
         fence=None,
+        incognito: bool = False,
+        finalize=_finalize_task,
     ) -> bool:
         """Drive the thread from its checkpoint to its end — never a new prompt.
 
@@ -309,8 +349,10 @@ class InterruptedTurnRecovery:
         ``chat._is_spent_firing_job`` misreads it the same way, and PromptCapture
         loses the ``a2a.task_id`` link for its snapshots.
 
-        A D7 resume is a scheduler-owned turn (a scheduler / watch / inbox fire), so it
-        follows the same HITL rule the live turn drivers apply to those origins
+        A detached background job supplies its own finalizer, which also settles
+        the job and delivers to its origin, even if no A2A handle was recorded.
+
+        These autonomous turns follow the same HITL rule the live turn drivers apply
         (``turn_control._AUTONOMOUS_ORIGINS``): an ``ask_human`` / ``request_user_input``
         pause is auto-answered with the no-operator sentinel and the turn re-run, up to
         the shared cap, then given up — never parked (an un-parked occurrence is what
@@ -324,7 +366,7 @@ class InterruptedTurnRecovery:
         quarantines the occurrence for the operator instead.
         """
         graph = STATE.graph
-        if graph is None or not context_id or not task_id:
+        if graph is None or not context_id or (not task_id and origin != "background"):
             return False
         import importlib
 
@@ -367,7 +409,16 @@ class InterruptedTurnRecovery:
                     # fire's turn carried (see the docstring) — the resumed turn's
                     # projection, goal pause and prompt snapshots behave as if the fire
                     # had never been cut down.
-                    with request_metadata_scope(self._resume_metadata(task_id, job_id=job_id, origin=origin, fence=fence)):
+                    if origin == "background":
+                        # The graph already holds the original effective tool fence.
+                        metadata = {
+                            "origin": origin, "trigger": job_id, "background_job_id": job_id,
+                            "a2a.task_id": task_id, "incognito": incognito,
+                            "subagent_fence": snap.values.get("subagent_fence") or fence,
+                        }
+                    else:
+                        metadata = self._resume_metadata(task_id, job_id=job_id, origin=origin, fence=fence)
+                    with request_metadata_scope(metadata):
                         # The shared unattended policy (one copy with the live drivers, ADR
                         # 0124 D5): approve an allow-tier pause, refuse any other with the
                         # no-operator notice and re-run; a decision stays pending; past the
@@ -384,7 +435,7 @@ class InterruptedTurnRecovery:
                         # input_required — the claim stays unresolved, so the owner
                         # admits nothing else (D6), and the pause survives TTL sweeps.
                         await turn_control.decision_pause_payload(context_id, pending, config)
-                        await _finalize_task(
+                        await finalize(
                             task_id,
                             state="input_required",
                             text=str(pending.get("question") or "")
@@ -408,13 +459,13 @@ class InterruptedTurnRecovery:
         except Exception as exc:  # noqa: BLE001 — a failed resume is a failed turn, not a resend
             log.exception("[interrupted-turns] resume failed for %s (task %s)", context_id, task_id)
             try:
-                await _finalize_task(task_id, state="failed", text=f"Resume after a restart failed: {exc}")
+                await finalize(task_id, state="failed", text=f"Resume after a restart failed: {exc}")
             except Exception:  # noqa: BLE001
                 log.exception("[interrupted-turns] could not record the failed resume for task %s", task_id)
                 return False
             return True
         try:
-            await _finalize_task(
+            await finalize(
                 task_id, state="completed", text=final or "(resumed after a restart; the turn ended without reply text)"
             )
         except Exception:  # noqa: BLE001 — quarantine instead of claiming an unwritten completion
@@ -430,6 +481,8 @@ class InterruptedTurnRecovery:
         """Append the ``Resumed <job> after a restart (step N)`` Activity entry (D7 S7):
         one per resume that actually recovered the turn — the operator's provenance that
         a restart didn't silently swallow the job. Best-effort: the feed is never a gate."""
+        if origin == "background":
+            return  # detached jobs have their own completion feed, never post the prompt here
         feed = getattr(STATE, "activity_log", None)
         if feed is None:
             return
