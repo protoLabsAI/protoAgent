@@ -1,14 +1,17 @@
 id: engineer
 # The console's plugin table renders only this name, so it says what you get.
 name: Engineer (pair programming)
-version: 0.4.0
-# The skills point with `show_code` — the code-pane toolset (filesystem.code_pane)
-# first shipped in 0.179.0.
-min_protoagent_version: "0.179.0"
+version: 0.5.0
+# The workspace skill relies on numbered Preview picks, per-turn undo/redo, variations
+# (save_variation/keep_variation) and before/after pictures (browser_preview_check),
+# which first shipped together in 0.273.0.
+min_protoagent_version: "0.273.0"
 description: >-
-  Pair on features and bugs with Engineer. Explore a repository with repo-onboard,
-  then use debug-loop to reproduce failures, explain the cause, make a focused fix
-  and verify it together. Uses the host's configured tools and project permissions.
+  Engineer is the hands-on agent: it builds features and fixes bugs itself, UI included,
+  working in the Code pane beside chat with a live Preview of the app. Use workspace for
+  picks, before/after checks, variations and undo, repo-onboard to learn a repository,
+  and debug-loop to reproduce, fix and verify failures. Uses the host's configured tools
+  and project permissions.
 # The Engineer archetype enables these skills.
 enabled: false
 capabilities:

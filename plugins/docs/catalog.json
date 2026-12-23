@@ -217,6 +217,7 @@
           "pages": [
             "guides/multi-instance.md",
             "guides/fleet.md",
+            "guides/engineer-workspace.md",
             "guides/fleet-deck.md",
             "guides/operating-a-fleet.md",
             "guides/pair-an-agent.md"
@@ -604,6 +605,10 @@
     },
     "guides/fleet.md": {
       "title": "Create and manage a fleet",
+      "status": "current"
+    },
+    "guides/engineer-workspace.md": {
+      "title": "Build and change UI with Engineer",
       "status": "current"
     },
     "guides/fleet-deck.md": {

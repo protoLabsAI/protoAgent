@@ -488,6 +488,10 @@
               "title": "Create and manage a fleet"
             },
             {
+              "path": "guides/engineer-workspace.md",
+              "title": "Build and change UI with Engineer"
+            },
+            {
               "path": "guides/fleet-deck.md",
               "title": "Use the fleet terminal"
             },
