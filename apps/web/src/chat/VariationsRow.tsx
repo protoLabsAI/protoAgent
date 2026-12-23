@@ -2,7 +2,7 @@ import { Alert } from "@protolabsai/ui/data";
 import { Button } from "@protolabsai/ui/primitives";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { openDiff } from "../codeviewer/open";
 import { splitTurnPath, turnProjects } from "./turnUndo";
@@ -39,11 +39,19 @@ export function VariationsRow({
   sessionId: string;
   /** A turn is running (or a form is open): "Use this" can't start a new one. */
   busy: boolean;
-  /** Send `text` as a normal message through the chat's send path and focus the message box. */
-  onUseThis: (text: string) => void;
+  onUseThis: (message: ReturnType<typeof keepVariationMessage>) => void;
 }) {
   const qc = useQueryClient();
   const set = useVariationSet(sessionId);
+  // A server refusal can arrive before this tab learns the session is busy.
+  // Clear it on the busy → idle edge, leaving file conflicts alone.
+  const wasBusy = useRef(busy);
+  const turn = set?.turn;
+  const turnRunning = set?.outcome?.kind === "error" && set.outcome.turnRunning;
+  useEffect(() => {
+    if (wasBusy.current && !busy && turn && turnRunning) clearFlipOutcome(sessionId, turn);
+    wasBusy.current = busy;
+  }, [busy, sessionId, turn, turnRunning]);
   if (!set || set.dismissed) return null;
   const { variants, index, current, pending, outcome } = set;
   const total = variants.length;
@@ -51,12 +59,13 @@ export function VariationsRow({
   const original = current.id === ORIGINAL;
 
   const flip = (step: 1 | -1) => {
-    if (pending) return;
+    if (busy || pending) return;
     const next = variants[(index + step + total) % total];
     void flipVariation(qc, set, next.id);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (busy) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     // The conflict list below the bar keeps its own keys.
@@ -82,13 +91,13 @@ export function VariationsRow({
     >
       <div className="variations-row__bar">
         <div className="variations-row__stepper">
-          <Button size="sm" variant="ghost" icon aria-label="Previous variation" onClick={() => flip(-1)}>
+          <Button size="sm" variant="ghost" icon aria-label="Previous variation" disabled={busy} onClick={() => flip(-1)}>
             <ChevronLeft size={14} aria-hidden />
           </Button>
           <span className="variations-row__name" aria-live="polite" data-testid="variations-position">
             {index + 1} of {total} · {name}
           </span>
-          <Button size="sm" variant="ghost" icon aria-label="Next variation" onClick={() => flip(1)}>
+          <Button size="sm" variant="ghost" icon aria-label="Next variation" disabled={busy} onClick={() => flip(1)}>
             <ChevronRight size={14} aria-hidden />
           </Button>
         </div>

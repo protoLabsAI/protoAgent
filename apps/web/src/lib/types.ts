@@ -1304,7 +1304,7 @@ export type HomeEntry = {
 };
 
 export type ChatMessage = {
-  /** Original model text of a Preview pick turn, including any continuation. Never render it. */
+  /** Original model text of a Preview pick or variation choice, including any continuation. Never render it. */
   pickText?: string;
   /** Hidden reference retained on an outgoing turn so regenerate can resend it. */
   continuationContext?: string;

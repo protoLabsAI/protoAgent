@@ -26,7 +26,7 @@ export const sessionVariationsKey = (session: string) => ["fs-undo-variants", se
 /** A flip refused or failed. `conflict`: the 409 — nothing was written, the files are listed. */
 export type FlipOutcome =
   | { kind: "conflict"; reason: string; conflicts: UndoConflict[] }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; turnRunning?: boolean };
 
 type VariationsState = {
   pending: Record<string, boolean>;
@@ -136,7 +136,12 @@ export async function flipVariation(qc: QueryClient, set: Pick<VariationSet, "se
   } catch (err) {
     const detail = err instanceof ApiError ? err.detail : undefined;
     const conflicts = err instanceof ApiError && err.status === 409 ? detail?.conflicts : undefined;
-    if (Array.isArray(conflicts) && conflicts.length) {
+    if (err instanceof ApiError && err.status === 409 && err.code === "turn_running") {
+      patch("outcomes", key, {
+        kind: "error", turnRunning: true,
+        message: "Engineer is still working in this session. Switch when the turn ends.",
+      });
+    } else if (Array.isArray(conflicts) && conflicts.length) {
       patch("outcomes", key, {
         kind: "conflict",
         reason: typeof detail?.reason === "string" ? detail.reason : "Nothing was changed.",
@@ -163,13 +168,8 @@ function refresh(qc: QueryClient, sessionId: string, turn: string, row: UndoTurn
   void qc.invalidateQueries({ queryKey: turnUndoQueryKey(sessionId) });
 }
 
-/** The normal chat message "Use this" sends: keep this version, remove the others. It names
- *  the turn and variation ids the agent's keep_variation tool takes. */
-export function keepVariationMessage(set: Pick<VariationSet, "turn" | "variants" | "index">): string {
-  const v = set.variants[set.index];
-  const name = variantName(v, set.index);
-  return (
-    `Use this: keep "${name}" (${set.index + 1} of ${set.variants.length}) and remove the other variations. ` +
-    `(turn ${set.turn}, variation ${v.id})`
-  );
+/** Only the agent needs the ids for keep_variation. */
+export function keepVariationMessage({ current, index, turn }: VariationSet) {
+  const display = `Use this: keep "${variantName(current, index)}" and remove the other variations.`;
+  return { display, sendAs: `${display}\n\n(turn ${turn}, variation ${current.id})` };
 }

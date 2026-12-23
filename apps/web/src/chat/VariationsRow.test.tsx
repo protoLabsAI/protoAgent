@@ -3,7 +3,7 @@
 // seeded undo journal (what the transcript's TurnUndoFeed mirrors). createRoot/act, like the
 // other console UI suites.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ComponentProps } from "react";
+import { act, useContext, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PromptInput } from "@protolabsai/ui/ai";
@@ -17,7 +17,18 @@ vi.mock("@protolabsai/ui/ai", async (original) => ({
     return <textarea data-testid="composer" ref={props.inputRef} readOnly value={props.value} placeholder={props.placeholder} />;
   },
 }));
-vi.mock("./ChatTranscript", () => ({ ChatTranscript: () => null }));
+vi.mock("./ChatTranscript", () => ({
+  ChatTranscript: ({ messages, actions }: ComponentProps<typeof ChatTranscript>) => {
+    const artifact = useContext(ArtifactChatSendContext);
+    const component = useContext(ComponentChatSendContext);
+    return <>
+      <button onClick={() => artifact!.send("Artifact send", { artifact_id: "a", version: 1 })}>Artifact</button>
+      <button onClick={() => component!.send("Component send", { kind: "report", plugin: null })}>Component</button>
+      <button onClick={() => actions.onRegenerate!(actions.lastAssistantId!)}>Regenerate</button>
+      <div data-testid="user-message">{messages.find(m => m.role === "user")?.content}</div>
+    </>;
+  },
+}));
 // The slot's own reads (runtime status) answer from a fixture; the variations reads are real.
 vi.mock("@tanstack/react-query", async (original) => {
   const actual = await original<typeof import("@tanstack/react-query")>();
@@ -37,11 +48,15 @@ vi.mock("./DirectiveStrip", () => ({ DirectiveWorkRequest: () => null }));
 vi.mock("./sessionListSync", () => ({ registerSessionOnSend: vi.fn() }));
 vi.mock("../lib/notify", () => ({ notifyIfHidden: vi.fn() }));
 
+import { ArtifactChatSendContext } from "../artifacts/ArtifactRefChip";
 import { setCodePaneEnabled } from "../codeviewer/enabled";
 import { api, ApiError } from "../lib/api";
 import type { UndoTurn, VariantList, VariantRow } from "../lib/api";
 import { chatStore } from "./chat-store";
 import { ChatSessionSlot } from "./ChatSessionSlot";
+import type { ChatTranscript } from "./ChatTranscript";
+import { ComponentChatSendContext } from "./FrameComponentHost";
+import { togglePick } from "./pickAttachments";
 import { resetTurnUndoStore, useTurnUndoStore } from "./turnUndo";
 import { resetVariationsStore, variationsHead } from "./variations";
 
@@ -193,24 +208,74 @@ describe("the variations row", () => {
     expect(api.fsVariantSwitch).toHaveBeenCalledTimes(5);
   });
 
+  it.each(["Use this", "Artifact", "Component"])("%s leaves text and picks for the next composer send", async (action) => {
+    await mount();
+    act(() => {
+      view.composer!.onChange!("Still typing");
+      togglePick(sessionId, "web", "run", {
+        cursor: { path: [1], tag: "button", component: "Hero", child: false, size: [1, 1], box: [0, 0, 1, 1] },
+        line: null, untrusted: '--- start ---\n{"text":"draft pick"}\n--- end ---',
+      });
+    });
+    await click(action);
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(stream.mock.calls[0][0]).not.toMatch(/Still typing|draft pick/);
+    expect(view.composer!.value).toBe("Still typing");
+    expect(view.composer!.attachments).toMatchObject([{ number: 1 }]);
+    await act(async () => view.composer!.onSubmit!());
+    await flush();
+    expect(stream.mock.calls[1][0]).toContain("draft pick");
+    expect(stream.mock.calls[1][0]).toContain("Still typing");
+    expect(view.composer!.value).toBe("");
+    expect(view.composer!.attachments ?? []).toHaveLength(0);
+  });
+
   it("'Use this' sends a normal message through the send path, focuses the message box, and is hidden on Original", async () => {
+    vi.spyOn(api, "rewindChatSession").mockResolvedValue({ found: true } as Awaited<ReturnType<typeof api.rewindChatSession>>);
     await mount();
     await click("Use this");
     expect(stream).toHaveBeenCalledTimes(1);
     const text = stream.mock.calls[0][0] as string;
-    expect(text).toContain('keep "Tighter hierarchy" (3 of 3) and remove the other variations');
+    const display = 'Use this: keep "Tighter hierarchy" and remove the other variations.';
+    expect(text).toContain(display);
     expect(text).toContain("turn t2, variation b2");
-    // A normal, visible turn: the operator's message lands in the transcript.
-    const messages = chatStore.getSnapshot().sessions.find((s) => s.id === sessionId)!.messages;
-    expect(messages.some((m) => m.role === "user" && m.content === text)).toBe(true);
+    expect(stream.mock.calls[0][3].display).toBe(display);
+    expect(host.querySelector("[data-testid=user-message]")!.textContent).toBe(display);
     // Keeping is the agent's job (its own turn, its own Undo): the row never keeps directly.
     expect(api.fsVariantSwitch).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(host.querySelector("[data-testid=composer]"));
+
+    await click("Regenerate");
+    expect(api.rewindChatSession).toHaveBeenCalledWith(sessionId, "", text, 0, true);
+    expect(stream.mock.calls[1][0]).toBe(text);
+    expect(host.querySelector("[data-testid=user-message]")!.textContent).toBe(display);
 
     await click("Previous variation");
     await click("Previous variation");
     expect(position()).toBe("1 of 3 · Original");
     expect(hasButton("Use this")).toBe(false);
+  });
+
+  it("blocks both arrows and shortcuts while busy and clears a racing turn_running refusal on settle", async () => {
+    vi.mocked(api.fsVariantSwitch).mockRejectedValueOnce(
+      new ApiError(409, "Engineer is still working in this session. Undo when the turn ends.", "turn_running"),
+    );
+    await mount();
+    await click("Next variation");
+    const error = () => host.querySelector("[data-testid=variations-error]");
+    expect(error()?.textContent).toMatch(/switch when the turn ends/i);
+    expect(error()?.textContent).not.toContain("Undo");
+
+    act(() => chatStore.setSessionStatus(sessionId, "streaming"));
+    for (const name of ["Previous variation", "Next variation", "Use this"]) expect(button(name).disabled).toBe(true);
+    for (const key of ["ArrowLeft", "ArrowRight"]) {
+      act(() => { rowEl()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+    }
+    expect(api.fsVariantSwitch).toHaveBeenCalledTimes(1);
+    act(() => chatStore.setSessionStatus(sessionId, "idle"));
+    expect(error()).toBeNull();
+    await click("Next variation");
+    expect(position()).toBe("1 of 3 · Original");
   });
 
   it("a 409 lists the conflicting files and changes nothing", async () => {

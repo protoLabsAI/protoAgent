@@ -1159,6 +1159,8 @@ export function ChatSessionSlot({
       attachments?: ChatMessage["attachments"];
       hidden?: boolean;
       sendAs?: string;
+      /** Keep the exact Preview request for checkpoint matching and Regenerate. */
+      retainSendAs?: boolean;
       // What this turn looks like in a chat rebuilt from durable server state (ADR 0104) —
       // it has no cached thumbnails, so a send with inline image previews passes a display
       // that still NAMES the images here. Falls back to `content` (when it differs from the
@@ -1200,7 +1202,7 @@ export function ChatSessionSlot({
       role: "user",
       content,
       ...(continuationContext ? { continuationContext } : {}),
-      ...(opts.picks?.length ? { pickText: sent } : {}),
+      ...(opts.picks?.length || opts.retainSendAs ? { pickText: sent } : {}),
       createdAt: Date.now(),
       status: "done",
       ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
@@ -1224,7 +1226,8 @@ export function ChatSessionSlot({
       status: "streaming",
     };
 
-    setDraft("");
+    // send() already cleared the submitted draft before checking picks. Other turns
+    // (and edits made during that check) leave the current composer alone.
     setStatusMessage("submitted");
     // Build off the live store snapshot, not the render-closure `messages` — a
     // regenerate trims the thread in the store then calls runTurn in the same tick
@@ -2078,9 +2081,9 @@ export function ChatSessionSlot({
   // Mounted only where the transcript's undo journal feed is (code pane on, not Home): the
   // set comes from that journal, and the routes 404 with the pane off.
   const variationsOn = useCodePaneEnabled() && !home;
-  const sendVariationChoice = useLatestCallback((text: string) => {
+  const sendVariationChoice = useLatestCallback(({ display, sendAs }: { display: string; sendAs: string }) => {
     if (!session || artifactIsBusy() || signedOut || noModel) return;
-    void runTurn(text);
+    void runTurn(display, { sendAs, retainSendAs: true });
     textareaRef.current?.focus();
   });
 

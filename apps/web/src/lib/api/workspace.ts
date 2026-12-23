@@ -152,8 +152,12 @@ export type UndoConflict = { path: string; reason: string };
 
 /** One entry of a turn's variation set (GET /api/fs/undo/variants, ADR 0112 variations).
  *  The list starts with the built-in "Original" (`id: "original"`, the pre-turn state) and
- *  then the saved variations, oldest first. Metadata only. */
-export type VariantRow = { id: string; label: string; at: number; active: boolean; paths: string[] };
+ *  then the saved variations, oldest first. */
+export type VariantRow = {
+  id: string; label: string; at: number; active: boolean; paths: string[];
+  /** Preview image URL when available. Metadata-only responses omit it (bd-kta.35). */
+  screenshot?: string | null;
+};
 
 /** The turn's set: `variants` is empty when the turn holds no set. */
 export type VariantList = {

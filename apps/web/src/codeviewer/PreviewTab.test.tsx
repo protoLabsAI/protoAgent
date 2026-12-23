@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, ApiError, type PreviewServer, type PreviewState } from "../lib/api";
+import { api, ApiError, type PreviewServer, type PreviewState, type VariantRow } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
 import { SETTLE_MS } from "./PreviewPicks";
 import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
@@ -11,7 +11,7 @@ import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
 import { chatStore } from "../chat/chat-store";
 import { resetTurnUndoStore, useTurnUndoStore } from "../chat/turnUndo";
-import { resetVariationsStore } from "../chat/variations";
+import { resetVariationsStore, variationsQueryKey } from "../chat/variations";
 import "./code-pane.css";
 
 const mocks = vi.hoisted(() => ({
@@ -952,10 +952,10 @@ describe("session recovery", () => {
 });
 
 describe("Compare (variations, full width only)", () => {
-  const variants = () => [
+  const variants = (): VariantRow[] => [
     { id: "original", label: "Original", at: 1, active: false, paths: ["src/Hero.tsx"] },
-    { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"] },
-    { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"] },
+    { id: "a1", label: "Bigger call to action", at: 2, active: false, paths: ["src/Hero.tsx"], screenshot: "data:image/jpeg;base64,QTE=" },
+    { id: "b2", label: "Tighter hierarchy", at: 3, active: true, paths: ["src/Hero.tsx"], screenshot: "data:image/jpeg;base64,QjI=" },
   ];
 
   function showSet(project: string | null = "app", paths = ["src/Hero.tsx"]) {
@@ -967,16 +967,18 @@ describe("Compare (variations, full width only)", () => {
       turn: "t2", task: null, preview: true, at: 200, project, paths, not_undoable: [],
       changed_during_turn: [], captured_during_command: [], unrecorded: [], undone_paths: [], redoable: false,
     }] } });
-    vi.spyOn(api, "fsVariants").mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: variants(), not_included: [] });
+    const entries = variants();
+    if (!project) entries[0].screenshot = "data:image/jpeg;base64,QkVGT1JF";
+    vi.spyOn(api, "fsVariants").mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: entries, not_included: [] });
     vi.spyOn(api, "fsUndoPreview").mockResolvedValue({ before: "data:image/jpeg;base64,QkVGT1JF", after: null });
     const flip = vi.spyOn(api, "fsVariantSwitch").mockResolvedValue({ variant: "a1", written: ["src/Hero.tsx"], not_included: [], message: "" });
     return { session, flip };
   }
 
-  afterEach(() => {
+  afterEach(() => act(() => {
     resetTurnUndoStore();
     resetVariationsStore();
-  });
+  }));
 
   it("at full width shows every version as a labelled frame; selected and focus differ; a cell flips", async () => {
     width = 1100;
@@ -999,13 +1001,36 @@ describe("Compare (variations, full width only)", () => {
     expect(cells.map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
     expect(cells[2].classList.contains("pl-thumb--selected")).toBe(true);
     // Original's frame is the turn's pre-turn shot.
-    expect(cells[0].querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,QkVGT1JF");
+    expect(cells.map(c => c.querySelector("img")?.getAttribute("src"))).toEqual([
+      "data:image/jpeg;base64,QkVGT1JF", "data:image/jpeg;base64,QTE=", "data:image/jpeg;base64,QjI=",
+    ]);
     // The live page stays mounted behind the grid.
     expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(true);
 
     await act(async () => cells[1].click());
     await flush();
     expect(flip).toHaveBeenCalledWith({ session, turn: "t2", variant: "a1" });
+  });
+
+  it.each(["original", "a1", "b2"])("hides Compare if %s lacks a picture, even with a turn after-shot", async (missing) => {
+    width = 1100;
+    fakeSession(stateOf(server()));
+    const { session } = showSet();
+    await render(<PreviewTab project="app" />);
+    await act(async () => button("Compare").click());
+    const entries = variants().map(v => v.id === missing ? { ...v, screenshot: undefined } : v);
+    vi.mocked(api.fsVariants).mockResolvedValue({ turn: "t2", active: "b2", max: 4, variants: entries, not_included: [] });
+    vi.mocked(api.fsUndoPreview).mockResolvedValue({
+      before: missing === "original" ? null : "data:image/jpeg;base64,QkVGT1JF", after: "data:image/jpeg;base64,QUZURVI=",
+    });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: variationsQueryKey(session, "t2") });
+      await client.invalidateQueries({ queryKey: ["fs-undo-preview", session, "t2"] });
+    });
+    await flush();
+    expect(hasButton("Compare")).toBe(false);
+    expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".preview-tab__stage")!.hidden).toBe(false);
   });
 
   it.each([

@@ -11,22 +11,29 @@ import "../chat/variations.css";
 // switch route as the chat's variations row (shared state in chat/variations.ts). The selected
 // cell has the thumb's accent border, keyboard focus the DS ring.
 //
-// Screenshots: the journal holds one Preview pair per turn (GET /api/fs/undo/preview), whose
-// `before` is the pre-turn page, i.e. "Original". The variations routes serve no per-version
-// shot yet, so the other cells show the thumb's empty frame and their label.
-
-export function PreviewCompare({ set }: { set: VariationSet }) {
-  const qc = useQueryClient();
-  const { sessionId, turn, row, variants, index, pending, outcome } = set;
-  // The same query (key and all) the chat's turn result reads.
+// Only the journal's before-shot corresponds to a known version (Original). Its after-shot
+// can't stand in for any saved version. Skip the read entirely for metadata-only lists.
+export function useComparisonFrames(set: VariationSet | null): string[] | null {
+  const { sessionId, turn, row, variants = [] } = set ?? {};
+  const missing = variants.filter(v => !v.screenshot?.trim());
+  const needBefore = missing.length === 1 && missing[0].id === ORIGINAL &&
+    Boolean(row?.project && row.preview && !row.undone_paths.length);
   const shots = useQuery({
     queryKey: ["fs-undo-preview", sessionId, turn],
-    queryFn: () => api.fsUndoPreview(sessionId, turn),
-    enabled: Boolean(row.project && row.preview) && row.undone_paths.length === 0,
+    queryFn: () => api.fsUndoPreview(sessionId!, turn!),
+    enabled: needBefore,
     retry: false,
     staleTime: Infinity,
   });
-  const before = shots.data?.before ?? undefined;
+  if (!set) return null;
+  const before = needBefore && shots.isSuccess ? shots.data.before?.trim() : undefined;
+  const frames = variants.map(v => v.screenshot?.trim() || before || "");
+  return frames.every(Boolean) ? frames : null;
+}
+
+export function PreviewCompare({ set, frames }: { set: VariationSet; frames: string[] }) {
+  const qc = useQueryClient();
+  const { variants, index, pending, outcome } = set;
 
   return (
     <div className="preview-compare-wrap" data-testid="preview-compare">
@@ -47,7 +54,7 @@ export function PreviewCompare({ set }: { set: VariationSet }) {
             <li key={v.id}>
               <figure className="preview-compare__cell">
                 <ImageThumb
-                  src={v.id === ORIGINAL ? before : undefined}
+                  src={frames[i]}
                   alt={label}
                   selected={i === index}
                   onSelect={() => {

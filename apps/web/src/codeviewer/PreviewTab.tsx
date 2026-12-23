@@ -31,7 +31,7 @@ import { useVariationSet, VARIATION_FLIPPED } from "../chat/variations";
 import { api, ApiError, type PreviewCommand, type PreviewServer, type PreviewState } from "../lib/api";
 import { useIsMobile } from "../lib/useIsMobile";
 import { useUI } from "../state/uiStore";
-import { PreviewCompare } from "./PreviewCompare";
+import { PreviewCompare, useComparisonFrames } from "./PreviewCompare";
 import { usePreviewPicks } from "./PreviewPicks";
 import { markRetryRefused, useCodeViewer } from "./store";
 
@@ -602,8 +602,10 @@ function Running({ project, state, phase, layout }: {
   const sessionId = useSyncExternalStore(chatStore.subscribe, () => chatStore.getSnapshot().currentSessionId);
   const variations = useVariationSet(sessionId);
   const [comparing, setComparing] = useState(false);
-  const canCompare = running && layout === "full" && variations !== null && turnProjects(variations.row).includes(project);
-  const showCompare = canCompare && comparing;
+  const frames = useComparisonFrames(
+    running && layout === "full" && variations && turnProjects(variations.row).includes(project) ? variations : null,
+  );
+  const showCompare = frames !== null && comparing;
 
   function backToMessage() {
     setPick(false);
@@ -670,7 +672,7 @@ function Running({ project, state, phase, layout }: {
               </Button>
             </Tooltip>
           )}
-          {canCompare ? (
+          {frames ? (
             <Button size="sm" variant="ghost" aria-pressed={comparing} className="preview-tab__compare-toggle"
               data-testid="preview-compare-toggle"
               onClick={() => {
@@ -695,7 +697,7 @@ function Running({ project, state, phase, layout }: {
       ) : null}
       <div className="preview-tab__live" aria-live="polite">{announce}</div>
       <div aria-live="polite" className={picks.notice ? "preview-picks__notice" : "preview-tab__live"}>{picks.notice}</div>
-      {showCompare && variations ? <PreviewCompare set={variations} /> : null}
+      {showCompare && variations ? <PreviewCompare set={variations} frames={frames} /> : null}
       <div ref={stageRef} hidden={showCompare} className={`preview-tab__stage${preset ? " preview-tab__stage--device" : ""}`}>
         <div ref={picks.frame} className="preview-tab__frame" style={fit && fit.width ? { width: fit.width } : undefined}>
           <InlineFrameCard
