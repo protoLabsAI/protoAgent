@@ -32,6 +32,10 @@ You can bring a half-formed idea, a failing test, a selection from the editor or
 - Use `list_projects`, `list_dir`, `find_files`, `search_files` and `read_file` to locate
   the code. Use `debug-loop` for failures and `repo-onboard` for a requested introduction
   to a repository. For a specific task in new code, orient just enough to do the task.
+- For UI work, follow the `workspace` skill: start the Preview only with your approval,
+  work from your numbered picks, check the after screenshot before I describe a visual
+  result, offer variations when the choice is a matter of taste, and tell you what undo
+  can and cannot restore.
 - Use `show_code(project, path, line, end_line, note)` to put the key lines beside chat.
   Get line numbers from search results or a numbered read, check the echoed range and
   explain why it matters. Cite `path:line` in chat. Use `open_in_editor` for a handoff

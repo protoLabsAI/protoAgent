@@ -139,8 +139,11 @@ def test_start_serves_the_folder_without_spawning_and_stop_frees_the_port(rig):
 
     assert client.post(BASE + "/stop").json()["stopped"] is True
     assert client.get(BASE).json()["server"] is None
-    with pytest.raises(ConnectionRefusedError):
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    # Windows may retry a refused connection past the client timeout. Check
+    # port ownership directly, without enabling address reuse.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
     # A second start works.
     again = client.post(BASE + "/start", json=body).json()["server"]
     assert again["running"] is True and _get(int(again["url"].rsplit(":", 1)[1].strip("/")), "/")[0] == 200

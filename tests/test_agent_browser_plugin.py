@@ -5794,6 +5794,8 @@ def test_register_still_contributes_everything_with_garbage_numbers(monkeypatch)
     reg = _registry({"timeout_s": "1m", "max_output": "lots", "stream_quality": "high"})
     _PKG.register(reg)
     assert {t.name for t in reg.tools} == REGISTERED_TOOLS
+    # the panel page and its data routes; the Preview text edit routes ride INSIDE the data router
+    # (a second router at the same prefix is dropped by the host)
     assert len(reg.routers) == 2
 
 

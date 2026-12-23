@@ -771,6 +771,7 @@
         "/guides/deploy",
         "/guides/multi-instance",
         "/guides/fleet",
+        "/guides/engineer-workspace",
         "/guides/fleet-deck",
         "/guides/operating-a-fleet",
         "/guides/pair-an-agent",
@@ -832,6 +833,10 @@
             {
               "text": "Create and manage a fleet",
               "link": "/guides/fleet"
+            },
+            {
+              "text": "Build and change UI with Engineer",
+              "link": "/guides/engineer-workspace"
             },
             {
               "text": "Use the fleet terminal",
