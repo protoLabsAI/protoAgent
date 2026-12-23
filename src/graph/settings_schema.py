@@ -120,6 +120,15 @@ MODEL_ROLE_CHAIN_KEYS: frozenset[str] = frozenset(
 
 
 # Ordered registry. Section order here is the order the UI renders groups in.
+
+# The OS mechanism behind runtime.autostart_on_boot, per sys.platform (infra/autostart).
+_AUTOSTART_INFO = {
+    "darwin": "Installs or removes a macOS LaunchAgent.",
+    "linux": "Installs or removes a systemd user unit. Run `loginctl enable-linger` once to also start it "
+    "before you sign in.",
+    "win32": "Installs or removes a Task Scheduler task that runs when you sign in.",
+}
+
 FIELDS: list[Field] = [
     # ── Model & runtime — "what drives this turn, and on what model?" ────────────
     # agent_runtime leads (ADR 0033 D1, amended 2026-07-16): the runtime is presented WITH the
@@ -1958,17 +1967,17 @@ FIELDS: list[Field] = [
         "Start this agent when you sign in",
         "bool",
         "Runtime",
-        # Platform-aware (#2470): the mechanism is macOS-only today (infra/autostart);
-        # naming a LaunchAgent on Windows/Linux gave the wrong mental model for a
-        # toggle that reports unsupported there.
+        # Platform-aware (#2470, #6033): infra/autostart installs a LaunchAgent on macOS,
+        # a systemd user unit on Linux and a Task Scheduler logon task on Windows; any
+        # other platform reports unsupported.
         (
             "Start this agent when you sign in to this computer."
-            if sys.platform == "darwin"
+            if sys.platform in _AUTOSTART_INFO
             else "Start this agent when you sign in to this computer. Not available on this system yet; the switch "
             "says so instead of failing silently."
         ),
         restart=True,
-        info=("Installs or removes a macOS LaunchAgent." if sys.platform == "darwin" else ""),
+        info=_AUTOSTART_INFO.get(sys.platform, ""),
     ),
     Field(
         "runtime.stay_awake",
