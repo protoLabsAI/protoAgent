@@ -256,10 +256,10 @@ async def test_pick_numbering_keeps_preview_lock_off_event_loop(page, session, m
     loop_thread = threading.get_ident()
     number_pick = page.manager.number_pick
 
-    def checked_number_pick(server):
+    def checked_number_pick(server, *args):
         # Stopping the dev server can hold the same lock for several seconds.
         assert threading.get_ident() != loop_thread
-        return number_pick(server)
+        return number_pick(server, *args)
 
     monkeypatch.setattr(page.manager, "number_pick", checked_number_pick)
     result = await session.pick(20, 15)

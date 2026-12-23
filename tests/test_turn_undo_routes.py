@@ -368,9 +368,9 @@ def test_list_names_the_a2a_task_each_turn_belongs_to(ws, root):
 
 
 def test_list_says_whether_a_turn_has_a_preview_pair(ws, root, monkeypatch):
-    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path: ("binding", "QkVG"))
+    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path, state: ("binding", "QkVG"))
     ws.call("write_file", "a", turn="shot", content="agent\n")
-    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path: None)
+    monkeypatch.setattr(turn_undo, "_preview_before", lambda project, path, state: None)
     ws.call("write_file", "b", turn="plain", content="agent\n")
     rows = {r["turn"]: r for r in ws.get("/api/fs/undo", params={"session": "s"}).json()["turns"]}
     assert (rows["shot"]["preview"], rows["plain"]["preview"]) == (True, False)

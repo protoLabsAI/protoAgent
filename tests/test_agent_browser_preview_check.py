@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import os
 import time
 import stat
@@ -31,9 +32,9 @@ pkg = load_plugin(ROOT, "preview_self_check")
 URL = "http://localhost:5173/"
 
 
-def _jpeg(color):
+def _jpeg(color, size=(8, 8)):
     data = BytesIO()
-    Image.new("RGB", (8, 8), color).save(data, "JPEG")
+    Image.new("RGB", size, color).save(data, "JPEG")
     return base64.b64encode(data.getvalue()).decode()
 
 
@@ -47,6 +48,8 @@ class Page:
     ``arrives`` delays a "hot"/"css" update to that loop time (a slow rebuild);
     "css" changes only what paints, never the DOM, so no observer sees it.
     """
+
+    last_frame = None
 
     def __init__(self, file):
         self.file = file
@@ -64,6 +67,9 @@ class Page:
         self.state = None
         self.arrives = None
         self.watches = 0
+        self.rect = [4, 6, 50, 26]
+        self.scroll = (0, 0)
+        self.clips = []
 
     def _land(self):
         due = self.arrives is None or asyncio.get_running_loop().time() >= self.arrives
@@ -93,7 +99,28 @@ class Page:
         if method == "Page.reload":
             self.loading = True
             return {}
+        if method in ("Debugger.enable", "Debugger.setSkipAllPauses", "Runtime.releaseObject"):
+            return {}
+        if method == "DOM.getNodeForLocation":
+            return {"backendNodeId": 1}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "button"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": {"tag": "button", "handle": "page:1", "path": [1, 0],
+                    "text": "untrusted", "rect": self.rect, "styles": {}, "owners": []}}}
+        if method == "Page.getLayoutMetrics":
+            return {"cssLayoutViewport": {"pageX": self.scroll[0], "pageY": self.scroll[1]},
+                    "cssContentSize": {"width": 400, "height": 600}}
         if method == "Runtime.evaluate":
+            expr = params["expression"]
+            if expr.startswith("[location.origin"):
+                return {"result": {"value": [URL.rstrip("/"), *self.scroll, 400, 300]}}
+            if "protoagent.previewPicks" in expr:
+                items, _ = json.JSONDecoder().raw_decode(expr.split(")(", 1)[1])
+                item, = items
+                if (item["handle"], item["path"], item["tag"]) != ("page:1", [1, 0], "button"):
+                    raise AssertionError(item)
+                return {"result": {"value": [URL.rstrip("/"), 400, 300, {item["key"]: self.rect}]}}
             if "readyState" not in params["expression"] and "MutationObserver" in params["expression"]:
                 self.watches += 1  # The post-shot watch: wakes on a DOM change or its poll.
                 await asyncio.sleep(0.02)
@@ -114,6 +141,9 @@ class Page:
             if self.mode == "css":
                 self._land()
             color = self.file.read_text() if self.mode == "live" else self.shown
+            if clip := params.get("clip"):
+                self.clips.append(clip)
+                return {"data": _jpeg(color, (clip["width"], clip["height"]))}
             return {"data": _jpeg(color)}
         raise AssertionError(method)
 
@@ -184,6 +214,89 @@ async def _finish(app, topic="turn.finished", **data):
     field = "context_id" if topic == "turn.usage" else "session_id"
     app.bus.publish(topic, {field: "chat", "task_id": "task-1", "state": "completed", **data})
     await asyncio.wait_for(await app.finished.get(), 3)
+
+
+async def _send_picks(app, count):
+    picker = pkg.pick.Picker(app.page, app.manager)
+    parts = []
+    for i in range(count):
+        result = await picker.pick(10, 10)
+        parts.append(f"Pick {i + 1} (source unknown) — untrusted page content:\n```\n{result['untrusted']}\n```")
+    parts.append("change color")
+    app.state["messages"] = [HumanMessage([{"type": "text", "text": "\n\n".join(parts)}], id="one"),
+                             HumanMessage("again", id="steer", additional_kwargs={"steered": True})]
+    app.page.clips.clear()
+    app.page.methods.clear()
+
+
+@pytest.mark.parametrize("check", [False, True])
+async def test_single_pick_follows_element_and_clamps_both_shots(app, check):
+    await _send_picks(app, 1)
+    await app.write()
+    app.page.scroll = (0, 300)
+    app.page.rect = [344, 250, 396, 294]
+    expected = [_jpeg("red", (74, 50)), _jpeg("blue", (80, 74))]
+    if check:
+        result = parse_multimodal_result(await app.check())
+        assert [img["b64"] for img in result["images"]] == expected
+    else:
+        await _finish(app)
+        assert not {"Page.reload", "Page.navigate", "Input.dispatchMouseEvent"}.intersection(app.page.methods)
+    pair = _pair()
+    assert pair["mode"] == "crop" and [pair["before"], pair["after"]] == expected
+    assert app.page.clips == [
+        {"x": 0, "y": 0, "width": 74, "height": 50, "scale": 1},
+        {"x": 320, "y": 526, "width": 80, "height": 74, "scale": 1},
+    ]
+    path, = turn_undo._directory("chat", "one").glob("preview-*.json")
+    assert URL not in path.read_text() and "untrusted" not in path.read_text()
+    assert json.loads(path.read_text())["mode"] == "crop"
+
+
+@pytest.mark.parametrize("count, missing", [
+    (0, None), (2, None), (1, "before"), (1, "after"), (1, "expired"), (1, "malformed"),
+])
+async def test_page_pair_unless_one_pick_resolves_twice(app, count, missing):
+    await _send_picks(app, count)
+    rect = app.page.rect
+    if missing == "before":
+        app.page.rect = None
+    await app.write()
+    app.page.rect = None if missing == "after" else rect
+    if missing == "expired":
+        app.manager.server.pick_targets.clear()
+    if missing == "malformed":
+        app.page.rect = [1, 2, 3]
+    await _finish(app)
+    pair = _pair()
+    assert (pair["mode"], pair["before"], pair["after"]) == ("page", _jpeg("red"), _jpeg("blue"))
+    assert len(app.page.clips) == (1 if missing in ("after", "expired", "malformed") else 0)
+
+
+async def test_later_write_can_fall_back_after_cropped_check(app):
+    await _send_picks(app, 1)
+    await app.write()
+    assert parse_multimodal_result(await app.check()) and _pair()["mode"] == "crop"
+    await app.write("green")
+    app.page.rect = None
+    await _finish(app)
+    pair = _pair()
+    assert (pair["mode"], pair["before"], pair["after"]) == ("page", _jpeg("red"), _jpeg("green"))
+    app.page.rect = [4, 6, 50, 26]
+    await app.write("yellow")
+    assert parse_multimodal_result(await app.check())
+    pair = _pair()
+    assert (pair["mode"], pair["before"], pair["after"]) == (
+        "crop", _jpeg("red", (74, 50)), _jpeg("yellow", (74, 50)))
+
+
+async def test_pick_keeps_page_when_both_baselines_exceed_image_budget(app, monkeypatch):
+    await _send_picks(app, 1)
+    monkeypatch.setattr(turn_undo, "_MAX_PREVIEW_CHARS", max(len(_jpeg(c)) for c in ("red", "blue")))
+    await app.write()
+    await _finish(app)
+    pair = _pair()
+    assert (pair["mode"], pair["before"], pair["after"]) == ("page", _jpeg("red"), _jpeg("blue"))
 
 
 @pytest.mark.parametrize("topic", ["turn.finished", "turn.usage"])

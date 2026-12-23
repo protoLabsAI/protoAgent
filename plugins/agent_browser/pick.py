@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import secrets
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,7 +107,7 @@ _INSPECT = """function(properties) {
 # and edits that move it; a node React replaced or removed reads as gone. The DOM
 # path anchors a pick only when the map has no entry (a new document after a
 # reload), and only if it still names the same tag.
-_LOCATE = """function(items) {
+_LOCATE = """function(items, includeOffscreen = false) {
   const key = Symbol.for('protoagent.previewPicks');
   const reg = window[key] || (window[key] = new Map());
   const out = {};
@@ -124,11 +125,13 @@ _LOCATE = """function(items) {
     // only on the page it was picked on: elsewhere the path may name an unrelated element.
     // An element already wholly in view stays where it is.
     let r = el.getBoundingClientRect();
-    if (reveal && page === here && (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
+    if (!includeOffscreen && reveal && page === here &&
+        (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) {
       el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
       r = el.getBoundingClientRect();
     }
-    out[id] = (r.width || r.height) && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight
+    out[id] = (r.width || r.height) && (includeOffscreen ||
+      (r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight))
       ? [r.left, r.top, r.right, r.bottom] : null;
   }
   return [location.origin, innerWidth, innerHeight, out];
@@ -574,16 +577,16 @@ class Picker:
                 **({"page": element["page"][:2048]} if isinstance(element.get("page"), str) else {}),
                 "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
 
-    async def locate(self, items) -> dict:
-        """Current viewport rects of the picked elements (``None`` = off screen or gone).
-        Cheap: no debugger, source maps or screenshot. Read-only on the page except that an
-        item with ``reveal`` is scrolled into view first (a variation flip, §4.8)."""
+    async def locate(self, items, *, include_offscreen=False) -> dict:
+        """Viewport-relative rects, omitting off-screen elements by default.
+        A variation flip can request ``reveal`` on the picked page (§4.8).
+        Crops use ``include_offscreen`` and never scroll the page."""
         items = _locate_items(items)
         server = self.manager.server
         if not server or not server.running():
             raise ValueError
         url = urlsplit(server.url)
-        expr = f"({_LOCATE})({json.dumps(items)})"
+        expr = f"({_LOCATE})({json.dumps(items)}, {json.dumps(include_offscreen)})"
         result = await self.cdp.call("Runtime.evaluate", expression=expr, returnByValue=True)
         origin, w, h, rects = result["result"]["value"]
         if origin != f"{url.scheme}://{url.netloc}":   # the tab left the preview: nothing to anchor
@@ -656,10 +659,17 @@ class Picker:
         content = {"tag": tag, "text": element["text"][:512], "styles": styles,
                    "component": cursor["component"], "size": cursor["size"],
                    "file": path, "design_system": design}
-        number = await asyncio.to_thread(self.manager.number_pick, server)
+        marker = boundaries.Marker(secrets.token_hex(16), "preview")
+        try:
+            # The locator key goes back into the page. Keep it independent of
+            # the nonce that fences the attachment in the operator's message.
+            target, = _locate_items([{**cursor, "key": secrets.token_hex(16)}])
+        except ValueError:
+            target = None  # A malformed cursor must not discard the attachment.
+        number = await asyncio.to_thread(self.manager.number_pick, server, marker.nonce, target)
         result = {"t": "pick", "number": number, "line": line, "cursor": cursor,
                   "line_status": status, "reloaded": reloaded, "screenshot": screenshot,
-                  "untrusted": boundaries.wrap(json.dumps(content), origin="preview")}
+                  "untrusted": boundaries.wrap(json.dumps(content), marker)}
         if reloaded and original_handle and cursor["handle"] != original_handle:
             result["original_handle"] = original_handle  # a second click still drops the pre-reload pick
         if screenshot is None:
