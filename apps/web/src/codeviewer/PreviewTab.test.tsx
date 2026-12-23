@@ -194,6 +194,31 @@ describe("not started", () => {
     expect(tab().dataset.phase).toBe("loading");
   });
 
+  it("a plain HTML folder offers Serve this folder, local only, and posts what it showed", async () => {
+    const session = fakeSession(stateOf(null, "site"));
+    vi.spyOn(api, "previewCommand").mockResolvedValue({
+      command: "serve .", cwd: "/w/site", framework: "static", port: null, package_json_revision: "rev-s", scripts: {},
+    });
+    const start = vi.spyOn(api, "previewStart").mockImplementation(async () => {
+      const next = stateOf(server({ framework: "static", command: "serve .", url: "http://127.0.0.1:50123/",
+        package_json_revision: "rev-s", scripts: {} }), "site");
+      session.set(next);
+      return { ok: true, ...next };
+    });
+    await render(<PreviewTab project="site" />);
+
+    expect(host.querySelector("[data-testid=preview-static]")?.textContent)
+      .toBe("Serves site as plain files, on this computer only");
+    expect(host.querySelector("[data-testid=preview-command]")).toBeNull();
+    expect(host.querySelector("[data-testid=preview-what-runs]")).toBeNull();
+    expect(hasButton("Start dev server")).toBe(false);
+
+    await act(async () => button("Serve this folder").click());
+    await flush();
+    expect(start).toHaveBeenCalledWith({ command: "serve .", package_json_revision: "rev-s" });
+    expect(tab().dataset.phase).toBe("running");
+  });
+
   it("a 409 (script changed) shows the card again with the new command", async () => {
     fakeSession(stateOf(null));
     const command = vi.spyOn(api, "previewCommand")

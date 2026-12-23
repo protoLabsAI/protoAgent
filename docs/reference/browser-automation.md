@@ -389,6 +389,12 @@ project, not a second browser:
   and shows an approval card before running it. A denial starts nothing. There is no HTTP
   start route. Once approved, the URL the server prints is opened in the shared session,
   so the panel shows it.
+- **Plain HTML folders.** A project with an `index.html` at its root and no usable `dev`
+  script (none, or not Vite/Next.js) is offered "Serve this folder" instead: the same
+  approval, then a built-in static server on `127.0.0.1` (a free port) serves only the
+  folder's own files — traversal, symlinks out of the root, dotfiles and secret-like
+  files are a 404, with no directory listings. HTML pages reload when a file under the
+  folder changes. A usable dev script still wins when both exist.
 - **Stops with the session.** `browser_preview_stop`, `POST …/preview/stop`, a project
   switch, or host shutdown stops the dev server and its child processes.
 - **Device sizes.** `desktop` (1280×800), `laptop` (1440×900), `tablet` (820×1180) and

@@ -4,8 +4,9 @@
 // every plugin view uses) — no second viewer. The plugin's preview session follows the pane's
 // project: binding a different project stops the old dev server.
 //
-// States: not started (Empty + "Start dev server" — pressing it is the operator's OK, posted
-// with the command and package.json revision the card showed), loading (Spinner + last log
+// States: not started (Empty + "Start dev server" — or "Serve this folder" for a plain HTML
+// folder with no dev script — pressing it is the operator's OK, posted with the command and
+// package.json revision the card showed), loading (Spinner + last log
 // line, Skeleton over the frame; the address is "not confirmed" until the server prints it),
 // running (address · Reload · size · Pick, and a device frame), failed (error Alert with the
 // last 6 log lines, "Ask Engineer to fix" and "Retry"). Retry echoes the package.json revision
@@ -304,6 +305,9 @@ export default function PreviewTab({ project }: { project: string }) {
 
 // ── Not started (§4.3) ───────────────────────────────────────────────────────────────────
 
+/** The command's framework for a plain HTML folder the plugin serves itself (no dev script). */
+const STATIC_FRAMEWORK = "static";
+
 /** The scripts `<pm> run dev` runs, in the order it runs them. */
 const LIFECYCLE = ["predev", "dev", "postdev"] as const;
 
@@ -371,6 +375,8 @@ function NotStarted({ project, approved, refused }: {
     );
   }
   const cmd = cmdQ.data;
+  // A plain HTML folder (no usable dev script): the plugin serves the files itself, locally.
+  const isStatic = cmd.framework === STATIC_FRAMEWORK;
   const rows = LIFECYCLE.filter((n) => n in fresh || (baseline != null && n in baseline));
   return (
     <div className="preview-tab__start" data-testid="preview-not-started">
@@ -379,9 +385,15 @@ function NotStarted({ project, approved, refused }: {
         title={project}
         description={
           <>
-            <span className="preview-tab__command-line">
-              Runs <code data-testid="preview-command">{cmd.command}</code> from package.json
-            </span>
+            {isStatic ? (
+              <span className="preview-tab__command-line" data-testid="preview-static">
+                Serves {project} as plain files, on this computer only
+              </span>
+            ) : (
+              <span className="preview-tab__command-line">
+                Runs <code data-testid="preview-command">{cmd.command}</code> from package.json
+              </span>
+            )}
             <span className="preview-tab__consent">Pressing Start is your OK to run the project.</span>
           </>
         }
@@ -389,7 +401,7 @@ function NotStarted({ project, approved, refused }: {
           <Button variant="primary" size="sm" loading={starting} disabled={cmdQ.isFetching}
             onClick={() => void start(cmd)}>
             <Play size={14} aria-hidden />
-            Start dev server
+            {isStatic ? "Serve this folder" : "Start dev server"}
           </Button>
         }
       />
@@ -422,7 +434,9 @@ function NotStarted({ project, approved, refused }: {
             : "Check What runs before you start."}
         </Alert>
       ) : null}
-      {startError ? <Alert status="error" title="Couldn’t start the dev server">{startError}</Alert> : null}
+      {startError ? (
+        <Alert status="error" title={isStatic ? "Couldn’t serve this folder" : "Couldn’t start the dev server"}>{startError}</Alert>
+      ) : null}
     </div>
   );
 }

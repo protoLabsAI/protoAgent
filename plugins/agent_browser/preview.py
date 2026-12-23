@@ -11,6 +11,11 @@ running dev server in the SAME agent_browser session the Browser panel already s
   script and recognises Vite and Next.js (the two stacks the step-1 proof measured). The
   package manager follows the lockfile; the URL starts as the framework default (or the
   script's ``--port``) and is replaced by the first local URL the server prints.
+* **Plain HTML folder.** With no usable dev script but an ``index.html`` at the root, the
+  command is :data:`STATIC`: the built-in ``static_server`` serves the folder on 127.0.0.1
+  (no process is spawned). It needs the same Start / approval; the revision binds the
+  project, its root, index.html's presence and the package.json bytes (if any), so a dev
+  script added since the OK is a 409.
 * **Approval.** :meth:`PreviewManager.start` accepts the operator's interrupt answer or
   the console's confirmation of the current command and package revision. A denial (or
   no answer) leaves nothing running. The tool raises the card the same
@@ -93,7 +98,7 @@ _LOCAL_URL_RE = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\
 
 @dataclass(frozen=True)
 class DevCommand:
-    framework: str           # "vite" | "next"
+    framework: str           # "vite" | "next" | "static"
     argv: tuple[str, ...]    # e.g. ("npm", "run", "dev")
     script: str              # the package.json dev script, verbatim
     url: str                 # the expected URL until the server prints its own
@@ -112,16 +117,35 @@ def _framework(script: str) -> str | None:
     return None
 
 
+# A plain HTML folder: served by the built-in static_server, never a spawned process.
+STATIC = "static"
+STATIC_COMMAND = DevCommand(STATIC, ("serve", "."), "index.html", "http://127.0.0.1/")
+
+
+def _has_index(root) -> bool:
+    """The project root holds a regular ``index.html`` (not a link out of the folder)."""
+    index = Path(root) / "index.html"
+    try:
+        return index.is_file() and not index.is_symlink()
+    except OSError:
+        return False
+
+
 def detect_dev_command(root) -> tuple[DevCommand | None, str]:
-    """``(command, note)`` for the project at ``root``; ``note`` says why there is none."""
+    """``(command, note)`` for the project at ``root``; ``note`` says why there is none.
+    A usable dev script wins; failing that, a root ``index.html`` is served as plain files."""
     pkg = Path(root) / "package.json"
     try:
         data = json.loads(pkg.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return None, "the project has no package.json"
+        cmd, note = None, "the project has no package.json"
     except (OSError, ValueError) as exc:
-        return None, f"package.json is unreadable: {exc}"
-    return _dev_command(root, data)
+        cmd, note = None, f"package.json is unreadable: {exc}"
+    else:
+        cmd, note = _dev_command(root, data)
+    if cmd is None and _has_index(root):
+        return STATIC_COMMAND, ""
+    return cmd, note
 
 
 def _dev_command(root, data) -> tuple[DevCommand | None, str]:
@@ -165,6 +189,8 @@ def _console_command(project: str) -> tuple[Path, DevCommand, str, dict[str, str
         raise LookupError(f"unknown or missing project {project!r}")
     if not proj.write:
         raise PermissionError(f"project {project!r} is read-only")
+    raw: bytes | None = None
+    data = None
     try:
         target = registry.resolve(project, "package.json")
         with pinned_directory(target.parent) as parent:
@@ -172,8 +198,19 @@ def _console_command(project: str) -> tuple[Path, DevCommand, str, dict[str, str
                 raw = fh.read()
         data = json.loads(raw.decode("utf-8"))
         cmd, note = _dev_command(proj.root, data)
+    except FileNotFoundError:
+        cmd, note = None, "the project has no package.json"
     except (OSError, ValueError, RuntimeError) as exc:
-        raise ValueError("cannot read the project's package.json") from exc
+        cmd, note = None, "cannot read the project's package.json"
+        if not _has_index(proj.root):
+            raise ValueError(note) from exc
+    if cmd is None and _has_index(proj.root):
+        # A plain HTML folder. The approval binds the folder: the project, its root, the
+        # presence of index.html and whatever package.json held (a dev script added since
+        # the OK changes the revision, so Start is refused and the card comes back).
+        revision = hashlib.sha256(b"static\0" + project.encode() + b"\0" + os.fsencode(proj.root)
+                                  + b"\0index.html\0" + (raw if raw is not None else b"\0no-package")).hexdigest()
+        return proj.root, STATIC_COMMAND, revision, {}
     if cmd is None:
         raise ValueError(note)
     # A project switch or a reconfigured root invalidates even a byte-identical package.
@@ -202,6 +239,12 @@ def _spawn(argv, cwd):
     env = scrub_agent_env(child_env(), passthrough=passthrough)
     return popen_tree(list(argv), cwd=str(cwd), env=env, stdout=subprocess.PIPE,
                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, bufsize=1)
+
+
+def _serve_static(root):
+    from .static_server import serve
+
+    return serve(root)
 
 
 def _kill_tree(proc, grace_s: float = 5.0) -> None:
@@ -273,9 +316,11 @@ class PreviewManager:
     """One preview session per instance: the bound project, its (approved) dev server and
     the device preset. Thread-safe — the routes, the tools and the shutdown hook all touch it."""
 
-    def __init__(self, *, spawn=_spawn, kill=_kill_tree, resolve_root=_default_project_root):
+    def __init__(self, *, spawn=_spawn, kill=_kill_tree, resolve_root=_default_project_root,
+                 serve_static=_serve_static):
         self._spawn = spawn
         self._kill = kill
+        self._serve_static = serve_static
         self._resolve_root = resolve_root
         self._lock = threading.RLock()
         self.project = ""
@@ -388,6 +433,17 @@ class PreviewManager:
             if srv is not None and srv.running() and srv.project == project:
                 return srv
             self._stop_locked()
+            if command.framework == STATIC:
+                # The built-in folder server: listening (on 127.0.0.1) once it returns.
+                proc = self._serve_static(root)
+                srv = DevServer(project, str(root), command, proc, proc.url,
+                                approved_revision=revision or "", approved_scripts={})
+                srv.log.append(f"Serving {root} at {proc.url}")
+                srv.url_seen.set()
+                self._server = srv
+                log.warning("[agent_browser] preview: operator approved serving %s as plain files at %s",
+                            root, proc.url)
+                return srv
             proc = self._spawn(command.argv, root)
             srv = DevServer(project, str(root), command, proc, command.url,
                             approved_revision=revision or "", approved_scripts=dict(scripts or {}))
@@ -438,7 +494,10 @@ class PreviewManager:
         if srv is None:
             return False
         was_running = srv.running()
-        self._kill(srv.proc)
+        if srv.command.framework == STATIC:
+            srv.proc.stop()  # closes the listening socket: the port is free again
+        else:
+            self._kill(srv.proc)
         if was_running:
             log.info("[agent_browser] preview: stopped dev server for %r", srv.project)
         return was_running
@@ -504,6 +563,19 @@ MANAGER = PreviewManager()
 # ── the approval card ───────────────────────────────────────────────────────────
 
 def approval_card(project: str, root, command: DevCommand) -> dict:
+    if command.framework == STATIC:
+        return {
+            "kind": "approval",
+            "type": "agent_browser_preview_dev_server",
+            "title": "Serve this folder for Preview?",
+            "description": f"Serves {project} as plain files, on this computer only",
+            "detail": f"Project: {project}\nDirectory: {root}\nServes the folder's files on 127.0.0.1 "
+                      "(no dotfiles or secrets), reloading the page when a file changes.",
+            "project": project,
+            "options": [{"label": "Serve this folder", "value": "approve", "primary": True},
+                        {"label": "Don't start", "value": "deny"}],
+            "session_allow": False,
+        }
     return {
         "kind": "approval",
         "type": "agent_browser_preview_dev_server",
@@ -577,7 +649,8 @@ def build_preview_tools(cfg: dict | None, *, manager: PreviewManager | None = No
     @tool
     async def browser_preview_start(project: str = "", *, state: Annotated[Any, InjectedState] = None) -> str:
         """Show a project's running app in the Browser panel / Code-pane Preview. Starts its dev
-        server (package.json `dev` script, Vite or Next.js) ONLY after the operator approves.
+        server (package.json `dev` script, Vite or Next.js) — or, for a plain HTML folder with
+        an index.html, a built-in local file server — ONLY after the operator approves.
         `project`: a registered project name; blank = the project open in the Code pane."""
         name, root, cmd, note = await asyncio.to_thread(mgr.resolve, project)
         if cmd is None:
