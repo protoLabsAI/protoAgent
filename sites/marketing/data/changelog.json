@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.273.1",
+    "date": "2026-12-23",
+    "changes": [
+      "The Linux autostart tests pass on Windows and now run on the Windows PR lane (#6053).",
+      "Opening a finished workflow run no longer fetches it twice (#6054).",
+      "Completed turns show only their own decision cards (#6056).",
+      "Decision reminders appear on the first unrelated operator turn (#6055)."
+    ]
+  },
+  {
     "version": "v0.273.0",
     "date": "2026-12-23",
     "changes": [

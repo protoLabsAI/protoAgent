@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.273.1] - 2026-12-23
+
+### Fixed
+- **The Linux autostart tests pass on Windows and now run on the Windows PR lane (#6053).** Two systemd-unit tests in `tests/test_autostart.py` failed only in the nightly Windows run: the Windows home directory and `python.exe` path ended up in text the tests expected to look like Linux. The tests now use a fixed Linux home and interpreter path, and the file carries the `platform_sensitive` mark, so PR runs on Windows include these tests. Test-only change: the systemd unit autostart writes on Linux is unchanged. Follows #6034.
+
+- **Opening a finished workflow run no longer fetches it twice (#6054).** Studio now refreshes history and pending approvals without risking a second request that could replace the timeline or canvas with an error.
+
+- **Completed turns show only their own decision cards (#6056).** On Windows, two
+  turns could share a clock tick, causing an earlier question to reappear
+  in the next reply. Chat and A2A now identify new questions by insertion order.
+
+- **Decision reminders appear on the first unrelated operator turn (#6055).** An open
+  question could miss its reminder on Windows when the next turn started on
+  the same clock tick. Reminders now use the order in which decisions were saved.
+
 ## [0.273.0] - 2026-12-23
 
 ### Added
