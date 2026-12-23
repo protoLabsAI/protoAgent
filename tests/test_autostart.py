@@ -338,6 +338,7 @@ def test_task_xml_escapes_user_input():
     assert root.find("t:Actions/t:Exec/t:WorkingDirectory", _TASK_NS).text == "C:\\a&b"
 
 
+@pytest.mark.platform_sensitive
 def test_windows_launcher_sets_env_logs_and_runs_the_server_module(tmp_path):
     """Run the generated launcher against a stub ``server`` package: it must
     set AGENT_NAME/PYTHONPATH, pass --port, and redirect output to the logs."""
