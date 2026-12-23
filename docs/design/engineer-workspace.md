@@ -196,6 +196,90 @@ selected uses an accent border, focus the standard ring, so the two never look t
 **Use this** sends a normal message (keep this one, remove the others) with its own Undo; it is
 hidden on "Original". The row wraps so Send never leaves the column.
 
+### 4.9 Text edit in Preview
+
+**Status:** approved on 2026-12-23 by Claude Code on Josh's behalf, after rendering the states at 360px, about 700px and full width in light and dark. The editable unit was revised the same day after testing v0.273.1 on a real Next.js app. The backend is merged (protoAgent #6063); where this section states a server rule, #6063 already enforces it and the interface must not weaken it. This section replaces the earlier text-edit proposal and removes double-click text edit from §8, Out of scope. It adds no tab, chat UI, message or agent turn. The edit is the operator's own save. All existing workspace behaviour stays unchanged outside this flow.
+
+#### Entry and picks
+
+Text editing is available only while Pick is on. The unit of editing is one **text run**: one DOM text node. Double-click a run to edit that run. Press F2 on the outlined element, or use **Edit text** beside **Parent** and **Child** on touch, to edit the element's first editable run. An element with mixed children, such as `To get started, edit the <code>page.tsx</code> file.`, is editable one run at a time. The hint reads: “Double-click text or F2 to edit.” With Pick off, the page owns its double-clicks and keys.
+
+A double-click leaves the numbered picks exactly as they were before its first click, including their order. Resolve the gesture before committing a single-click pick change, or restore the pre-gesture selection without announcing transient picks. F2 and Edit text also leave picks unchanged. Editing does not require adding the target as a pick. Keep Pick on, but suspend page picking while the editor is open. A second edit cannot replace an open draft.
+
+#### Eligibility and source text
+
+Show “Checking source…” while the server resolves the run. The field holds the exact text of that run's source literal, with source entities and string escapes decoded, not text reconstructed from the rendered page. Sibling elements, `{" "}` spacers and the whitespace JSX trims or collapses around the run are not in the field and stay exactly as they were.
+
+A run is one line of text: it renders as one text node, and a line break typed into JSX text would render as a space, not as typed. So Enter saves, there is no Shift+Enter, and pasted line breaks are refused with “Enter one line of text.” An empty run is refused with “Enter some text. To remove it, Ask Engineer.”
+
+Allow a run that is JSX text or a plain string child that the server can match to exactly one literal in one place. Mixed children are not a reason to refuse; refuse only when the run itself is not one literal, or cannot be matched to exactly one place. An approximate line is not enough to write: resolve it again. If resolution remains uncertain, refuse rather than guess. Apply the same rules to Vite and Next.js, including client and server components.
+
+A run that is only whitespace is never editable. It is not counted in “Text N of M”, and Tab, **Previous text** and **Next text** skip it. Empty text is refused.
+
+A refusal says **“Can't edit this text here.”** followed by the reason text the server returns, shown as sent. The interface keeps no second copy of these sentences. The server's reasons are: variable, data, translation, component, ambiguous, repeated (the edit would change every copy), outside the project, read-only, and no longer matches. If a response carries no reason text, show only the heading.
+
+If F2 or Edit text finds no editable run in the element, the refusal names the first run's reason.
+
+Actions: **Ask Engineer** and **Cancel**. Ask Engineer adds this element once to the existing composer's numbered picks, preserves all other picks and message text, opens Chat on phones, and focuses the existing message box. It does not send a message. Cancel leaves picks unchanged.
+
+#### Editor and placement
+
+Use a small, nonmodal console overlay: **Edit text · Heading**, the project-relative file and line, the run row (“Text 1 of 3” with **Previous text** and **Next text**) only when the element has more than one editable run (with one editable run the row is hidden, so there is never a “Text 1 of 1”), a labelled **Text** textarea, a status line, then **Save** and **Cancel**. Reuse the existing Textarea, Button and Alert components. Do not use EditableText's blur-to-commit behaviour. This replaces the old proposal's gap 11; no library extension is needed.
+
+Keep the Pick outline around the element, and mark the run being edited with the same accent underline as a hover, covering only that run, never its siblings. The editor uses the same surfaces, border, focus ring and type as the workspace, not the page's styles. Its controls stay at console scale even when the streamed image is scaled. The field uses the existing 16px type step. It soft-wraps long text, grows to six visible lines, then scrolls internally; wrapping never inserts a line break. Wrap long file names and unbroken text; never truncate a refusal or move actions offscreen.
+
+At about 700px beside chat and at full width, use a preferred width of the existing narrow measure, limited to the available Preview width. Start below the target, flip above when needed, and clamp both edges to the visible Preview pane. Anchor to the run's bounds, not the whole element. A tiny run anchors the whole panel, not a tiny input. Its focus indicator is drawn outside the run with an outward offset, so the ring surrounds the character instead of covering it (WCAG 2.4.7); this changes only the indicator, never the editable unit. Convert streamed run bounds into console coordinates before placement. Reposition on stream scroll, scale, pane resize and keyboard appearance. If the target is offscreen or there is no clear space, dock the same panel at the bottom of Preview with its file label intact.
+
+At 360px (phones), place the panel below the text being edited when there is room, otherwise above it. If neither fits, scroll the page so the text shows next to the panel. Only if it still cannot fit may the panel cover the text. The panel always stays inside the visible Preview area, below the toolbar and the Pick hint bar, and above the virtual keyboard; it never covers the hint bar. Its title, file line and run row stay fixed at the top; the field, status and actions scroll inside the panel, so the actions are always reachable. All touch actions have at least 44×44px targets, including Save, Cancel, Ask Engineer and Undo. Use existing light and dark tokens; add no colours or component variants.
+
+#### Input, focus and navigation
+
+On entry, remember the invoking control or outlined element, focus the field, and select its contents once. Do not reselect on a resize, theme change or conflict. F2 is advertised with an accessible shortcut description.
+
+Enter or Save requests one save. Enter during IME composition, including its confirmation key event, never submits. Esc or Cancel closes without writing; Esc during composition belongs to the input method. Clicking away never commits or closes the draft.
+
+Tab and Shift+Tab in the field move the editor to the element's next or previous editable run while the field is unchanged, announcing “Text 2 of 3” and selecting the new run's text. Runs that would be refused, and runs that are only whitespace, are skipped. **Previous text** and **Next text** move the same way and are disabled at the first and last run. Past the last run, Tab goes on to Save; past the first, Shift+Tab leaves to the previous workspace control. Once the field has a change, Tab follows the normal order (Text, Save, Cancel, then the workspace) so a typed draft is never discarded by moving to another run. This is not a modal focus trap.
+
+**An open edit never locks the chat or the Code pane tabs.** Send, the turn's Undo and Redo, and Undo to here stay usable while an edit is open. File, Diff and Preview stay usable too: Open in Code already leaves the edit waiting, so the edit survives any tab switch, and coming back to Preview shows the panel with the typed text, without selecting or changing it. The phone's Chat/Workspace switch behaves the same way.
+
+If the file changes while the edit is open (an agent turn, a Code save, a formatter), the edit stays open and keeps the text; Save then shows the file conflict state. If the element is gone after a reload, the panel keeps the typed text with the warning “That element is no longer on the page.” and the actions **Copy text** and **Cancel**.
+
+Lock only the controls that would close or hide the editor inside Preview: turning Pick off, Compare, Use this, and Back to message on a phone. Locked controls stay focusable and visible. Each one's accessible description is the static text “Save or Cancel this text edit first.” (referenced with `aria-describedby`, available on focus, not only in a tooltip; WCAG 1.3.1), and activating one also announces it in the live status region.
+
+After save, unchanged text or cancellation, restore focus to the entry point. If that target no longer exists, focus Pick. Do not move focus to Undo or create a chat turn. On refusal, focus the refusal heading, with Ask Engineer next. Errors use the existing live status region and keep focus in the editor unless the operator activates another control.
+
+#### Saving and safety
+
+The browser sends an opaque element/edit handle, the revision read when the edit opened, and the new text. It never chooses a path or source span to write. The server re-resolves the target, re-reads the file, checks project boundaries and literal eligibility, and saves through the existing revision-checked save. The server compares the revision at the moment it writes, as one step with the write, not only when Save is pressed; a change that lands while Saving is shown still refuses (409) and the panel returns to the file conflict state with the typed text kept. A changed file or an unsaved Code draft of that file refuses the save. Do not merge, overwrite, clear the Code draft, or retry against a newer revision automatically.
+
+Encode the new value as text in its source context. Braces, angle brackets, ampersands and quotes must render as typed, never become code or markup. Only the resolved literal changes; do not reformat the surrounding file. An unchanged value produces no write and announces “Text unchanged.”
+
+Use these states and copy:
+
+| State | Copy | Actions |
+|---|---|---|
+| Checking | “Checking source…” | Cancel |
+| Editing | “Enter to save · Esc to cancel.” | Save, Cancel |
+| Saving | “Saving…” | Disable Save and Cancel until the result; prevent duplicate requests |
+| Failed | “Couldn't save. Your text is kept.” | Retry, Cancel |
+| File conflict | “Hero.tsx changed after editing started. Your text is kept. Nothing was overwritten.” | Open in Code, Cancel |
+| Unsaved Code draft | “Hero.tsx has unsaved changes in Code. Your text is kept. Nothing was overwritten.” | Open in Code, Cancel |
+| Element gone | “That element is no longer on the page.” | Copy text, Cancel |
+| Refused | “Can't edit this text here.” + the server's reason text | Ask Engineer, Cancel |
+| Saved | “Text updated · Hero.tsx” | One Undo in the Preview bar |
+
+Conflict states keep the typed text selectable and editable, but do not offer a stale Save or Retry. Open in Code retains the Preview draft. After resolving the file or Code draft, cancel and start a fresh edit to obtain a new revision. Retry is only for a confirmed failed write; for an uncertain response, check the original operation's result before attempting another write.
+
+#### Result and Undo
+
+After a successful save, refresh Preview and show the file in the existing Diff as **You · Preview text edit**. Show **Undo** in the Preview bar, labelled accessibly “Undo text edit in Hero.tsx”. It restores only the preceding text edit. Keep it until the next successful text edit; opening or cancelling another editor does not consume it. Hide or disable it while a save is in flight. No Redo, agent message or new history surface is added.
+
+Undo uses the same server-side revision and unsaved-draft checks. The Undo record holds the revision that the save wrote; the server compares it with the file's current revision when it writes, as one step. Restore the old literal only if the file has not changed since the saved edit (no agent turn, Code save, formatter or other writer since) and Code has no unsaved draft. Otherwise keep the file and show “Can't undo: Hero.tsx changed after this text edit.” or “Can't undo: Hero.tsx has unsaved changes in Code.” Offer Open in Diff; never merge or overwrite. Success announces “Text edit undone · Hero.tsx” and removes this Undo. If its button disappears while focused, focus Pick.
+
+#### Acceptance coverage
+
+Show checking, editing, moving between runs of a mixed-children heading, an element with one editable run (no run row), saving, a refusal with server reason text, failed save, both conflicts, a change that lands while saving, element gone, chat and tabs usable during an edit, the four locked controls, saved, successful Undo and refused Undo after a later agent turn at 360px, about 700px beside chat and full width, in light and dark. Exercise tiny runs, edge targets, scaled frames, long text, refused empty text, refused pasted line breaks, untouched `{" "}` spacers and surrounding whitespace, and virtual-keyboard placement. Use the Next.js starter heading as a test case: each run edits alone and `<code>page.tsx</code>` is unchanged. Verify pointer, F2 and touch entry; Tab between runs; unchanged picks after double-click; blur retention; IME; focus return; and special characters rendered as text. Verify Vite and Next.js client/server components through real source resolution, save and Undo tests. Prototype responses are simulations, not proof of backend correctness.
+
 ### 4.10 Area pick
 
 For "this part of the page" when no single element fits. Pick's visual language, no new component.
@@ -324,8 +408,8 @@ before/after; touch Area mode draws while two fingers scroll; plain HTML folder 
 The chat is protoAgent's existing chat, extended, not duplicated (see the note at the top).
 
 ## 8. Out of scope
-iPhone simulator, freeform canvas, voice notes, drawing markup on the page, CSS property editor,
-double-click text edit (plan step 5, specified later).
+iPhone simulator, freeform canvas, voice notes, drawing markup on the page, CSS property editor.
+Text edit in Preview is now in scope; see §4.9.
 
 ## 9. Build notes for cards
 

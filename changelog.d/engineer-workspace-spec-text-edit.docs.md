@@ -1,0 +1,1 @@
+- **Engineer workspace design spec: new §4.9 Text edit in Preview; text edit is no longer out of scope (§8).**
