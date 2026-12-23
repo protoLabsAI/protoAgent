@@ -22,6 +22,12 @@ import pytest
 
 from infra import autostart
 
+# Every test here renders or installs an OS-specific autostart artifact (plist,
+# systemd unit, Task Scheduler XML), several of them for an OS other than the
+# host's; the Windows PR lane runs them so a host-path leak shows up there, not
+# only in the nightly full suite.
+pytestmark = pytest.mark.platform_sensitive
+
 
 @pytest.fixture(autouse=True)
 def _not_desktop_or_fleet(monkeypatch):
@@ -182,8 +188,21 @@ def fake_repo(monkeypatch, tmp_path):
     return repo
 
 
+_POSIX_HOME = "/home/tester"
+
+
 @pytest.fixture
-def linux(monkeypatch, tmp_path, fake_repo):
+def posix_home(monkeypatch):
+    """A Linux home for the systemd tests, whatever the host. `~` expands via
+    HOME (posixpath) or USERPROFILE (ntpath); without this a Windows host puts
+    `C:\\Users\\...` into the unit's PATH, which a Linux install never would."""
+    monkeypatch.setenv("HOME", _POSIX_HOME)
+    monkeypatch.setenv("USERPROFILE", _POSIX_HOME)
+    return _POSIX_HOME
+
+
+@pytest.fixture
+def linux(monkeypatch, tmp_path, fake_repo, posix_home):
     monkeypatch.setattr(autostart.platform, "system", lambda: "Linux")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     fake = _FakeRun()
@@ -216,7 +235,7 @@ def test_supported_on_all_three_platforms(monkeypatch):
     assert ok is False and "FreeBSD" in reason
 
 
-def test_systemd_unit_mirrors_the_plist():
+def test_systemd_unit_mirrors_the_plist(posix_home):
     unit = _unit()
     service = unit["Service"]
     assert service["ExecStart"] == '"/repo/.venv/bin/python" "-m" "server" "--port" "7870"'
@@ -230,6 +249,10 @@ def test_systemd_unit_mirrors_the_plist():
     )
     assert 'Environment="AGENT_NAME=protoagent"' in text
     assert f'Environment="PATH={autostart._systemd_path()}"' in text
+    assert (
+        'Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:'
+        '/home/tester/.local/bin:/home/tester/.cargo/bin:/home/linuxbrew/.linuxbrew/bin"'
+    ) in text
     assert 'Environment="PYTHONPATH=/repo"' in text
 
 
@@ -256,14 +279,20 @@ def test_systemd_unit_escapes_hostile_agent_names():
     assert '"/opt/my $$py/python"' in text
 
 
-def test_linux_install_writes_the_unit_and_enables_it(linux, tmp_path, fake_repo):
+def test_linux_install_writes_the_unit_and_enables_it(monkeypatch, linux, tmp_path, fake_repo):
+    # A Linux interpreter path: on a Windows host sys.executable is
+    # `D:\...\python.exe`, whose backslashes the unit's C-style quoting doubles.
+    python = "/home/tester/.venv/bin/python"
+    monkeypatch.setattr(sys, "executable", python)
     ok, message = autostart.install_autostart("protoagent", port=7870)
 
     assert ok is True, message
     unit_path = tmp_path / "xdg" / "systemd" / "user" / "ai.protolabs.protoagent.service"
     text = unit_path.read_text()
-    assert f'"{sys.executable}" "-m" "server" "--port" "7870"' in text  # captured at install
+    assert f'"{python}" "-m" "server" "--port" "7870"' in text  # captured at install
     assert f"append:{fake_repo / 'logs' / 'autostart.out.log'}" in text
+    assert f"append:{fake_repo / 'logs' / 'autostart.err.log'}" in text
+    assert f"{_POSIX_HOME}/.local/bin" in text
     assert linux.calls == [
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "enable", "ai.protolabs.protoagent.service"],
