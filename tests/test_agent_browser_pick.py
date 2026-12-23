@@ -7,9 +7,11 @@ import base64
 import importlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -56,6 +58,10 @@ class Chrome:
         self.clicks = []
         self.capture_error = None
         self.on_reload = lambda: None
+        self.in_gap = lambda: None   # after the load event, before the HMR socket opens
+        self.after_hmr = lambda: None  # just after the HMR socket opens
+        self.hmr = "vite-hmr"
+        self.calls = []
         self.located = []
         self.origin = ORIGIN
 
@@ -77,6 +83,7 @@ class Chrome:
     async def send(self, raw):
         message = json.loads(raw)
         cmd, params = message["method"], message["params"]
+        self.calls.append(cmd)
         result = {}
         if cmd == "Debugger.enable":
             self.script()
@@ -104,6 +111,15 @@ class Chrome:
             self.emit("Page.frameNavigated", frame={"id": "main"})
             self.script()
             self.emit("Page.loadEventFired")
+            self.in_gap()
+            # The page's Vite client connects its HMR socket (plus an unrelated app socket).
+            self.emit("Network.webSocketCreated", requestId="app", url="ws://localhost:5173/chat")
+            self.emit("Network.webSocketHandshakeResponseReceived", requestId="app",
+                      response={"status": 101, "headers": {}})
+            self.emit("Network.webSocketCreated", requestId=f"hmr{self.reloads}", url="ws://localhost:5173/?token=t")
+            self.emit("Network.webSocketHandshakeResponseReceived", requestId=f"hmr{self.reloads}",
+                      response={"status": 101, "headers": {"Sec-WebSocket-Protocol": self.hmr}})
+            self.after_hmr()
         elif cmd == "Input.dispatchMouseEvent":
             self.clicks.append(params["type"])
         self.messages.put_nowait(json.dumps({"id": message["id"], "result": result}))
@@ -227,6 +243,7 @@ async def test_uncertain_location_reloads_once_then_requires_both_checks_and_sam
     if reload_case == "wrong_tag":
         current = current.replace("<a ", "<abbr ")
     page.path.write_bytes(current.encode())
+    os.utime(page.path, (1_700_000_000, 1_700_000_000))  # stale before the pick
 
     def reload():
         page.chrome.loaded = None if reload_case == "no_snapshot" else current
@@ -240,6 +257,151 @@ async def test_uncertain_location_reloads_once_then_requires_both_checks_and_sam
         assert (result["original_handle"], result["cursor"]["handle"]) == ("page-0", "page-1")
         assert result["cursor"]["page"] == "/docs?x=1"   # where it was picked: a flip reveals it only there
     assert result["line_status"] == ("exact" if reload_case == "fresh" else "approximate")
+
+
+def _gap_reload(page, writes: int):
+    """An approximate pick whose reload serves the file as it is on disk, with ``writes``
+    project writes landing after the reload is sent and before the HMR socket opens."""
+    page.path.write_bytes(SOURCE.replace('href="#"', 'href="/v1"').encode())   # stale snapshot
+    os.utime(page.path, (1_700_000_000, 1_700_000_000))
+
+    def reload():
+        page.chrome.loaded = page.path.read_text()
+
+    def gap():
+        for n in range(writes):
+            page.path.write_bytes(SOURCE.replace('href="#"', f'href="/v{n + 2}"').encode())
+            page.manager.on_fs_changed({"data": {"project": "app", "paths": ["src/App.jsx"], "source": "agent"}})
+
+    page.chrome.on_reload, page.chrome.in_gap = reload, gap
+
+
+@pytest.mark.parametrize("writes", [0, 1, 3])
+async def test_write_between_reload_and_hmr_connect_reloads_exactly_once_more(page, session, writes):
+    _gap_reload(page, writes)
+    result = await session.pick(20, 15)
+    newest = page.path.read_text()
+    # A write the dev server saw with no HMR client listening is never replayed: only one
+    # more reload shows it. No write, no extra reload; several, still one (never a loop).
+    assert page.chrome.reloads == (2 if writes else 1)
+    assert page.chrome.calls.count("Page.reload") == page.chrome.reloads
+    assert page.chrome.loaded == newest
+    assert result["reloaded"] and result["line_status"] == "exact"
+    assert page.chrome.calls.count("Network.enable") == page.chrome.calls.count("Network.disable") == 1
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("when", ["in_gap", "100ms_before"])
+async def test_editor_save_reaches_vite_page_without_fs_changed(page, session, when, monkeypatch):
+    _gap_reload(page, 0)
+    cached = page.path.read_text()
+    newest = cached.replace("first", "updated")
+
+    def save():
+        temp = page.path.with_suffix(".tmp")
+        temp.write_bytes(newest.encode())
+        temp.replace(page.path)
+
+    def reload():
+        # The watcher hasn't invalidated the old module for the first request.
+        page.chrome.loaded = cached if page.chrome.reloads == 1 else page.path.read_text()
+
+    page.chrome.on_reload = reload
+    if when == "100ms_before":
+        save()
+        stamp = page.path.stat().st_mtime_ns
+        real, start = time.time_ns, time.time_ns()
+        # The mark is taken 100 ms after the save; the wall clock still advances.
+        monkeypatch.setattr(time, "time_ns", lambda: stamp + 100_000_000 + real() - start)
+    else:
+        page.chrome.in_gap = lambda: page.chrome.reloads == 1 and save()
+    await session.pick(20, 15)
+    assert (page.chrome.reloads, page.chrome.loaded) == (2, newest)
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("navigated", [False, True])
+async def test_save_in_another_vite_module_only_retries_on_same_page(page, session, navigated):
+    _gap_reload(page, 0)
+    module = page.path.with_name("label.js")
+    module.write_text("export default 'old'")
+    os.utime(module, (1_700_000_000, 1_700_000_000))
+
+    def gap():
+        if page.chrome.reloads == 1:
+            page.chrome.emit("Debugger.scriptParsed", url=ORIGIN + "/src/label.js?t=123")
+            module.write_text("export default 'new'")
+            if navigated:
+                page.chrome.emit("Page.frameNavigated", frame={"id": "main"})
+                page.chrome.emit("Page.loadEventFired")
+                page.manager.on_fs_changed({"data": {"project": "app", "paths": ["src/label.js"]}})
+
+    page.chrome.in_gap = gap
+    await session.pick(20, 15)
+    assert page.chrome.reloads == (1 if navigated else 2)
+
+
+@pytest.mark.platform_sensitive
+async def test_retry_waits_for_dev_server_to_serve_a_write_just_after_hmr_connect(page, session):
+    """Real console trace: the write lands ~15 ms after the HMR socket opened and the retry
+    went out ~37 ms later, before Vite invalidated the module, so it loaded the old code."""
+    _gap_reload(page, 0)
+    cached = page.path.read_text()
+    newest = cached.replace("first", "updated")
+    written = []
+
+    def reload():
+        # The fake dev server keeps serving the OLD module until 150 ms after the write.
+        fresh = written and time.monotonic() - written[0] >= 0.15
+        page.chrome.loaded = page.path.read_text() if fresh else cached
+
+    def write():
+        if page.chrome.reloads == 1:
+            page.path.write_text(newest)
+            written.append(time.monotonic())
+
+    page.chrome.on_reload, page.chrome.after_hmr = reload, write
+    await session.pick(20, 15)
+    assert (page.chrome.reloads, page.chrome.loaded) == (2, newest)
+
+
+async def test_pick_without_recent_write_never_polls_before_returning(page, session, monkeypatch):
+    _gap_reload(page, 0)
+    checks = []
+    real = pick._recent_source
+    monkeypatch.setattr(pick, "_recent_source", lambda *a: checks.append(a) or real(*a))
+    await session.pick(20, 15)
+    assert page.chrome.reloads == 1 and len(checks) == 1   # one decision, no settle polling
+
+
+async def test_unrecognized_hmr_socket_waits_out_the_bound_then_keeps_the_pick(page, session, monkeypatch):
+    # No vite-hmr socket ever opens: the load still counts, the wait stays bounded.
+    real = asyncio.wait_for
+
+    async def short(aw, timeout):
+        return await real(aw, min(timeout, 0.2))
+
+    monkeypatch.setattr(pick.asyncio, "wait_for", short)
+    page.chrome.hmr = "other"
+    _gap_reload(page, 1)
+    result = await session.pick(20, 15)
+    assert result["reloaded"] and page.chrome.reloads == 2   # the write still counts after the bound
+    assert page.chrome.loaded == page.path.read_text()
+
+
+async def test_exact_pick_never_reloads_or_watches_the_network(page, session):
+    page.manager.on_fs_changed({"data": {"project": "app", "paths": ["src/App.jsx"], "source": "agent"}})
+    result = await session.pick(20, 15)
+    assert result["line_status"] == "exact" and not result["reloaded"]
+    assert "Page.reload" not in page.chrome.calls and "Network.enable" not in page.chrome.calls
+
+
+def test_hmr_socket_signal_per_framework():
+    assert pick._hmr_socket("vite", "ws://localhost:24678/", "vite-hmr")
+    assert not pick._hmr_socket("vite", "ws://localhost:5173/", "")
+    assert pick._hmr_socket("next", "ws://localhost:3000/_next/webpack-hmr?id=x", "")
+    assert not pick._hmr_socket("next", "ws://localhost:3000/chat", "vite-hmr")
+    assert not pick._hmr_socket("astro", "ws://localhost:4321/", "vite-hmr")
 
 
 async def test_library_fiber_climbs_to_project_jsx_and_reconnect_keeps_number(page, session):

@@ -14,8 +14,12 @@ import math
 import os
 import re
 import secrets
+import time
 import urllib.request
+from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote, urljoin, urlsplit
@@ -310,24 +314,31 @@ _RESOLVERS: dict[str, type] = {"vite": ViteResolver}
 FETCHED_MAP = "data:application/json;x-fetched;base64,"
 
 
-def _read_project(root: Path, relative: str) -> tuple[str, int] | None:
-    """Fenced read of a project-relative source: (text, mtime_ns), or None if refused."""
+@contextmanager
+def _project_file(root: Path, relative: str):
+    """Use the same project fence for source reads and reload timestamp checks."""
     from tools.code_workspace import hidden, pinned_directory
     from tools.fs_view import open_regular
 
     path = Path(relative)
     if (not path.name or path.is_absolute() or path.anchor or ".." in path.parts or hidden(relative)
             or "\\" in relative or "node_modules" in path.parts):
-        return None
+        raise ValueError("Not a project source")
     target = root / path
+    # Refuse links at every level, including aliases of hidden or external files.
+    with pinned_directory(target.parent) as fd:
+        if fd is None and target.resolve(strict=True) != target:
+            raise ValueError("Not a project source")
+        with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
+            yield file
+
+
+def _read_project(root: Path, relative: str) -> tuple[str, int] | None:
+    """Fenced read of a project-relative source: (text, mtime_ns), or None if refused."""
     try:
-        # Refuse links at every level, including aliases of hidden or external files.
-        with pinned_directory(target.parent) as fd:
-            if fd is None and target.resolve(strict=True) != target:
-                return None
-            with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
-                mtime = os.fstat(file.fileno()).st_mtime_ns
-                data = file.read(_MAX_SOURCE + 1)
+        with _project_file(root, relative) as file:
+            mtime = os.fstat(file.fileno()).st_mtime_ns
+            data = file.read(_MAX_SOURCE + 1)
         if len(data) > _MAX_SOURCE:
             return None
         return data.decode("utf-8"), mtime
@@ -432,6 +443,45 @@ async def _design_match(tag, styles):
     return None
 
 
+def _hmr_socket(framework: str, url: str, protocols: str) -> bool:
+    """Is this WebSocket the dev server's HMR client? Vite's client opens it with the
+    ``vite-hmr`` subprotocol (on any host/port ``server.hmr`` names); Next.js (webpack
+    and Turbopack) connects to ``/_next/webpack-hmr``."""
+    if framework == "vite":
+        return "vite-hmr" in (p.strip() for p in protocols.split(","))
+    if framework == "next":
+        return urlsplit(url).path.endswith("/_next/webpack-hmr")
+    return False
+
+
+# A save can precede Page.reload while the dev server still serves its old module.
+_RELOAD_LOOKBACK_NS = 300_000_000
+_HMR_SETTLE_S = 0.05
+# Vite's watcher invalidates a module some time after the write: a retry sent sooner is
+# served the old code and its HMR socket opens too late for the update.
+_WRITE_SETTLE_NS = 300_000_000
+_SETTLE_POLL_S = 0.05
+_SETTLE_CAP_S = 2.0
+
+
+def _recent_source(root: Path, paths: Iterable[str | None], since_ns: int) -> bool:
+    """Editor and shell writes don't publish fs.changed. Check metadata only."""
+    seen = set()
+    for path in paths:
+        if not path or len(path) > 4096 or path in seen:
+            continue
+        if len(seen) >= 4096:  # bound filesystem work even for a large index map
+            break
+        seen.add(path)
+        try:
+            with _project_file(root, path) as file:
+                if os.fstat(file.fileno()).st_mtime_ns >= since_ns:
+                    return True
+        except (OSError, ValueError, RuntimeError):
+            continue  # missing, virtual or outside the project
+    return False
+
+
 class Picker:
     """One per CDP connection. The full script URL (including Vite's ?t=)
     identifies a compilation. Never collapse hot updates onto the old URL."""
@@ -440,27 +490,48 @@ class Picker:
         self.cdp = cdp
         self.manager = manager
         self.maps: dict[str, str] = {}
+        self._vite_scripts: set[str] = set()  # plain JS may have no source map
         self._map_bytes = 0
         self._origin = ""
         self._loaded = asyncio.Event()
         self._generation = 0
         self._fetch_maps = False
         self._fetches: set[asyncio.Task] = set()
+        # Set while a pick's own reload watches for the page's HMR client (the framework).
+        self._hmr_framework = ""
+        self._hmr = asyncio.Event()
+        self._sockets: dict[str, str] = {}
+        self._reloads_sent = 0
 
     def _event(self, method, params):
         if method == "Page.frameNavigated" and not params["frame"].get("parentId"):
             self.maps.clear()
+            self._vite_scripts.clear()
             self._map_bytes = 0
             self._generation += 1
             self._loaded.clear()
             self._fetches.clear()  # an in-flight fetch drops its result on the generation check
+            self._hmr.clear()      # only the new document's socket counts
+            self._sockets.clear()
         elif method == "Page.loadEventFired":
             self._loaded.set()
+        elif method == "Network.webSocketCreated":
+            if self._hmr_framework and len(self._sockets) < 64:
+                self._sockets[str(params.get("requestId"))] = str(params.get("url", ""))[:2048]
+        elif method == "Network.webSocketHandshakeResponseReceived":
+            url = self._sockets.pop(str(params.get("requestId")), None)
+            response = params.get("response") or {}
+            headers = {str(k).lower(): str(v) for k, v in (response.get("headers") or {}).items()}
+            if (url is not None and self._hmr_framework and response.get("status") == 101
+                    and _hmr_socket(self._hmr_framework, url, headers.get("sec-websocket-protocol", ""))):
+                self._hmr.set()
         elif method == "Debugger.scriptParsed":
             url = params.get("url", "")
             data = params.get("sourceMapURL", "")
             if not _project_module(url, self._origin):
                 return
+            if not self._fetch_maps and len(self._vite_scripts) < 512:
+                self._vite_scripts.add(url)
             if self._fetch_maps and data and not data.startswith("data:") and len(self._fetches) < 512:
                 task = asyncio.get_running_loop().create_task(
                     self._fetch_map(url, urljoin(url, data), self._generation))
@@ -495,6 +566,7 @@ class Picker:
             self.cdp.pick_event = None
             self._origin = ""
             self.maps.clear()
+            self._vite_scripts.clear()
             self._map_bytes = 0
             for task in self._fetches:
                 task.cancel()
@@ -522,6 +594,88 @@ class Picker:
         except Exception:
             await self.disable()
             raise
+
+    async def _reload(self, hmr: bool):
+        """Reload and wait for the load event (5 s, raising as before), then for the page's
+        HMR client to connect within the same 5 s. A timeout on that second wait is not
+        a failure: a page without HMR still loaded."""
+        loop = asyncio.get_running_loop()
+        self._loaded.clear()
+        self._hmr.clear()
+        self._sockets.clear()
+        deadline = loop.time() + 5
+        await self.cdp.call("Page.reload", ignoreCache=True)
+        self._reloads_sent += 1
+        await asyncio.wait_for(self._loaded.wait(), 5)
+        if hmr:
+            try:
+                await asyncio.wait_for(self._hmr.wait(), max(0.0, deadline - loop.time()))
+            except TimeoutError:
+                return
+            await asyncio.sleep(_HMR_SETTLE_S)
+            if self._fetches:  # Next.js maps may still be arriving after load
+                await asyncio.wait(set(self._fetches), timeout=max(0.0, deadline - loop.time()))
+
+    async def _reload_fresh(self, server, root: Path, picked: str | None) -> None:
+        """Retry once if a write could have missed the reloading page's HMR socket."""
+        framework = server.command.framework
+        generation = self._generation
+        version = server.change_version
+        hmr = False
+        if framework in ("vite", "next"):
+            try:
+                await self.cdp.call("Network.enable")
+                hmr = True
+            except RuntimeError:
+                pass  # without the signal: wait for the load event only, as before
+        self._hmr_framework = framework if hmr else ""
+        try:
+            if self._generation != generation or self.manager.server is not server or not server.running():
+                raise ValueError
+            # Navigation clears the caches. Retain scripts for this check only in
+            # case the reload doesn't replay a script or an external map fails.
+            previous = tuple(self.maps.values() if framework == "next" else self._vite_scripts)
+            # File mtimes use wall time, unlike the event loop's timeout clock.
+            since_ns = time.time_ns() - _RELOAD_LOOKBACK_NS
+            await self._reload(hmr)
+            # Server components may only be known from the picked stack. Client
+            # modules can change independently of the element being picked.
+            if framework == "next":
+                paths = mapped_sources(root, previous + tuple(self.maps.values()))
+            else:
+                urls = previous + tuple(self._vite_scripts)
+                paths = (unquote(urlsplit(url).path).lstrip("/") for url in urls)
+            tracked = tuple(chain([picked], paths))
+            changed = await asyncio.to_thread(_recent_source, root, tracked, since_ns)
+
+            def current():
+                return (self._generation == generation + 1
+                        and self.manager.server is server and server.running())
+
+            if (changed or server.change_version != version) and current():
+                await self._settle_writes(root, tracked)
+                if current():  # the pick or page may have moved on while waiting
+                    await self._reload(False)
+        finally:
+            self._hmr_framework = ""
+            self._sockets.clear()
+            if hmr:
+                try:
+                    await self.cdp.call("Network.disable")
+                except RuntimeError:
+                    pass
+
+    async def _settle_writes(self, root: Path, tracked: tuple) -> None:
+        """Before the retry, wait until no tracked file is younger than the dev server's
+        watcher needs (polled, capped at ~2 s from the decision). Only called on the retry
+        path, so a pick with no recent write never waits here."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _SETTLE_CAP_S
+        while await asyncio.to_thread(_recent_source, root, tracked, time.time_ns() - _WRITE_SETTLE_NS):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(_SETTLE_POLL_S, remaining))
 
     async def _inspect(self, x, y, *, path=None, move=None, handle=None):
         cdp = self.cdp
@@ -624,11 +778,13 @@ class Picker:
         if location and location[2] == "approximate":
             # Last resort. Keep the original crop and don't substitute a different
             # element if the layout or page state changes across a reload.
+            sent = self._reloads_sent
             try:
-                self._loaded.clear()
-                await self.cdp.call("Page.reload", ignoreCache=True)
-                reloaded = True
-                await asyncio.wait_for(self._loaded.wait(), 5)
+                try:
+                    await self._reload_fresh(server, root, location[0])
+                finally:
+                    reloads = self._reloads_sent - sent
+                    reloaded = reloads > 0
                 # Chrome may reset scroll on reload. Allow React to paint before
                 # restoring the original viewport, then hit-test it just once.
                 sx, sy = map(float, scroll)
@@ -642,7 +798,7 @@ class Picker:
                 # same element even when that state changes its visible text.
                 same_id = (server.command.framework == "next"
                            and element.get("uniqueId") and retry.get("uniqueId"))
-                if (self._generation == generation + 1
+                if (self._generation == generation + reloads
                         and all(element[k] == retry[k] for k in ("tag", "identity"))
                         and (element["text"] == retry["text"] or same_id)):
                     # Carry the verified replacement's handle into the new page.
@@ -650,7 +806,7 @@ class Picker:
                     element["path"] = retry.get("path", [])
                     fresh = await self._location(root, await self._resolve(resolver, retry))
                     if (fresh and location[0] in (None, fresh[0]) and fresh[2] != "approximate"
-                            and self._generation == generation + 1):
+                            and self._generation == generation + reloads):
                         location = fresh
             except (RuntimeError, TimeoutError, KeyError, ValueError):
                 pass
@@ -680,6 +836,6 @@ class Picker:
         return result
 
 
-from .pick_next import NextResolver  # noqa: E402  (imports this module's contract)
+from .pick_next import NextResolver, mapped_sources  # noqa: E402  (imports this module's contract)
 
 _RESOLVERS["next"] = NextResolver

@@ -255,6 +255,12 @@ class CDPTimeout(RuntimeError):
     """A live tab did not reply before the request deadline."""
 
 
+# What a Picker hears. The Network.webSocket* events arrive only while a pick's own
+# reload has the Network domain enabled (the HMR-connected signal, see pick.py).
+_PICK_EVENTS = ("Debugger.scriptParsed", "Page.frameNavigated", "Page.loadEventFired",
+                "Network.webSocketCreated", "Network.webSocketHandshakeResponseReceived")
+
+
 class CDPStream:
     """A minimal async CDP client over one page target: start a screencast, ack frames,
     resize the viewport to the panel, and dispatch input. ``frame_cb(jpeg, metadata)``
@@ -453,7 +459,7 @@ class CDPStream:
             if method == "Page.frameNavigated" and not (params.get("frame") or {}).get("parentId"):
                 self._main_frame = (params.get("frame") or {}).get("id") or self._main_frame
                 self.last_frame = None
-            if self.pick_event and method in ("Debugger.scriptParsed", "Page.frameNavigated", "Page.loadEventFired"):
+            if self.pick_event and method in _PICK_EVENTS:
                 self.pick_event(method, params)
             if is_top_frame_nav(method, params, self._main_frame):
                 try:

@@ -65,6 +65,34 @@ def project_path(raw: str, root: Path) -> str | None:
     return "/".join(parts) or None
 
 
+def _source_name(sm: dict, name: str) -> str:
+    return sm["sourceRoot"].rstrip("/") + "/" + name if sm.get("sourceRoot") else name
+
+
+def mapped_sources(root: Path, maps: tuple[str, ...]):
+    """Project sources from the loaded chunks, including Turbopack index maps."""
+    for data in dict.fromkeys(maps):
+        prefix, _, encoded = data.partition(",")
+        if not prefix.endswith(";base64"):
+            continue
+        try:
+            sm = json.loads(base64.b64decode(encoded, validate=True))
+            sections = sm.get("sections") or [{"map": sm}]
+            for section in sections:
+                part = section["map"]
+                sources = part.get("sources")
+                if not isinstance(sources, list) or len(part.get("sourceRoot") or "") > 4096:
+                    continue
+                for name in sources:
+                    if not isinstance(name, str) or len(name) > 4096:
+                        continue
+                    path = project_path(_source_name(part, name), root)
+                    if path and "node_modules" not in PurePosixPath(path).parts:
+                        yield path
+        except _ERRORS:
+            continue
+
+
 def _lookup(sm: dict, line: int, column: int, nested: bool = False):
     """(source name, sourcesContent or None, 1-based original line and column) for a 1-based
     generated position, through a plain or sectioned (index) map."""
@@ -87,9 +115,7 @@ def _lookup(sm: dict, line: int, column: int, nested: bool = False):
     if not pos or pos[0] < 0 or pos[1] < 1:
         return None
     index, original, original_column = pos
-    name = sm["sources"][index]
-    if sm.get("sourceRoot"):
-        name = sm["sourceRoot"].rstrip("/") + "/" + name
+    name = _source_name(sm, sm["sources"][index])
     content = sm.get("sourcesContent") or []
     loaded = content[index] if index < len(content) else None
     return name, loaded if isinstance(loaded, str) else None, original, original_column
