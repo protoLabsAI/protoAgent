@@ -123,13 +123,19 @@ command approvals, and hosting credentials still apply. See the
 for examples and the [bundle](https://github.com/protoLabsAI/technical-writer-archetype)
 for setup requirements.
 
-### The Engineer archetype — pair programming {#the-engineer-archetype-a-navigator-not-a-solver}
+### The Engineer archetype — hands-on coding {#the-engineer-archetype}
 
 Choose **Engineer** and a local checkout when creating an agent. Give the project
-write access for edits. Ask Engineer to build a feature or fix a failing test. It can
-investigate, write code, explain its decisions and run checks in the same turn.
-Ask for a walkthrough or review when you want to drive. Commits, pushes and GitHub
-writes require a request. GitHub access starts read-only.
+write access for edits. Engineer writes and changes code itself, including the UI.
+Ask it to build a feature or fix a failing test. It can explain its decisions and
+run checks in the same turn. Commits, pushes and GitHub writes require a request.
+GitHub access starts read-only.
+
+For UI changes, open **Preview** in the **Code** pane and start the dev server.
+Use **Pick** to attach elements from the running app to your chat draft. Tell
+Engineer what to change and watch the result in Preview. Ask for variations and
+choose **Use this** on the one you want. Use **Undo** on a chat turn to revert
+its recorded file edits.
 
 Already using Engineer? With the Engineer plugin enabled, open **Personality** and
 choose **Preview Engineer preset**. Review the new persona, carry over any custom
