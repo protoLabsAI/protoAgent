@@ -212,11 +212,18 @@ plugins:
     tagline: "A real 26×15 Blood Bowl pitch in the console — drag positionals onto squares, hover for stats, and set scenarios up by hand or by asking the agent. Ships roster data for 30 teams."
     adds: [tool, skill, view]
 
+  - id: ebay
+    name: eBay Merchant
+    category: Finance
+    repo: https://github.com/protoLabsAI/ebay-plugin
+    tagline: "Compare sold prices, watch for deals and prepare unpublished US Seller Hub drafts. You review and publish each listing."
+    adds: [tool, skill, settings, secrets]
+
   - id: inventory
     name: Inventory
     category: Finance
     repo: https://github.com/protoLabsAI/inventory-plugin
-    tagline: "Inventory for resellers who buy in lots and sell piece by piece: scan boxes in from your phone, QR labels and bins, prices with their evidence, listing drafts you post yourself, and profit per lot."
+    tagline: "Scan boxes, track stock by bin and record profit per lot. Save item photos from chat or pick stock images for listing drafts."
     adds: [tool, skill, view]
 
   # ── Bundled built-ins (ship in-tree under plugins/<id>) ───────────────────────────
@@ -226,6 +233,13 @@ plugins:
   #    config change (`plugins.enabled`), not an install, and the pill already says that.
   #    `app: false` is now reserved for entries that would be actively misleading in a
   #    catalog an operator installs FROM; each one below records why.
+  - id: image_assets
+    name: Image Assets
+    category: Media
+    bundled: true
+    tagline: "Save selected chat photos as workspace files on request. Rename, move or copy them and reuse the originals in later chats."
+    adds: [tool, skill]
+
   - id: plugin-devkit
     name: Plugin Devkit
     category: Authoring
@@ -400,13 +414,6 @@ plugins:
     tagline: "A subreddit feed view plus tools to read and interact with Reddit as you."
     adds: [tool, skill, view, settings, secrets]
     status: incubating   # v0.1.0, never released
-
-  - id: ebay
-    name: Marketplace prices
-    category: Finance
-    repo: https://github.com/protoLabsAI/ebay-plugin
-    tagline: "eBay + Amazon price research and seller economics through a signed-in browser session."
-    status: personal     # built for one commerce agent's setup
 
   - id: palmier_pro
     site_id: palmier-pro

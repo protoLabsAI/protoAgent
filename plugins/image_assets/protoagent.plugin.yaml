@@ -1,0 +1,10 @@
+id: image_assets
+name: Image Assets
+version: 0.1.0
+description: >-
+  Save selected chat photos as reusable files on request, then rename, move
+  or copy images inside managed projects.
+enabled: true
+capabilities:
+  network: []
+  filesystem: workspace
