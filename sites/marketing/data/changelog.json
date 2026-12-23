@@ -1,5 +1,36 @@
 [
   {
+    "version": "v0.272.0",
+    "date": "2026-12-23",
+    "changes": [
+      "Keep chat images as workspace files (#6036).",
+      "Start a Preview dev server from the console (#6018).",
+      "Engineer records file edits by turn (#6009).",
+      "Redo for undone Engineer turns (#6024).",
+      "Undo can put the agent's file edits back, one turn or \"undo to here\" (#6013).",
+      "Undo Engineer's turns over the operator API (#6015).",
+      "Undo includes command edits (#6016).",
+      "Compare up to four variations of one agent turn (#6028).",
+      "Workspace Preview can identify a clicked element (#6014).",
+      "Workspace Preview picks resolve Next.js source lines (#6019).",
+      "Workspace Preview runs a project's dev server in the Browser panel, only after you approve it (#6011).",
+      "Engineer can compare Preview before and after an edit (#6020).",
+      "Preview tab in the Code pane (#6022).",
+      "Preview looks sharper on high-density displays (#6010).",
+      "Start typing in Terminal as soon as it opens (#6031).",
+      "Preview self-check reload test no longer depends on machine speed (#6026).",
+      "Undo, redo, and variations can restore files in deleted or moved folders (#6029).",
+      "Undo and redo restore file permissions (#6027).",
+      "Workspace Preview keeps the source line when a screenshot fails (#6021).",
+      "Preview self-check no longer stalls every edit when Chrome can't take screenshots (#6023).",
+      "Preview recovers after connection failures and project switches (#6025).",
+      "The code pane ADR notes that undo recreates folders with default permissions (#6030).",
+      "The code pane ADR records the Engineer workspace Preview, pick and variations design (#6008).",
+      "Bundles can ship their own empty-chat suggestions (#6007).",
+      "The Engineer workspace design is approved and recorded (#6012)."
+    ]
+  },
+  {
     "version": "v0.271.0",
     "date": "2026-12-21",
     "changes": [

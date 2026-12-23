@@ -1,1 +1,0 @@
-- **Workspace Preview keeps the source line when a screenshot fails.** Vite and Next.js picks still show the file, line, styles and design token match, and tell you when the picture is missing.

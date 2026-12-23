@@ -15,6 +15,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.272.0] - 2026-12-23
+
+### Added
+- **Keep chat images as workspace files (#6036).** Save selected originals on request and reuse them in later chats. Find eBay Merchant in Discover to monitor deals and prepare unpublished US Seller Hub drafts, or add photos to Inventory from chat.
+
+- **Start a Preview dev server from the console (#6018).** Preview now shows the detected command and the `predev`/`dev`/`postdev` script texts it will run, and starts it only on a verified human operator's approval (including the hub console's proxied, delegation-verified requests to a fleet member) while the project, command and package.json still match.
+
+- **Engineer records file edits by turn (#6009).** A private, bounded journal keeps the original text and flags intervening saves, unsupported files, and changes that tools outside the journal may make: commands, delegates, executed code, plugin devkit writes, coder solves, and workflow runs. A change the journal fails to record marks that file not undoable and the turn incomplete.
+
+- **Redo for undone Engineer turns (#6024).** Undo now saves the bytes it replaces in the turn journal (never for secret-like or `.git` paths, within the per-file and 64 MiB limits), and `POST /api/fs/undo/redo` puts them back while every file still holds exactly what undo wrote; a file that changed after the undo is a conflict and nothing changes. Redo is offered until the next message in the session (then 409 `redo_expired`), `GET /api/fs/undo` reports `redoable` per turn, undo reports `not_redoable` files, and a redone turn can be undone again. See ADR 0112's turn-undo amendment.
+
+- **Undo can put the agent's file edits back, one turn or "undo to here" (#6013).** The new `tools.turn_restore.undo(session, turns, paths=None)` restores the files the agent's own file tools changed in a contiguous newest-first range of turns to their bytes before the oldest turn, removes files the agent created and recreates ones it deleted. It never writes over a file that changed after (or during) the turn or between the turns: any conflict changes nothing, unless an explicit `paths` list is given, which restores only those files when none of them conflict. A write that fails part way rolls the already-restored files back and reports each file as restored, rolled back or unknown; turns with commands or delegates that undo can't track come back `incomplete` with the reasons. Restores publish `fs.changed` with source `undo`. Part of the per-turn undo design in ADR 0112.
+
+- **Undo Engineer's turns over the operator API (#6015).** `GET /api/fs/undo?session=<id>` lists the session's per-turn undo journal (newest first, metadata only), and `POST /api/fs/undo` restores one turn or a contiguous "undo to here" range, optionally only selected files. Conflicts (a file changed after the turn) change nothing and return 409; read-only projects are refused before any write; undo is refused (409) while Engineer is still working in that session; a part-way failure reports the exact per-file state; turns that ran commands or delegates come back `incomplete` with the reason. Both routes follow the code pane toggle. Recorded in ADR 0112.
+
+- **Undo includes command edits (#6016).** Undo a turn’s formatter and script changes alongside Engineer’s file edits. Code pane saves during a command stay protected, and undo reports files it could not capture and commands that kept running. Undo also says when a command switched Git branches or committed, or changed folders such as node_modules or secret files it does not cover.
+
+- **Compare up to four variations of one agent turn (#6028).** Agents can use `save_variation`
+  between edits in a single turn. The `/api/fs/undo/variants` routes let operators
+  switch between those versions and Original, the files as they were before the turn.
+  The keep route and `keep_variation` tool make a saved version the turn's result
+  while preserving undo. Switching checks for intervening edits, skips secret paths
+  and Git metadata, and rolls back file changes if a file or journal write fails.
+
+- **Workspace Preview can identify a clicked element (#6014).** The browser stream returns a cropped screenshot, computed styles and a verified Vite source location. Picks flag remapped or approximate lines after hot reloads.
+
+- **Workspace Preview picks resolve Next.js source lines (#6019).** On Next.js Turbopack dev servers, picks locate client and server components in the project’s JSX, including the `<Image>` call for `next/image`. After an edit, Preview checks the file revision and JSX tag, retries with a fresh page if needed, and marks any unverified line approximate.
+
+- **Workspace Preview runs a project's dev server in the Browser panel, only after you approve it (#6011).** The `agent_browser` plugin binds Preview to the Code pane's current project (ADR 0112). `browser_preview_start` detects a Vite or Next.js `dev` script and runs it with the same environment filtering as `run_command`. Preview opens the local URL the server prints on the existing CDP stream. If the server prints no URL, Preview marks the expected address as unconfirmed and leaves the browser alone. Switching projects, calling `browser_preview_stop` or shutting down the host stops the server and its children. Desktop, tablet and phone presets set the streamed viewport in CSS pixels through `/preview/device`, `browser_preview_device` or a stream message. Dev-server output returned to the agent is marked untrusted.
+
+- **Engineer can compare Preview before and after an edit (#6020).** `browser_preview_check` reloads the running project after a file change and returns both screenshots. The pair stays private with the turn’s undo journal and expires with it. Secret-file views are excluded.
+
+- **Preview tab in the Code pane (#6022).** The Code pane bar is now a `File · Diff · Preview` mode group. Preview shows the current project's dev server through the Browser plugin's existing stream and follows the pane's project. Before anything runs it shows the exact command and a **Start dev server** button, and pressing it is the operator's OK. It also shows a loading state with the last log line and an unconfirmed address, and while the server runs a bar with the address, Reload, device size (Fit, Laptop 1440, Tablet 820, Phone 390) and Pick, plus a scaled device frame. If the server stops, a card shows the last 6 log lines with **Ask Engineer to fix** and **Retry**. The preview state now includes the server's last log lines, and there is a new `laptop` (1440×900) device size. A **What runs** disclosure lists the `predev`, `dev` and `postdev` script texts and opens, with the change marked, when package.json changed since the last OK. **Retry** re-sends the package.json revision the operator approved for that run (the preview state now reports it, with the run's start time), so an edited script brings the Start card back instead of running unseen. The dev server is opened in the shared browser once per run, so switching tabs or going full width keeps the app's route and state, and a page that can't open shows its error instead of a blank running frame. Design: `docs/design/engineer-workspace.md` §4.3–§4.4.
+
+### Changed
+- **Preview looks sharper on high-density displays (#6010).** Agent Browser now launches
+  Chrome at 2× scale while keeping page layout and input coordinates in CSS pixels.
+  Set `agent_browser.device_scale_factor` to `1` to use Chrome’s own scale.
+  A running browser needs a relaunch to pick up the change.
+
+### Fixed
+- **Start typing in Terminal as soon as it opens (#6031).** Full plugin views now take
+  keyboard focus on load unless you're editing a console field. Embedded views
+  in Settings leave focus where it is.
+
+- **Preview self-check reload test no longer depends on machine speed (#6026).** The missing-latest-event test drives the check's deadline through a fake clock and disables the pre-write capture timeout, so a slow Windows runner can no longer hit the "screenshots are timing out" branch. Test-only; no runtime change.
+
+- **Undo, redo, and variations can restore files in deleted or moved folders (#6029).** Restores recreate missing folders and report when a file blocks the way. If a restore fails, it removes only the empty folders it created. Agents can save and keep variations only when the Code pane is on.
+
+- **Undo and redo restore file permissions (#6027).** A command that only changes
+  permissions can now be undone. Later permission changes block a restore,
+  and undo and redo report when they cannot restore the recorded bits.
+
+- **Workspace Preview keeps the source line when a screenshot fails (#6021).** Vite and Next.js picks still show the file, line, styles and design token match, and tell you when the picture is missing.
+
+- **Preview self-check no longer stalls every edit when Chrome can't take screenshots (#6023).** After one pre-edit Preview capture times out (for example while the Mac's display is asleep), that dev server is marked "capture unavailable" and later agent file edits skip the 5 s wait. A successful `browser_preview_check` capture or element-pick screenshot clears the mark, and a restarted dev server starts clean. `browser_preview_check` now says "Preview screenshots are timing out; the display may be asleep." when its capture times out or the mark is set. Follow-up to the Preview self-check review.
+
+- **Preview recovers after connection failures and project switches (#6025).** The Code pane waits for the current project before opening a server and keeps late Retry refusals from replacing newer runs. Start and error cards scroll in short panes, and Esc ends Pick even when the preview has focus. Refs #6022.
+
+### Docs
+- **The code pane ADR notes that undo recreates folders with default permissions (#6030).** ADR 0112's file-permissions paragraph now says that when undo, redo or a variation flip recreates a folder that no longer exists, the folder gets default permissions rather than the ones it had (a private `0700` folder comes back as `0755`, and undo still reports complete), while the files inside keep their own recorded permissions.
+
+- **The code pane ADR records the Engineer workspace Preview, pick and variations design (#6008).** ADR 0112 gains a "Workspace Preview, pick and variations" amendment: Preview runs on the existing `agent_browser` CDP stream (no second browser, no native view), with its placement in the workspace proposed and pending Josh's approval of the design; it follows the current project and starts a dev server only with operator approval; the step-1 latency proof (click to frame 18 ms at 1x, 33 ms at 2x; 60 fps; pick under 11 ms) and the decision to keep streaming; sharpness via `--force-device-scale-factor=2`; the pick source-mapping rules for Vite and Next.js, including never showing a stale line after hot reload as exact; picks joining the Ask chat draft with untrusted page content; variations on the per-turn undo journal; ownership, licensing, untested cases and out-of-scope items.
+
+- **Bundles can ship their own empty-chat suggestions (#6007).** The bundles guide now says a bundle's `config:` seeds core sections such as `chat:` as well as plugin sections, with a "Default chat suggestions" example that turns `chat.show_starter_prompts` off or replaces `chat.starter_prompts` (max 8 entries, operator values win). The bundle template has a commented-out example, and a new test covers this path.
+
+- **The Engineer workspace design is approved and recorded (#6012).** Josh approved the Engineer workspace design on 2026-12-22. ADR 0112's workspace Preview amendment now states Preview as a decided third Code-pane tab (`File · Diff · Preview`) and lists the four approved decisions (Preview tab, numbered picks above the existing message box, refusing Undo on files changed after the turn, variations flipped one at a time plus a full-width grid) and the note that the existing chat is extended, not duplicated. The approved spec is saved in `docs/design/engineer-workspace.md` for the interface cards to build from.
+
 ## [0.271.0] - 2026-12-21
 
 ### Added
