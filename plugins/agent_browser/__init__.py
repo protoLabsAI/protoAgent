@@ -123,6 +123,8 @@ def register(registry) -> None:
             registry.on("fs.changed", preview.MANAGER.on_fs_changed)
             add_service("preview_before", preview_check.before_capture(cfg, preview.MANAGER),
                         "Capture the running project Preview before the first journaled edit.")
+            add_service("preview_variant", preview_check.variant_capture(cfg, preview.MANAGER),
+                        "Capture a saved variation without reloading the running project Preview.")
             finish = preview_check.after_capture(cfg, preview.MANAGER, registry.emit)
             registry.on("turn.finished", finish)
             # Console-held streams report their terminal outcome through turn.usage.

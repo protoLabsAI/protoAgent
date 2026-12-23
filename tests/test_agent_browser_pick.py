@@ -7,9 +7,11 @@ import base64
 import importlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -239,6 +241,7 @@ async def test_uncertain_location_reloads_once_then_requires_both_checks_and_sam
     if reload_case == "wrong_tag":
         current = current.replace("<a ", "<abbr ")
     page.path.write_bytes(current.encode())
+    os.utime(page.path, (1_700_000_000, 1_700_000_000))  # stale before the pick
 
     def reload():
         page.chrome.loaded = None if reload_case == "no_snapshot" else current
@@ -258,6 +261,7 @@ def _gap_reload(page, writes: int):
     """An approximate pick whose reload serves the file as it is on disk, with ``writes``
     project writes landing after the reload is sent and before the HMR socket opens."""
     page.path.write_bytes(SOURCE.replace('href="#"', 'href="/v1"').encode())   # stale snapshot
+    os.utime(page.path, (1_700_000_000, 1_700_000_000))
 
     def reload():
         page.chrome.loaded = page.path.read_text()
@@ -282,6 +286,55 @@ async def test_write_between_reload_and_hmr_connect_reloads_exactly_once_more(pa
     assert page.chrome.loaded == newest
     assert result["reloaded"] and result["line_status"] == "exact"
     assert page.chrome.calls.count("Network.enable") == page.chrome.calls.count("Network.disable") == 1
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("when", ["in_gap", "100ms_before"])
+async def test_editor_save_reaches_vite_page_without_fs_changed(page, session, when, monkeypatch):
+    _gap_reload(page, 0)
+    cached = page.path.read_text()
+    newest = cached.replace("first", "updated")
+
+    def save():
+        temp = page.path.with_suffix(".tmp")
+        temp.write_bytes(newest.encode())
+        temp.replace(page.path)
+
+    def reload():
+        # The watcher hasn't invalidated the old module for the first request.
+        page.chrome.loaded = cached if page.chrome.reloads == 1 else page.path.read_text()
+
+    page.chrome.on_reload = reload
+    if when == "100ms_before":
+        save()
+        stamp = page.path.stat().st_mtime_ns
+        monkeypatch.setattr(time, "time_ns", lambda: stamp + 100_000_000)
+    else:
+        page.chrome.in_gap = lambda: page.chrome.reloads == 1 and save()
+    await session.pick(20, 15)
+    assert (page.chrome.reloads, page.chrome.loaded) == (2, newest)
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("navigated", [False, True])
+async def test_save_in_another_vite_module_only_retries_on_same_page(page, session, navigated):
+    _gap_reload(page, 0)
+    module = page.path.with_name("label.js")
+    module.write_text("export default 'old'")
+    os.utime(module, (1_700_000_000, 1_700_000_000))
+
+    def gap():
+        if page.chrome.reloads == 1:
+            page.chrome.emit("Debugger.scriptParsed", url=ORIGIN + "/src/label.js?t=123")
+            module.write_text("export default 'new'")
+            if navigated:
+                page.chrome.emit("Page.frameNavigated", frame={"id": "main"})
+                page.chrome.emit("Page.loadEventFired")
+                page.manager.on_fs_changed({"data": {"project": "app", "paths": ["src/label.js"]}})
+
+    page.chrome.in_gap = gap
+    await session.pick(20, 15)
+    assert page.chrome.reloads == (1 if navigated else 2)
 
 
 async def test_unrecognized_hmr_socket_waits_out_the_bound_then_keeps_the_pick(page, session, monkeypatch):

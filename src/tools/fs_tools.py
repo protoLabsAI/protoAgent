@@ -1949,7 +1949,7 @@ def build_fs_tools(config) -> list:
                 return "Error: keeping a variation requires a session and current turn."
             try:
                 if variant is None:
-                    variant = turn_variants.list_variants(key[0], turn)["active"]
+                    variant = turn_variants.list_variants(key[0], turn, pictures=False)["active"]
                     if not variant:
                         return "Error: this turn has no active variation."
                 result = turn_variants.keep_variant(key[0], turn, variant, registry=live_project_registry(config), agent=True)

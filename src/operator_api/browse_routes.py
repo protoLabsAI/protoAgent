@@ -743,7 +743,7 @@ def register_browse_routes(app) -> None:
 
     @app.get("/api/fs/undo/variants")
     async def _api_fs_undo_variants(session: str = "", turn: str = ""):
-        """List Original and up to four saved variations while a set exists. Metadata only."""
+        """List Original and up to four variations with optional untrusted Preview JPEG data URLs."""
         import asyncio
 
         from tools import turn_variants

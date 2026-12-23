@@ -7,6 +7,7 @@ import base64
 import importlib
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -144,6 +145,7 @@ class Chrome:
         self.text = "First" if target == "p" else "Card"
         self.reloads = 0
         self.unique_id = False
+        self.cached_card = None
         self.on_reload = lambda: None
         self.in_gap = lambda: None   # after the load event, before the HMR socket opens
         self.load()
@@ -158,8 +160,9 @@ class Chrome:
         self.messages.put_nowait(json.dumps({"method": method, "params": params}))
 
     def load(self):
-        """A page load renders from the files as they are now."""
-        card = (self.root / "app" / "card.tsx").read_bytes().decode()
+        """Render the served card, which can lag the file while the watcher catches up."""
+        card = self.cached_card or (self.root / "app" / "card.tsx").read_bytes().decode()
+        self.loaded_card = card
         page = (self.root / "app" / "page.tsx").read_bytes().decode()
         newest = max(os.stat(p).st_mtime_ns for p in (self.root / "app").iterdir())
         self.time_origin = newest / 1e6 + 1000
@@ -331,6 +334,35 @@ async def test_write_before_next_hmr_socket_connects_reloads_once_more(page, ses
     assert result["reloaded"] and page.chrome.reloads == 2
     assert page.chrome.time_origin * 1e6 > os.stat(saved).st_mtime_ns   # the shown page postdates the save
     assert (result["line"], result["line_status"]) == (26, "exact")
+
+
+@pytest.mark.platform_sensitive
+@pytest.mark.parametrize("target", ["p"])
+@pytest.mark.parametrize("when", ["in_gap", "100ms_before"])
+async def test_editor_save_reaches_next_page_without_fs_changed(page, session, when, monkeypatch):
+    # Pick the server paragraph, but save a client component in a sectioned chunk map.
+    _edit(page.root / "app/page.tsx", SERVER, page.chrome)
+    card = page.root / "app/card.tsx"
+    newest = CLIENT.replace(">Card<", ">Updated<")
+
+    def save():
+        temp = card.with_suffix(".tmp")
+        temp.write_bytes(newest.encode())
+        temp.replace(card)
+
+    def reload():
+        # The first response still contains the previously compiled card.
+        page.chrome.cached_card = CLIENT if page.chrome.reloads == 1 else None
+
+    page.chrome.on_reload = reload
+    if when == "100ms_before":
+        save()
+        stamp = card.stat().st_mtime_ns
+        monkeypatch.setattr(time, "time_ns", lambda: stamp + 100_000_000)
+    else:
+        page.chrome.in_gap = lambda: page.chrome.reloads == 1 and save()
+    await session.pick(20, 15)
+    assert (page.chrome.reloads, page.chrome.loaded_card) == (2, newest)
 
 
 @pytest.mark.parametrize("target", ["code"])

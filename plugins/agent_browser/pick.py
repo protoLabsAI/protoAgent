@@ -14,8 +14,12 @@ import math
 import os
 import re
 import secrets
+import time
 import urllib.request
+from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote, urljoin, urlsplit
@@ -310,24 +314,31 @@ _RESOLVERS: dict[str, type] = {"vite": ViteResolver}
 FETCHED_MAP = "data:application/json;x-fetched;base64,"
 
 
-def _read_project(root: Path, relative: str) -> tuple[str, int] | None:
-    """Fenced read of a project-relative source: (text, mtime_ns), or None if refused."""
+@contextmanager
+def _project_file(root: Path, relative: str):
+    """Use the same project fence for source reads and reload timestamp checks."""
     from tools.code_workspace import hidden, pinned_directory
     from tools.fs_view import open_regular
 
     path = Path(relative)
     if (not path.name or path.is_absolute() or path.anchor or ".." in path.parts or hidden(relative)
             or "\\" in relative or "node_modules" in path.parts):
-        return None
+        raise ValueError("Not a project source")
     target = root / path
+    # Refuse links at every level, including aliases of hidden or external files.
+    with pinned_directory(target.parent) as fd:
+        if fd is None and target.resolve(strict=True) != target:
+            raise ValueError("Not a project source")
+        with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
+            yield file
+
+
+def _read_project(root: Path, relative: str) -> tuple[str, int] | None:
+    """Fenced read of a project-relative source: (text, mtime_ns), or None if refused."""
     try:
-        # Refuse links at every level, including aliases of hidden or external files.
-        with pinned_directory(target.parent) as fd:
-            if fd is None and target.resolve(strict=True) != target:
-                return None
-            with open_regular(target if fd is None else Path(target.name), dir_fd=fd) as file:
-                mtime = os.fstat(file.fileno()).st_mtime_ns
-                data = file.read(_MAX_SOURCE + 1)
+        with _project_file(root, relative) as file:
+            mtime = os.fstat(file.fileno()).st_mtime_ns
+            data = file.read(_MAX_SOURCE + 1)
         if len(data) > _MAX_SOURCE:
             return None
         return data.decode("utf-8"), mtime
@@ -443,9 +454,27 @@ def _hmr_socket(framework: str, url: str, protocols: str) -> bool:
     return False
 
 
-# After the HMR socket opens, how long a write that landed just before it may take to
-# reach the bus (``fs.changed``) before the change counter is compared.
+# A save can precede Page.reload while the dev server still serves its old module.
+_RELOAD_LOOKBACK_NS = 300_000_000
 _HMR_SETTLE_S = 0.05
+
+
+def _recent_source(root: Path, paths: Iterable[str | None], since_ns: int) -> bool:
+    """Editor and shell writes don't publish fs.changed. Check metadata only."""
+    seen = set()
+    for path in paths:
+        if not path or len(path) > 4096 or path in seen:
+            continue
+        if len(seen) >= 4096:  # bound filesystem work even for a large index map
+            break
+        seen.add(path)
+        try:
+            with _project_file(root, path) as file:
+                if os.fstat(file.fileno()).st_mtime_ns >= since_ns:
+                    return True
+        except (OSError, ValueError, RuntimeError):
+            continue  # missing, virtual or outside the project
+    return False
 
 
 class Picker:
@@ -456,6 +485,7 @@ class Picker:
         self.cdp = cdp
         self.manager = manager
         self.maps: dict[str, str] = {}
+        self._vite_scripts: set[str] = set()  # plain JS may have no source map
         self._map_bytes = 0
         self._origin = ""
         self._loaded = asyncio.Event()
@@ -471,6 +501,7 @@ class Picker:
     def _event(self, method, params):
         if method == "Page.frameNavigated" and not params["frame"].get("parentId"):
             self.maps.clear()
+            self._vite_scripts.clear()
             self._map_bytes = 0
             self._generation += 1
             self._loaded.clear()
@@ -494,6 +525,8 @@ class Picker:
             data = params.get("sourceMapURL", "")
             if not _project_module(url, self._origin):
                 return
+            if not self._fetch_maps and len(self._vite_scripts) < 512:
+                self._vite_scripts.add(url)
             if self._fetch_maps and data and not data.startswith("data:") and len(self._fetches) < 512:
                 task = asyncio.get_running_loop().create_task(
                     self._fetch_map(url, urljoin(url, data), self._generation))
@@ -528,6 +561,7 @@ class Picker:
             self.cdp.pick_event = None
             self._origin = ""
             self.maps.clear()
+            self._vite_scripts.clear()
             self._map_bytes = 0
             for task in self._fetches:
                 task.cancel()
@@ -574,13 +608,13 @@ class Picker:
             except TimeoutError:
                 return
             await asyncio.sleep(_HMR_SETTLE_S)
+            if self._fetches:  # Next.js maps may still be arriving after load
+                await asyncio.wait(set(self._fetches), timeout=max(0.0, deadline - loop.time()))
 
-    async def _reload_fresh(self, server) -> None:
-        """Reload, and reload ONCE more if a project write was reported between the first
-        reload and the page's HMR client connecting: a dev server does not replay a change
-        it saw while no client was listening (measured on Vite), so the page would keep
-        the old code. Never more than two reloads; ``_reloads_sent`` counts them."""
+    async def _reload_fresh(self, server, root: Path, picked: str | None) -> None:
+        """Retry once if a write could have missed the reloading page's HMR socket."""
         framework = server.command.framework
+        generation = self._generation
         version = server.change_version
         hmr = False
         if framework in ("vite", "next"):
@@ -591,8 +625,24 @@ class Picker:
                 pass  # without the signal: wait for the load event only, as before
         self._hmr_framework = framework if hmr else ""
         try:
+            if self._generation != generation or self.manager.server is not server or not server.running():
+                raise ValueError
+            # Navigation clears the caches. Retain scripts for this check only in
+            # case the reload doesn't replay a script or an external map fails.
+            previous = tuple(self.maps.values() if framework == "next" else self._vite_scripts)
+            # File mtimes use wall time, unlike the event loop's timeout clock.
+            since_ns = time.time_ns() - _RELOAD_LOOKBACK_NS
             await self._reload(hmr)
-            if server.change_version != version:
+            # Server components may only be known from the picked stack. Client
+            # modules can change independently of the element being picked.
+            if framework == "next":
+                paths = mapped_sources(root, previous + tuple(self.maps.values()))
+            else:
+                urls = previous + tuple(self._vite_scripts)
+                paths = (unquote(urlsplit(url).path).lstrip("/") for url in urls)
+            changed = await asyncio.to_thread(_recent_source, root, chain([picked], paths), since_ns)
+            if ((changed or server.change_version != version) and self._generation == generation + 1
+                    and self.manager.server is server and server.running()):
                 await self._reload(False)
         finally:
             self._hmr_framework = ""
@@ -707,7 +757,7 @@ class Picker:
             sent = self._reloads_sent
             try:
                 try:
-                    await self._reload_fresh(server)
+                    await self._reload_fresh(server, root, location[0])
                 finally:
                     reloads = self._reloads_sent - sent
                     reloaded = reloads > 0
@@ -762,6 +812,6 @@ class Picker:
         return result
 
 
-from .pick_next import NextResolver  # noqa: E402  (imports this module's contract)
+from .pick_next import NextResolver, mapped_sources  # noqa: E402  (imports this module's contract)
 
 _RESOLVERS["next"] = NextResolver

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from PIL import Image
 
@@ -23,7 +25,9 @@ from graph.multimodal import parse_multimodal_result
 from graph.plugins.host import HOST
 from graph.plugins.testkit import FakeRegistry, load_plugin
 from infra.paths import instance_paths
-from tools import turn_undo
+from operator_api.browse_routes import register_browse_routes
+from runtime.state import STATE
+from tools import turn_undo, turn_variants
 from tools.fs_tools import build_fs_tools, live_project_registry
 
 pytestmark = pytest.mark.platform_sensitive
@@ -208,6 +212,114 @@ def app(tmp_path, monkeypatch):
 
 def _pair():
     return turn_undo.preview_for_turn(("chat", "one"), "app", live_project_registry())
+
+
+async def test_saved_variations_show_distinct_pictures_without_reloading(app, monkeypatch):
+    monkeypatch.setattr(STATE, "graph_config", app.config)
+    api = FastAPI()
+    register_browse_routes(api)
+    app.page.mode = "hot"
+    app.page.state = "open dialog"
+    await app.write()
+    save = app.tools["save_variation"]
+    first = await save.ainvoke({"state": app.state, "label": "Blue"})
+    await app.write("green")
+    # The second rebuild lands only after we first see the preceding blue frame.
+    call = app.page.call
+
+    async def delayed(method, **params):
+        result = await call(method, **params)
+        if method == "Page.captureScreenshot":
+            app.page.arrives = None
+        return result
+
+    app.page.arrives = float("inf")
+    monkeypatch.setattr(pkg.preview_check, "_AFTER_WAIT", 8.0)
+    monkeypatch.setattr(app.page, "call", delayed)
+    second = await save.ainvoke({"state": app.state, "label": "Green"})
+    with TestClient(api) as client:
+        response = client.get("/api/fs/undo/variants", params={"session": "chat", "turn": "one"})
+    original, blue, green = response.json()["variants"]
+    assert original["id"] == "original" and blue["id"] in first and green["id"] in second
+    assert [blue["screenshot"], green["screenshot"]] == [
+        "data:image/jpeg;base64," + _jpeg(color) for color in ("blue", "green")]
+    assert app.page.watches and app.page.state == "open dialog"
+    assert not {"Page.reload", "Page.navigate"}.intersection(app.page.methods)
+    assert (_pair()["before"], _pair()["after"]) == (_jpeg("red"), None)
+    assert all(URL.encode() not in p.read_bytes() for p in turn_undo._directory("chat", "one").iterdir())
+
+
+@pytest.mark.parametrize("failure", [
+    "closed", "disabled", "other_project", "secret", "timeout", "failed", "oversize", "full", "changed",
+])
+async def test_missing_variation_picture_never_costs_the_files(app, monkeypatch, failure):
+    await app.write()
+    call = app.page.call
+
+    async def capture(method, **params):
+        if method == "Page.captureScreenshot":
+            if failure == "failed":
+                raise RuntimeError("Screenshot unavailable")
+            if failure == "changed":
+                app.bus.publish("fs.changed", {"project": "app", "source": "operator", "paths": ["color"]})
+            if failure == "full":
+                directory = turn_undo._directory("chat", "one")
+                monkeypatch.setattr(turn_undo, "_MAX_BYTES", sum(p.stat().st_size for p in directory.iterdir()))
+        return await call(method, **params)
+
+    monkeypatch.setattr(app.page, "call", capture)
+    calls = app.page.calls
+    if failure == "closed":
+        app.manager.stop()
+    elif failure == "disabled":
+        app.config.filesystem_code_pane = False
+    elif failure == "other_project":
+        app.manager.server.project = "other"
+    elif failure == "secret":
+        app.page.url += "%2eenv"
+    elif failure == "timeout":
+        app.page.hang = True
+        monkeypatch.setattr(pkg.preview_check, "_CHECK_TIMEOUT", 0.3)
+    elif failure == "oversize":
+        monkeypatch.setattr(turn_undo, "_MAX_PREVIEW_CHARS", len(_jpeg("blue")) - 1)
+    result = await app.tools["save_variation"].ainvoke({"state": app.state, "label": "Blue"})
+    row = turn_variants.list_variants("chat", "one")["variants"][1]
+    assert result.startswith("Saved") and row["id"] in result and "screenshot" not in row
+    if failure in ("closed", "disabled", "other_project"):
+        assert app.page.calls == calls
+    if failure == "secret":
+        assert app.page.captures == [0]
+    if failure == "timeout":
+        assert app.page.hanging.is_set()
+    assert app.page.file.read_text() == "blue"
+    assert turn_variants.switch_variant("chat", "one", "original").ok
+    assert app.page.file.read_text() == "red"
+    assert turn_variants.switch_variant("chat", "one", row["id"]).ok
+    assert app.page.file.read_text() == "blue"
+
+
+@pytest.mark.parametrize("race", ["keep", "prune"])
+async def test_late_screenshot_cannot_recreate_a_discarded_variation(app, monkeypatch, race):
+    await app.write()
+    call = app.page.call
+    directory = turn_undo._directory("chat", "one")
+
+    async def discard_during_capture(method, **params):
+        result = await call(method, **params)
+        if method == "Page.captureScreenshot":
+            if race == "keep":
+                active = turn_variants.list_variants("chat", "one")["active"]
+                turn_variants.keep_variant("chat", "one", active)
+            else:
+                monkeypatch.setattr(turn_undo, "_MAX_TURNS", 0)
+                turn_undo.note_unrecorded(app.state, "run_command", "app")
+        return result
+
+    monkeypatch.setattr(app.page, "call", discard_during_capture)
+    result = await app.tools["save_variation"].ainvoke({"state": app.state, "label": "Blue"})
+    assert result.startswith("Saved") and app.page.captures == [0, 0]
+    assert directory.exists() == (race == "keep")
+    assert not list(directory.glob("variant-*"))
 
 
 async def _finish(app, topic="turn.finished", **data):
