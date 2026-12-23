@@ -18,6 +18,7 @@ import { api, ApiError } from "../lib/api";
 import type { UndoTurn } from "../lib/api";
 import type { ChatMessage } from "../lib/types";
 import { ChatTranscript } from "./ChatTranscript";
+import { preloadMarkdown } from "./LazyMarkdown";
 import { mapUndoTurns, resetTurnUndoStore } from "./turnUndo";
 import { undoToHereCopy } from "./TurnResult";
 
@@ -135,7 +136,8 @@ async function click(el: HTMLElement | null) {
   await flush();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await preloadMarkdown();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -180,6 +182,22 @@ describe("mapUndoTurns", () => {
 });
 
 describe("TurnResult in the existing message view", () => {
+  it("keeps Undo on the last conversational reply when a collapsed server result follows", async () => {
+    server = [T1()];
+    serveJournal();
+    await render([
+      ...turn1,
+      { id: "resume", role: "assistant", status: "done", origin: "background-resume", content: "Hero checks passed." },
+      { id: "fire", role: "assistant", status: "done", origin: "scheduler", content: "Scheduled check finished." },
+    ]);
+
+    expect(container.querySelector('[data-origin="scheduler"] [aria-expanded="false"]')).not.toBeNull();
+    const result = block(1);
+    expect(result).not.toBeNull();
+    expect(result!.closest(".pl-message--assistant")?.textContent).toContain("Hero checks passed.");
+    expect(button(result, "Undo")).not.toBeNull();
+  });
+
   it("renders on the assistant turn; Undo posts, shows Redo (focused) and refreshes the Diff", async () => {
     server = [T1()];
     serveJournal();

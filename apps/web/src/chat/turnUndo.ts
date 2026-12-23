@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import type { UndoConflict, UndoTurn } from "../lib/api";
 import type { ChatMessage } from "../lib/types";
 import { parseFsArgs } from "./fsToolRenderers";
+import { showsServerResultCard } from "./server-turn-store";
 
 // Per-turn Undo in the chat (docs/design/engineer-workspace.md §4.6–§4.7, ADR 0112 turn-undo).
 //
@@ -141,10 +142,16 @@ type TurnGroup = {
   commands: string[];
 };
 
-/** A transcript message that never renders through the plain message body (and so never
- *  hosts a turn result): scheduled results, Home entries, outgoing delegation rows. */
+/** Only messages that reach the plain assistant body in ChatMessageView can host a result. */
 function hostsTurnResult(m: ChatMessage): boolean {
-  return m.role === "assistant" && Boolean(m.id) && !m.scheduled && !m.home?.kind && !(m.addressedTo && !m.author);
+  return (
+    m.role === "assistant" &&
+    Boolean(m.id) &&
+    !m.scheduled &&
+    !m.home?.kind &&
+    !showsServerResultCard(m) &&
+    !(m.addressedTo && !m.author)
+  );
 }
 
 function transcriptTurns(messages: ChatMessage[]): TurnGroup[] {

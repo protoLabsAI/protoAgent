@@ -43,7 +43,7 @@ import type { TurnUndoModel } from "./turnUndo";
 import { WorkBlock, findInlineArtifactRef, inlineArtifactPreview, spotlightToolId } from "./WorkBlock";
 import { loadFullScheduledResult } from "./fullScheduledResult";
 import { foldPlan, toolsForGroup } from "./parts";
-import { plainPreviewText, rendersAsResultCard, serverResultLabel, serverResultPreview } from "./server-turn-store";
+import { plainPreviewText, serverResultLabel, serverResultPreview, showsServerResultCard } from "./server-turn-store";
 import { useBackgroundJob } from "./backgroundJobStore";
 import { STATE_LABEL, briefSummary, delegationState } from "./delegation";
 import type { SessionFeedbackActions } from "./useSessionFeedback";
@@ -170,7 +170,7 @@ export function ChatMessageView({
   // instead of a full-size bubble.
   // Not a turn answering background reports or a delegate's result: that is the conversation
   // itself, and it settles in place as the message the reader was already reading.
-  if (message.role === "assistant" && rendersAsResultCard(message.origin) && message.status !== "streaming") {
+  if (showsServerResultCard(message)) {
     return <ServerResultRaisedCard message={message} onCancelDelegation={onCancelDelegation} onDismissToolCall={onDismissToolCall} />;
   }
   // The lead's OUTGOING delegation ask (#3042) → ONE compact row: who, whether it runs in
