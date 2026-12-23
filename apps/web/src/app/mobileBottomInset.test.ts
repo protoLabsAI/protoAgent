@@ -74,3 +74,26 @@ describe("mobile bottom safe-area inset (#2086)", () => {
     expect(themeCss).not.toMatch(glued);
   });
 });
+
+// ds-8op bump: @protolabsai/ui-css 0.79 touch.css gives every `.pl-btn` a CENTRED ::after
+// (top/left 50%, translate(-50%,-50%), 100% box) under (hover: none). The Work bar is a DS
+// Button whose overlay must grow UPWARD only, so the status chips below keep their tap area.
+describe("Work bar tap overlay vs the DS touch overlay", () => {
+  const rule = /\.pl-btn\.mshell-work-handle::after\s*\{[^}]*\}/.exec(mobileShellCss)?.[0] ?? "";
+
+  it("out-ranks the DS `.pl-btn::after` rule with the `.pl-btn.` prefix", () => {
+    expect(rule, "expected a `.pl-btn.mshell-work-handle::after` rule in mobile-shell.css").not.toBe("");
+    // No unprefixed rule left behind that the DS rule could out-rank.
+    expect(mobileShellCss).not.toMatch(/(^|[\s,}])\.mshell-work-handle::after/);
+  });
+
+  it("resets the DS centring and stays anchored to the bar's bottom edge", () => {
+    for (const decl of [
+      /top:\s*auto/, /transform:\s*none/, /width:\s*auto/, /height:\s*auto/,
+      /left:\s*0/, /right:\s*0/, /bottom:\s*0/, /min-height:\s*44px/,
+    ]) {
+      expect(rule).toMatch(decl);
+    }
+    expect(rule).not.toMatch(/50%/);
+  });
+});
