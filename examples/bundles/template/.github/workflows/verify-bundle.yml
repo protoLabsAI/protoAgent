@@ -1,11 +1,12 @@
 # Bundle verify-and-bump loop (ADR 0049). Copy into your bundle repo's
 # .github/workflows/ — under examples/ in protoAgent this file is inert.
 #
-# Two jobs:
+# Three jobs:
 #   verify — installs THIS manifest's pin set into a scratch agent on a fresh
 #            protoAgent checkout and probes every declared console view. Runs on
 #            every PR (so a pin-bump must prove itself), on demand, and weekly
 #            (so a rotted pin set turns the schedule red instead of rotting silently).
+#   report — (bump branch only) posts verify's result where the PR shows it.
 #   bump   — (every trigger except pull_request: the schedule, manual dispatch,
 #            and the `member-released` repository_dispatch member repos send on
 #            release, #2960) checks each tag-pinned member for a newer
@@ -30,12 +31,10 @@ on:
   schedule:
     - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC
 
+# `verify` installs and runs third-party code, so it only gets to read. The jobs that
+# write ask for what they need.
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write # labeling the pin-bump PR (`gh pr edit --add-label`) rides the issues API
-  statuses: write # show the bump branch's verify result on its PR
-  actions: write # start `verify` on the bump branch, and `gh run list` to see that it did
+  contents: read
 
 jobs:
   verify:
@@ -65,6 +64,8 @@ jobs:
   report:
     needs: verify
     if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'bump-pins'
+    permissions:
+      statuses: write
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -78,6 +79,11 @@ jobs:
   bump:
     # Not on the bump branch: the verify run this job starts there must not bump again.
     if: github.event_name != 'pull_request' && github.ref_name != 'bump-pins'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write # labeling the pin-bump PR (`gh pr edit --add-label`) rides the issues API
+      actions: write # start `verify` on the bump branch, and `gh run list` to see that it did
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

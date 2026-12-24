@@ -38,8 +38,8 @@ doesn't list such a run among the PR's checks, so the `report` job posts its res
 trigger, all in the template.
 
 If the run can't be started, the job **fails**, comments on the PR and adds a
-`needs-approval` label. Someone with write access can then click **Approve and run
-workflows** on the Actions tab.
+`needs-approval` label. Someone with write access can then start it by hand: Actions tab,
+`verify-bundle`, **Run workflow**, branch `bump-pins`.
 
 **`verify` still has to pass, and a person still merges.** Before merging, check that the
 README and the stated minimum protoAgent version still fit the new plugin versions: the bump

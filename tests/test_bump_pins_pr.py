@@ -250,7 +250,7 @@ def test_flag_approval_labels_and_comments_on_action_required(tmp_path: Path, gh
     assert any(c.startswith("label create") for c in calls)
     assert any(c.startswith("pr edit 9 --add-label needs-approval") for c in calls)
     assert any(c.startswith("pr comment 9") for c in calls)
-    assert "needs a maintainer to approve" in result.stdout
+    assert "Start them by hand" in result.stdout
 
 
 def test_flag_approval_does_not_double_comment(tmp_path: Path, gh_state: Path) -> None:

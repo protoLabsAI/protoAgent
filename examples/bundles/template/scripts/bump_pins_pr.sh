@@ -55,7 +55,7 @@ $(cat "$SCRATCH/bumps.txt" 2>/dev/null || true)
 
 Merging requires the verify job green — the pin only moves through a passing verification.
 
-The bump job starts \`verify\` on this branch itself. If it can't, it labels this PR \`needs-approval\` and says what to click; see README.md's "Pin-bump PR lifecycle" section (#2645). A later scheduled run updates THIS PR in place rather than opening a new one.
+The bump job starts \`verify\` on this branch itself. If it can't, it labels this PR \`needs-approval\` and says how to start them; see README.md's "Pin-bump PR lifecycle" section (#2645). A later scheduled run updates THIS PR in place rather than opening a new one.
 BODY
 
   local number
@@ -106,21 +106,21 @@ cmd_flag_approval() {
   if [ "$conclusion" = "action_required" ] || [ -z "$status" ]; then
     local why
     if [ -z "$status" ]; then
-      why="its verify run never showed up in the run list at all (even more silent than the known action_required stall)"
+      why="the run never showed up in the run list at all"
     else
-      why="its verify run concluded action_required with no jobs started"
+      why="GitHub is holding the run for approval (action_required)"
     fi
-    local msg="Pin-bump PR #$number needs a maintainer to approve its verify run — $why. GITHUB_TOKEN-authored PRs don't run \`pull_request\` workflows automatically; click **Approve and run workflows** on the Actions tab${run_url:+ ($run_url)}. This is the documented explicit-approval step (README.md \"Pin-bump PR lifecycle\", #2645) — approve it (or close the PR) so the pin doesn't sit unverified."
+    local msg="The checks for pin-bump PR #$number didn't start: $why. Start them by hand: Actions tab -> $workflow_file -> **Run workflow** -> branch \`$branch\`${run_url:+ (last run: $run_url)}. If this keeps happening, check that the workflow has a \`workflow_dispatch\` trigger and the bump job has \`actions: write\`. See README.md \"Pin-bump PR lifecycle\" (#2645)."
     echo "::error::$msg"
 
     gh label create "needs-approval" --color FBCA04 \
-      --description "A workflow run is stuck action_required and needs a maintainer to approve it" \
+      --description "The checks for this PR did not start and a maintainer needs to start them" \
       2>/dev/null || true
     gh pr edit "$number" --add-label "needs-approval" || true
 
     local already
     already="$(gh pr view "$number" --json comments --jq \
-      '[.comments[].body | select(contains("Approve and run workflows"))] | length' \
+      '[.comments[].body | select(contains("Start them by hand"))] | length' \
       2>/dev/null || echo 0)"
     if [ "${already:-0}" -eq 0 ]; then
       gh pr comment "$number" --body "$msg" || true

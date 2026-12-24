@@ -49,7 +49,14 @@ def test_the_bump_branch_result_is_posted_where_the_pr_shows_it() -> None:
     assert report["needs"] == "verify"
     assert "always()" in report["if"] and "github.ref_name == 'bump-pins'" in report["if"]
     assert "context=verify" in report["steps"][0]["run"]
-    assert workflow["permissions"]["statuses"] == "write"
+    assert report["permissions"] == {"statuses": "write"}
+
+
+def test_the_job_that_runs_plugin_code_can_only_read() -> None:
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in workflow["jobs"]["verify"]
+    assert workflow["jobs"]["bump"]["permissions"]["actions"] == "write"
 
 
 def test_a_crashed_update_checker_fails_the_job() -> None:
