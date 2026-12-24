@@ -18,7 +18,10 @@ What was tried, with the display really asleep:
 * **Waking the display BEFORE Chrome launches: captures work.** ``browser_open`` does that
   (:func:`wake_if_asleep`). A browser that was already open when the display slept
   can't be repaired in place. :func:`explain_capture_timeout` tells the agent to close
-  and reopen it, which goes through the wake again.
+  and reopen it, which goes through the wake again. The Preview / Browser panel stream does
+  the same when an armed screencast sends no first frame although the page answers
+  (``browser_panel._relaunch``): by itself once when only that page is open, else behind
+  a Reopen browser button.
 
 Everything here does nothing off macOS.
 """

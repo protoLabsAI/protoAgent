@@ -39,13 +39,15 @@ import asyncio
 import json
 import logging
 import subprocess
+from collections import defaultdict
+from urllib.parse import urlsplit
 
 # Module-scope fastapi imports (the host always provides fastapi; __init__.py catches
 # ImportError so the tools still serve if the panel can't import).
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import browser_stream, pick, preflight, preview, runtime
+from . import browser_stream, display, pick, preflight, preview, runtime
 from .runtime import bad_operand, flag, launch_flags, number
 
 log = logging.getLogger("protoagent.plugins.agent_browser")
@@ -105,6 +107,56 @@ def _follow_device(cdp):
         loop.call_soon_threadsafe(run)
 
     return preview.MANAGER.subscribe(on_change)
+
+
+STALLED = "The browser stopped drawing after the display slept."
+
+
+class _Recovery:
+    """One automatic attempt per shared browser until a viewer sees it draw."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.auto_tried = False
+        # Also identifies the browser generation, so a late stall or frame from
+        # the old target cannot spend or reset the replacement's attempt.
+        self.relaunch: asyncio.Task | None = None
+
+
+_recoveries = defaultdict(_Recovery)
+
+
+def _only_preview_page(pages: list[dict] | None, stalled: str) -> bool:
+    """Check both the probe and the latest target list in case the page navigated.
+    Unlike /nav, closing a browser requires an exact host match, even on loopback."""
+    if not pages or len(pages) != 1:
+        return False
+    server = preview.MANAGER.state().get("server")
+    if not server or not server.get("running"):
+        return False
+
+    def origin(url):
+        if not isinstance(url, str):
+            return None
+        try:
+            p = urlsplit(url)
+            if p.hostname and p.scheme in ("http", "https"):
+                port = p.port if p.port is not None else (443 if p.scheme == "https" else 80)
+                return p.scheme, p.hostname, port
+        except ValueError:
+            pass
+        return None
+
+    expected = origin(server.get("url"))
+    return expected is not None and expected == origin(stalled) == origin(pages[0].get("url"))
+
+
+def _stalled_message(pages: int | None) -> dict:
+    """The panel's "can't draw" card: what happened, the Reopen browser action, and that it
+    closes the open pages (``pages`` None = couldn't count them)."""
+    what = f"the {pages} open pages" if pages and pages > 1 else "the open pages"
+    return {"t": "stalled", "msg": STALLED, "action": "Reopen browser",
+            "detail": f"Reopen browser closes {what} and opens this one again."}
 
 
 def build_panel_router(cfg: dict | None):
@@ -180,6 +232,20 @@ def build_panel_data_router(cfg: dict | None):
         minting phone (if it is one) rides along, so the socket closes when it's revoked."""
         return JSONResponse({"ticket": browser_stream.mint_ticket(_minting_device(request))})
 
+    def _resolve_page():
+        """The shared session's streamable page (blocking — run it off the event loop)."""
+        return browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env())
+
+    async def _attach(recovery: _Recovery):
+        current = recovery.relaunch
+        if current is None or current.done():
+            target = await asyncio.to_thread(_resolve_page)
+            if current is recovery.relaunch:
+                return current, target
+        # A relaunch started before or during the lookup. Wait for its new page.
+        current = recovery.relaunch
+        return current, await asyncio.shield(current)
+
     @router.websocket("/stream")
     async def _stream(ws: WebSocket):
         """Interactive viewport: CDP screencast frames out (binary JPEG), operator
@@ -193,8 +259,8 @@ def build_panel_data_router(cfg: dict | None):
             return
         _bind_device(ws, device_id)  # ADR 0121 D5: a revoked phone's viewport closes too
         await ws.accept()
-        page_ws, note = await asyncio.to_thread(
-            lambda: browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env()))
+        recovery = _recoveries[runtime.shared_session_name()]
+        current, (page_ws, note) = await _attach(recovery)
         if not page_ws:
             # A setup problem gets the setup sentence (install the CLI / install Chrome);
             # "no session" / "no page open" pass through as the normal states they are.
@@ -210,6 +276,11 @@ def build_panel_data_router(cfg: dict | None):
         picks = asyncio.Queue(maxsize=8)
 
         async def on_frame(jpeg: bytes, md: dict):
+            nonlocal drew
+            if not drew:
+                drew = True
+                if current is recovery.relaunch:
+                    recovery.auto_tried = False
             latest["jpeg"] = jpeg
             latest["wh"] = (md.get("deviceWidth"), md.get("deviceHeight"))
             pending.set()
@@ -245,77 +316,134 @@ def build_panel_data_router(cfg: dict | None):
             except Exception:  # noqa: BLE001 — client gone / cancelled on teardown
                 pass
 
+        async def reopen(url: str, *, automatic: bool) -> bool:
+            async with recovery.lock:
+                if current is not recovery.relaunch:
+                    return True  # another viewer is already replacing this browser
+                if automatic:
+                    pages = await asyncio.to_thread(browser_stream.open_pages, page_ws, timeout)
+                    if drew:  # a late first frame beat the page count
+                        return False
+                if not automatic or (not recovery.auto_tried and _only_preview_page(pages, url)):
+                    recovery.auto_tried = True
+                    recovery.relaunch = asyncio.create_task(_relaunch(url))
+                    return True
+            await picks.put(_stalled_message(len(pages) if pages is not None else None))
+            pending.set()
+            return False
+
         send_task = None
         unsubscribe = None
+        recv = None
+        watch = None
+        last_url = ""
         try:
-            async with browser_stream.CDPStream(page_ws, on_frame, quality=quality, nav_cb=on_nav) as cdp:
-                await cdp.start_screencast()
-                send_task = asyncio.create_task(sender())
-                picker = pick.Picker(cdp, preview.MANAGER)
-                picking = False
-                # Preview device presets (preview.py): the session's preset pins this stream's
-                # viewport now and on every later change, from the panel, a route or a tool.
-                unsubscribe = _follow_device(cdp)
-                if preview.MANAGER.device != preview.FIT:   # fit = the panel's own resize path
-                    await _apply_device(cdp, preview.MANAGER.device)
-                while True:
-                    # race operator input against the CDP socket dying — if the page target
-                    # goes away, break so the client reconnects to the live page fast.
-                    recv = asyncio.create_task(ws.receive_json())
-                    done, _ = await asyncio.wait({recv, cdp.reader_task},
-                                                 return_when=asyncio.FIRST_COMPLETED)
-                    if recv not in done:
-                        recv.cancel()
-                        break
-                    msg = recv.result()
-                    if isinstance(msg, dict):
-                        kind = msg.get("t")
-                        if kind == "pick-mode":
-                            picking = msg.get("enabled") is True
-                            try:
-                                if picking:
-                                    await picker.prepare()  # Replay loaded maps before the first click.
-                                else:
-                                    await picker.disable()
-                            except (RuntimeError, ValueError):
-                                pass  # A click will retry setup and report any failure.
+            while True:
+                drew = False
+                async with browser_stream.CDPStream(page_ws, on_frame, quality=quality, nav_cb=on_nav) as cdp:
+                    await cdp.start_screencast()
+                    if send_task is None:
+                        send_task = asyncio.create_task(sender())
+                    # A browser open when a Mac's display slept never draws again
+                    # (display.py): no first frame although the page answers. A stream
+                    # without the check (a test double) just isn't watched.
+                    check = getattr(cdp, "stopped_drawing", None)
+                    watch = asyncio.create_task(check()) if check else None
+                    picker = pick.Picker(cdp, preview.MANAGER)
+                    picking = False
+                    # Preview device presets (preview.py): the session's preset pins this stream's
+                    # viewport now and on every later change, from the panel, a route or a tool.
+                    unsubscribe = _follow_device(cdp)
+                    if preview.MANAGER.device != preview.FIT:   # fit = the panel's own resize path
+                        await _apply_device(cdp, preview.MANAGER.device)
+                    while True:
+                        # race operator input against the CDP socket dying — if the page target
+                        # goes away, break so the client reconnects to the live page fast.
+                        # recv is kept across turns: a finished stall check must not drop input.
+                        if recv is None:
+                            recv = asyncio.create_task(ws.receive_json())
+                        done, _ = await asyncio.wait({recv, cdp.reader_task} | ({watch} if watch else set()),
+                                                     return_when=asyncio.FIRST_COMPLETED)
+                        if watch is not None and watch in done:
+                            stalled = None if watch.cancelled() or watch.exception() else watch.result()
+                            watch = None
+                            if stalled:
+                                last_url = stalled
+                                if await reopen(stalled, automatic=True):
+                                    break
                             continue
-                        click = picking and kind == "mouse" and msg.get("button", "left") == "left"
-                        if click and msg.get("action") == "up":
+                        if recv not in done:
+                            break
+                        msg = recv.result()
+                        recv = None
+                        if isinstance(msg, dict) and msg.get("t") == "reopen":
+                            last_url = last_url or str((latest["nav"] or {}).get("url") or "")
+                            await reopen(last_url, automatic=False)
+                            break
+                        if isinstance(msg, dict):
+                            kind = msg.get("t")
+                            if kind == "pick-mode":
+                                picking = msg.get("enabled") is True
+                                try:
+                                    if picking:
+                                        await picker.prepare()  # Replay loaded maps before the first click.
+                                    else:
+                                        await picker.disable()
+                                except (RuntimeError, ValueError):
+                                    pass  # A click will retry setup and report any failure.
+                                continue
+                            click = picking and kind == "mouse" and msg.get("button", "left") == "left"
+                            if click and msg.get("action") == "up":
+                                continue
+                            if kind == "pick-locate":
+                                # Where the numbered badges' elements are now (scroll, edit, reload).
+                                try:
+                                    reply = await picker.locate(msg.get("picks"))
+                                except Exception:  # noqa: BLE001 — unverifiable: the host hides every badge
+                                    reply = {"t": "pick-locate", "rects": {}, "viewport": [1, 1]}
+                                if type(msg.get("request")) is int:
+                                    reply["request"] = msg["request"]
+                                await picks.put(reply)
+                                pending.set()
+                                continue
+                            if kind in ("pick", "pick-hover", "pick-area") or (click and msg.get("action") == "down"):
+                                try:
+                                    if kind == "pick-area":
+                                        reply = await picker.pick_area({k: msg[k] for k in ("x", "y", "w", "h")})
+                                    else:
+                                        action = picker.inspect if kind == "pick-hover" else picker.pick
+                                        reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
+                                                             path=msg.get("path"), move=msg.get("move"),
+                                                             handle=msg.get("handle"))
+                                except Exception:  # Bad point, detached node or expired Preview. Keep driving.
+                                    reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
+                                if type(msg.get("request")) is int:
+                                    reply["request"] = msg["request"]
+                                await picks.put(reply)
+                                pending.set()
+                                continue
+                        if isinstance(msg, dict) and msg.get("t") == "device":
+                            # Through the session, so every open viewport follows (and a reconnect
+                            # keeps it); the listener above applies it to this stream.
+                            await asyncio.to_thread(preview.MANAGER.set_device, msg.get("name"))
                             continue
-                        if kind == "pick-locate":
-                            # Where the numbered badges' elements are now (scroll, edit, reload).
-                            try:
-                                reply = await picker.locate(msg.get("picks"))
-                            except Exception:  # noqa: BLE001 — unverifiable: the host hides every badge
-                                reply = {"t": "pick-locate", "rects": {}, "viewport": [1, 1]}
-                            if type(msg.get("request")) is int:
-                                reply["request"] = msg["request"]
-                            await picks.put(reply)
-                            pending.set()
-                            continue
-                        if kind in ("pick", "pick-hover", "pick-area") or (click and msg.get("action") == "down"):
-                            try:
-                                if kind == "pick-area":
-                                    reply = await picker.pick_area({k: msg[k] for k in ("x", "y", "w", "h")})
-                                else:
-                                    action = picker.inspect if kind == "pick-hover" else picker.pick
-                                    reply = await action(float(msg.get("x", -1)), float(msg.get("y", -1)),
-                                                         path=msg.get("path"), move=msg.get("move"),
-                                                         handle=msg.get("handle"))
-                            except Exception:  # Bad point, detached node or expired Preview. Keep driving.
-                                reply = {"t": "pick-error", "msg": "Could not pick this Preview element."}
-                            if type(msg.get("request")) is int:
-                                reply["request"] = msg["request"]
-                            await picks.put(reply)
-                            pending.set()
-                            continue
-                    if isinstance(msg, dict) and msg.get("t") == "device":
-                        # Through the session, so every open viewport follows (and a reconnect
-                        # keeps it); the listener above applies it to this stream.
-                        await asyncio.to_thread(preview.MANAGER.set_device, msg.get("name"))
-                        continue
-                    await cdp.dispatch(msg)
+                        await cdp.dispatch(msg)
+                if unsubscribe:
+                    unsubscribe()
+                    unsubscribe = None
+                if watch is not None:
+                    watch.cancel()
+                    watch = None
+                if current is recovery.relaunch:
+                    break
+                # A peer's close can finish reader_task before our own stall check.
+                # Join the same launch even then, without cancelling it on disconnect.
+                current = recovery.relaunch
+                page_ws, note = await asyncio.shield(current)
+                if not page_ws:
+                    await ws.send_json({"t": "error", "msg": await asyncio.to_thread(preflight.explain_note, note, cfg)})
+                    await ws.close()
+                    return
         except WebSocketDisconnect:
             pass
         except Exception:  # noqa: BLE001 — a CDP/stream fault must not take down the worker
@@ -327,8 +455,21 @@ def build_panel_data_router(cfg: dict | None):
         finally:
             if unsubscribe:
                 unsubscribe()
-            if send_task:
-                send_task.cancel()
+            for task in (send_task, recv, watch):
+                if task is not None:
+                    task.cancel()
+
+    async def _relaunch(url: str) -> tuple[str | None, str]:
+        """Close the shared session, wake the display (a no-op when it's on, or off macOS),
+        reopen ``url`` and find its page: a browser launched after the wake draws again
+        (display.py). Blocking CLI + display calls run off the event loop, as tools.py does."""
+        await asyncio.to_thread(_run, "close")
+        await asyncio.to_thread(display.wake_if_asleep)
+        target = [url] if url and url != "about:blank" and not bad_operand(url=url) else []
+        rc, err = await asyncio.to_thread(lambda: _run(*launch_flags(cfg), "open", *target))
+        if rc != 0:
+            return None, err
+        return await asyncio.to_thread(_resolve_page)
 
     # ── Workspace Preview session (preview.py) — gated HTTP like /nav ─────────────
     @router.get("/preview")
@@ -421,8 +562,6 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 def _same_origin(current: str, url: str) -> bool:
     """``current`` (the CLI's ``get url`` output) is on ``url``'s scheme, host and port;
     the loopback names count as one host."""
-    from urllib.parse import urlsplit
-
     page = next((w for w in str(current or "").split() if w.startswith(("http://", "https://"))), "")
     if not page:
         return False
@@ -580,6 +719,17 @@ function showStart(note){
   if(HOME && !autoStarted){ autoStarted=true; startBrowser(); }   // open the configured homepage once
 }
 
+// ── a browser that can't draw (open while a Mac's display slept): the server relaunches it
+// once by itself when only the running Preview is open; otherwise it asks first,
+// because reopening closes every page open in the shared session. ──────────────────
+function showStalled(m){
+  showMsg(m.msg,
+    esc(m.detail) + "<br><br>"
+    + '<button class="pl-btn pl-btn--primary pl-btn--sm" onclick="reopenBrowser()">' + esc(m.action||"Reopen browser") + '</button>');
+}
+function reopenBrowser(){ send({t:"reopen"}); showMsg("Reopening the browser…",""); }
+window.reopenBrowser=reopenBrowser;
+
 // ── the interactive stream: mint a ticket (gated) → open the WS → paint frames ──
 let ws=null, connected=false, devW=1280, devH=800, retry=null;
 function wsUrl(ticket){
@@ -610,6 +760,7 @@ async function onMsg(ev){
     else if(m.t==="nav"){ applyNav(m); }
     else if(EMBED && ["pick","pick-hover","pick-error","pick-locate"].includes(m.t)){ pickReply(m); }
     else if(m.t==="error"){ setStatus("err","no page"); showStart(m.msg); }
+    else if(m.t==="stalled"){ setStatus("err","not drawing"); showStalled(m); }
     return;
   }
   try{                                   // binary → a JPEG screencast frame
