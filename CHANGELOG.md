@@ -15,6 +15,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.274.2] - 2026-12-24
+
+### Fixed
+- **Bundle repos now check their own plugin updates (#6080).**
+  The template's weekly job opened a pull request whose checks GitHub never started, so
+  updates waited for someone to click approve and new agents kept getting old plugins. The job
+  now starts the checks itself. Bundle repos pick this up by copying the template's
+  `verify-bundle.yml` and `bump_pins_pr.sh`.
+
+- **A scheduled job no longer repeats itself, and its messages, when its history is compacted (#6084).**
+  Compacting a long-running job's thread partway through a run removed the prompt that started
+  the run and left notes that listed the next run's steps. The agent could then redo the whole job, posting
+  its report each time, until it reached the step limit. The run now keeps its prompt, and its notes cover
+  only what is left to do. The stall
+  guard also notices a repeating cycle of steps, not just one repeated call: it warns the agent after
+  3 rounds, and after 5 it ends a scheduled run that keeps sending the same message.
+
+- **A setting saved as "off", "on", "yes" or "no" is read back as that word (#6079).**
+  Settings wrote the word without quotes and protoAgent read it back as true or false. A plugin
+  that didn't recognise the result could fall back to its default: choosing **off** for the
+  terminal plugin's **Agent access** left the agent able to run commands. Times and dates typed
+  into text settings are kept as text too. If you set a plugin option to **off** before this
+  release, choose it again and save.
+
+### Docs
+- **The plugin docs now cover plugin-devkit, Telegram's allow list and the artifact developer steps (#6081).**
+  The plugins guide says how to turn on `plugin-devkit`, lists its tools and warns that it lets the agent
+  write and load code. The communication guide says to set the Telegram admin user IDs, because an empty
+  list means anyone. The artifact README's developer steps now name files that exist.
+
+- **The Engineer guide covers editing text in the Preview, picking an area, plain HTML folders and phones (#6078).**
+  It also gains a troubleshooting table, says when picks carry design-system hints, and no
+  longer says a project must run Vite or Next.js.
+
 ## [0.274.1] - 2026-12-24
 
 ### Fixed
