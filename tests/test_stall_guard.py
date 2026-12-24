@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from graph.middleware.guard_notes import guard_note
@@ -137,18 +138,18 @@ def _sweep(i: int):
     return [
         *_roundtrip(3 * i, tool="alerts", args={"q": "all"}, result=f"disk low; gpu at {360 + i}W"),
         *_roundtrip(3 * i + 1, tool="containers", args={"q": "ps"}, result="65 up"),
-        *_roundtrip(3 * i + 2, tool="send", args={"text": f"still low, gpu {360 + i}W"}, result=f"posted {i}"),
+        *_roundtrip(3 * i + 2, tool="send", args={"text": f"Disk is still low on the models drive; gpu at {360 + i}W. Waiting for approval."}, result=f"posted {i}"),
     ]
 
 
-def _run_guard(passes: int):
+def _run_guard(passes: int, session_id: str = "job:abc"):
     """Feed the sweeps one round-trip at a time, applying the guard's notes; (nudges, stop step)."""
     mw, msgs, nudges = _mw(), [HumanMessage(content="run the sweep")], 0
     for i in range(passes):
         trips = _sweep(i)
         for step in range(3):
             msgs += trips[2 * step : 2 * step + 2]
-            out = mw.before_model({"messages": msgs}, None)
+            out = mw.before_model({"messages": msgs, "session_id": session_id}, None)
             if out and out.get("jump_to") == "end":
                 return nudges, 3 * i + step + 1, out["messages"][0].content
             if out:
@@ -181,18 +182,40 @@ def test_a_cycle_whose_results_all_change_is_not_a_stall():
         assert _mw().before_model({"messages": msgs}, None) is None
 
 
-def test_edit_test_status_loop_is_never_ended():
-    """The same shape as the sweep, but each pass edits something different: a nudge at most."""
-    edits = ["def parse(x): return int(x)", "import re", "raise ValueError(name)", "for row in rows: total += row.qty"]
-    mw, msgs, nudges = _mw(), [HumanMessage(content="fix it")], 0
+def test_a_chat_repeating_a_message_is_nudged_but_not_ended():
+    assert _run_guard(12, "chat-1") == (1, None, "")
+
+
+def test_a_cycle_with_nothing_changing_is_ended_anywhere():
+    mw, msgs = _mw(), [HumanMessage(content="go")]
+    for i in range(5):
+        msgs += _roundtrip(2 * i, tool="a", result="x") + _roundtrip(2 * i + 1, tool="b", result="y")
+    assert mw.before_model({"messages": msgs, "session_id": "chat-1"}, None)["jump_to"] == "end"
+
+
+_BODY = "def total(rows):\n    return sum(row.qty * row.price for row in rows if row.qty > {})\n"
+
+
+@pytest.mark.parametrize("session_id", ["chat-1", "job:abc"])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # a short change next to a long shared path
+        lambda i: [("edit", {"path": "src/graph/middleware/x.py", "new": f"LIMIT = {i}"}, "ok")],
+        # the same long text, with a different line replaced each time
+        lambda i: [("edit", {"line": i, "new": _BODY.format(i)}, "ok")],
+        # polling: nothing is sent, the reading moves
+        lambda i: [("sleep", {"s": 60}, "done"), ("checks", {"pr": 1}, f"{i} of 20 passed")],
+    ],
+)
+def test_working_loops_are_nudged_at_most(steps, session_id):
+    mw, msgs, nudges, n = _mw(), [HumanMessage(content="go")], 0, 0
     for i in range(12):
-        for trip in (
-            _roundtrip(3 * i, tool="edit", args={"new": edits[i % 4]}, result="ok"),
-            _roundtrip(3 * i + 1, tool="run_command", args={"command": "pytest"}, result=f"{40 - i} failed"),
-            _roundtrip(3 * i + 2, tool="run_command", args={"command": "git status --short"}, result=" M a.py"),
-        ):
-            msgs += trip
-            out = mw.before_model({"messages": msgs}, None)
+        trips = steps(i) + [("run", {"c": "pytest"}, f"{40 - i} failed"), ("run", {"c": "git status"}, " M a.py")]
+        for tool, args, result in trips:
+            n += 1
+            msgs += _roundtrip(n, tool=tool, args=args, result=result)
+            out = mw.before_model({"messages": msgs, "session_id": session_id}, None)
             assert not (out and out.get("jump_to"))
             if out:
                 nudges += 1

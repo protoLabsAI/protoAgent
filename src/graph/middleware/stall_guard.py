@@ -34,6 +34,7 @@ from difflib import SequenceMatcher
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import AIMessage, ToolMessage
 
+from graph.middleware.compaction import _is_system_thread
 from graph.middleware.guard_notes import guard_note, is_guard_note
 
 # Consecutive identical round-trips before we act. Generous on purpose: identical
@@ -47,8 +48,9 @@ STOP_AT = 6
 CYCLE_NUDGE_AT = 3
 CYCLE_STOP_AT = 5
 MAX_CYCLE = 8
-# How alike two passes' arguments must be to count as the same action reworded. A cycle that
-# does different work each pass (edit, test, git status) is nudged but never ended.
+# When two passes' arguments are the same message reworded: each value that changed is at
+# least this long and this alike (see `_same_message`).
+MESSAGE_MIN_CHARS = 40
 REWORDED_RATIO = 0.7
 
 # Leading tag on our injected note — informative to the model only. The scan recognises
@@ -163,15 +165,48 @@ def _cycle_period(units: list, repeats: int) -> int:
     return 0
 
 
-def _reworded(units: list, period: int, repeats: int) -> bool:
-    """Whether the steps whose arguments changed only reworded them (the same report sent
-    again), as opposed to doing different work each time (a new edit)."""
+def _same_message(older: str, newer: str) -> bool:
+    """Whether two calls' JSON arguments differ only in prose that says much the same thing.
+
+    Compared value by value, so a shared path or key can't make two different edits look
+    alike, and a short value that changed always counts as different work."""
+    a, b = json.loads(older), json.loads(newer)
+    if not isinstance(a, dict) or not isinstance(b, dict) or a.keys() != b.keys():
+        return False
+    return all(
+        isinstance(a[k], str)
+        and isinstance(b[k], str)
+        and min(len(a[k]), len(b[k])) >= MESSAGE_MIN_CHARS
+        and SequenceMatcher(None, a[k], b[k], autojunk=False).ratio() >= REWORDED_RATIO
+        for k in a
+        if a[k] != b[k]
+    )
+
+
+def _repeats_a_message(units: list, period: int, repeats: int) -> bool:
+    """Whether some step's arguments changed between passes, and every such change only
+    reworded a message."""
+    varied = False
     for pos in range(period):
-        args = [json.dumps(calls) for calls, _ in units[pos : period * repeats : period]]
-        for newer, older in zip(args, args[1:], strict=False):
-            if newer != older and SequenceMatcher(None, older, newer, autojunk=False).ratio() < REWORDED_RATIO:
-                return False
-    return True
+        step = [calls for calls, _ in units[pos : period * repeats : period]]
+        for newer, older in zip(step, step[1:], strict=False):
+            for (_, new_args), (_, old_args) in zip(newer, older, strict=True):
+                if new_args != old_args:
+                    varied = True
+                    if not _same_message(old_args, new_args):
+                        return False
+    return varied
+
+
+def _should_end(units: list, period: int, repeats: int, unattended: bool) -> bool:
+    """Whether a cycle is certain enough to end the turn, not just nudge.
+
+    Either every pass was identical, arguments and results, or an unattended run (a
+    scheduled job: nobody is there to press Stop) keeps sending the same message. Polling
+    (sleep, check) and coding (edit, test, status) loops are neither."""
+    if all(len(set(units[pos : period * repeats : period])) == 1 for pos in range(period)):
+        return True
+    return unattended and _repeats_a_message(units, period, repeats)
 
 
 def _cycle_tools(units: list, period: int) -> str:
@@ -210,11 +245,11 @@ class StallGuardMiddleware(AgentMiddleware):
                 "the user what is blocking you and what you need. Do not issue that same call again."
             )
             return {"messages": [guard_note(GUARD, note)]}
-        return self._intervene_cycle(_trailing_units(state.get("messages") or []))
+        return self._intervene_cycle(_trailing_units(state.get("messages") or []), _is_system_thread(state))
 
-    def _intervene_cycle(self, units: list):
+    def _intervene_cycle(self, units: list, unattended: bool):
         period = _cycle_period(units, CYCLE_STOP_AT)
-        if period and _reworded(units, period, CYCLE_STOP_AT):
+        if period and _should_end(units, period, CYCLE_STOP_AT, unattended):
             text = (
                 f"I'm stopping because I'm stuck in a loop: I repeated the same {period} steps "
                 f"({_cycle_tools(units, period)}) {CYCLE_STOP_AT} times in this turn. Any messages those "
