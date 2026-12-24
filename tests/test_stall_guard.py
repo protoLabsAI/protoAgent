@@ -179,3 +179,22 @@ def test_a_cycle_whose_results_all_change_is_not_a_stall():
         msgs += _roundtrip(2 * i, tool="status", result=f"{i}0%")
         msgs += _roundtrip(2 * i + 1, tool="logs", result=f"line {i}")
         assert _mw().before_model({"messages": msgs}, None) is None
+
+
+def test_edit_test_status_loop_is_never_ended():
+    """The same shape as the sweep, but each pass edits something different: a nudge at most."""
+    edits = ["def parse(x): return int(x)", "import re", "raise ValueError(name)", "for row in rows: total += row.qty"]
+    mw, msgs, nudges = _mw(), [HumanMessage(content="fix it")], 0
+    for i in range(12):
+        for trip in (
+            _roundtrip(3 * i, tool="edit", args={"new": edits[i % 4]}, result="ok"),
+            _roundtrip(3 * i + 1, tool="run_command", args={"command": "pytest"}, result=f"{40 - i} failed"),
+            _roundtrip(3 * i + 2, tool="run_command", args={"command": "git status --short"}, result=" M a.py"),
+        ):
+            msgs += trip
+            out = mw.before_model({"messages": msgs}, None)
+            assert not (out and out.get("jump_to"))
+            if out:
+                nudges += 1
+                msgs += out["messages"]
+    assert nudges == 1

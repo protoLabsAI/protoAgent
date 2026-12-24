@@ -508,7 +508,9 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
         # summary shrinks nothing, so they never count toward the margin (#5106). The
         # engine's notes run to thousands of tokens (required sections + the operator's
         # messages verbatim), and counting them let one new tool result clear it.
-        head = [m for m in messages[:cutoff] if not compaction_engine.is_summary_message(m)]
+        # Nor does the run's opening prompt, which goes straight back in after the notes.
+        opener = compaction_engine.run_opener(messages)
+        head = [m for m in messages[:cutoff] if m is not opener and not compaction_engine.is_summary_message(m)]
         if not head:
             return False
         try:
@@ -708,14 +710,13 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             self._record_failure(key, state, exc)
             return None
         if result is not None:
-            result = _strip_retained_thinking(result)
+            result = _keep_run_opener(state, _strip_retained_thinking(result))
             self._record_success(key)
             # The rewrite lands only when this update is RETURNED — archiving here
             # is before-commit, exactly like the manual path's ordering.
             self._archive(state, _thread_id())
             _count()
             _surface_op(state, result)
-            result = _keep_run_opener(state, result)
         return result
 
     async def _abefore_model(self, state, runtime):
@@ -730,7 +731,7 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             self._record_failure(key, state, exc)
             return None
         if result is not None:
-            result = _strip_retained_thinking(result)
+            result = _keep_run_opener(state, _strip_retained_thinking(result))
             self._record_success(key)
             import asyncio
 
@@ -739,5 +740,4 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             await asyncio.to_thread(self._archive, state, _thread_id())
             _count()
             _surface_op(state, result)
-            result = _keep_run_opener(state, result)
         return result

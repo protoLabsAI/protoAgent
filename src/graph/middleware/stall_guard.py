@@ -29,6 +29,7 @@ an orphaned, *unanswered* tool_call. Here every call IS answered, identically.
 from __future__ import annotations
 
 import json
+from difflib import SequenceMatcher
 
 from langchain.agents.middleware import AgentMiddleware, hook_config
 from langchain_core.messages import AIMessage, ToolMessage
@@ -46,6 +47,9 @@ STOP_AT = 6
 CYCLE_NUDGE_AT = 3
 CYCLE_STOP_AT = 5
 MAX_CYCLE = 8
+# How alike two passes' arguments must be to count as the same action reworded. A cycle that
+# does different work each pass (edit, test, git status) is nudged but never ended.
+REWORDED_RATIO = 0.7
 
 # Leading tag on our injected note — informative to the model only. The scan recognises
 # our note by the message's guard tag (`guard_notes`), not this text, so the note does not
@@ -159,6 +163,17 @@ def _cycle_period(units: list, repeats: int) -> int:
     return 0
 
 
+def _reworded(units: list, period: int, repeats: int) -> bool:
+    """Whether the steps whose arguments changed only reworded them (the same report sent
+    again), as opposed to doing different work each time (a new edit)."""
+    for pos in range(period):
+        args = [json.dumps(calls) for calls, _ in units[pos : period * repeats : period]]
+        for newer, older in zip(args, args[1:], strict=False):
+            if newer != older and SequenceMatcher(None, older, newer, autojunk=False).ratio() < REWORDED_RATIO:
+                return False
+    return True
+
+
 def _cycle_tools(units: list, period: int) -> str:
     names = [name for calls, _ in reversed(units[:period]) for name, _ in calls]
     return ", ".join(f"`{n}`" for n in dict.fromkeys(names))
@@ -199,7 +214,7 @@ class StallGuardMiddleware(AgentMiddleware):
 
     def _intervene_cycle(self, units: list):
         period = _cycle_period(units, CYCLE_STOP_AT)
-        if period:
+        if period and _reworded(units, period, CYCLE_STOP_AT):
             text = (
                 f"I'm stopping because I'm stuck in a loop: I repeated the same {period} steps "
                 f"({_cycle_tools(units, period)}) {CYCLE_STOP_AT} times in this turn. Any messages those "
@@ -211,9 +226,9 @@ class StallGuardMiddleware(AgentMiddleware):
         if period and not _cycle_period(units[1:], CYCLE_NUDGE_AT):
             note = (
                 f"{NUDGE_MARK} You have repeated the same {period} steps ({_cycle_tools(units, period)}) "
-                f"{CYCLE_NUDGE_AT} times in this turn. The work is already done or is not progressing. Don't "
-                "run those steps or send that message again. Give your final answer now, or say what is "
-                "blocking you."
+                f"{CYCLE_NUDGE_AT} times in this turn. If the task is done, don't run them or send that message "
+                "again: give your final answer now. If you are blocked, say what is blocking you. Carry on "
+                "only if each pass is making real progress."
             )
             return {"messages": [guard_note(GUARD, note)]}
         return None

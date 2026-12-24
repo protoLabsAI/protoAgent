@@ -170,23 +170,21 @@ def sent_at_kwargs() -> dict:
     return {SENT_AT_KWARG: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
+#: Openings of the runtime's own prompts that start a run and carry its task.
+RUN_OPENER_PREFIXES = ("[Autonomous wake", "[goal kickoff", "[goal continuation")
+
 #: Openings of HumanMessages the runtime writes itself — never the operator's words.
 #: The scheduler's wake header (``scheduler/local.py``), the goal loop's kickoff and
 #: continuation prompts (``graph/goals/controller.py``), the background-job completion
 #: drained into the thread (``server/chat.py``) and an injected context frame.
 SYSTEM_PROMPT_PREFIXES = (
-    "[Autonomous wake",
-    "[goal kickoff",
-    "[goal continuation",
+    *RUN_OPENER_PREFIXES,
     "<task-notification>",
     "<injected_context>",
 )
 #: The steering fold's framing ahead of an operator message sent mid-turn
 #: (``graph/middleware/steering.py``): the operator's words follow it.
 STEERING_PREFIX = "[User message received while you were working"
-
-#: The subset of :data:`SYSTEM_PROMPT_PREFIXES` that starts a run and carries its task.
-RUN_OPENER_PREFIXES = ("[Autonomous wake", "[goal kickoff", "[goal continuation")
 
 #: Added to a run's opening prompt when compaction carries it past the notes, so the model
 #: resumes the run instead of reading the prompt as a new one.
