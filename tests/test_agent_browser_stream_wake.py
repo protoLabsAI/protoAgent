@@ -114,8 +114,9 @@ async def test_a_rearm_before_the_first_frame_restarts_the_limit(stream):
 class Browser:
     """Records the CLI, the display wake and every armed stream, in order."""
 
-    def __init__(self, stalls, pages):
+    def __init__(self, stalls, pages, devtools=0):
         self.log = []
+        self.devtools = devtools   # open DevTools windows (devtools:// page targets)
         self.stalls = list(stalls)   # stopped_drawing() result per armed stream, in order
         self.pages = pages
         self.url = self.stalls[0] or URL
@@ -139,8 +140,8 @@ class Browser:
 
 @pytest.fixture
 def browser(monkeypatch):
-    def make(stalls, pages=1):
-        b = Browser(stalls, pages)
+    def make(stalls, pages=1, devtools=0):
+        b = Browser(stalls, pages, devtools)
 
         class Stream:
             def __init__(self, page_ws, on_frame, quality=80, nav_cb=None):
@@ -174,8 +175,7 @@ def browser(monkeypatch):
         monkeypatch.setattr(bs, "resolve_page_target", lambda *a, **k: (f"ws://page{b.page}", ""))
         targets = [{"type": "page", "url": b.url}] * b.pages + [
             {"type": "page", "url": "devtools://devtools/x"},
-            {"type": "page", "url": "chrome://newtab/"},
-        ]
+        ] * b.devtools + [{"type": "page", "url": "chrome://newtab/"}]
         monkeypatch.setattr(bs.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(targets).encode()))
         monkeypatch.setattr(bp.preview.MANAGER, "state", lambda: {"server": b.server})
         monkeypatch.setattr(bp.display, "wake_if_asleep", b.wake)
@@ -249,6 +249,15 @@ def test_other_pages_open_are_never_closed_and_the_card_asks_first(browser):
         assert b.log == [("arm", "ws://page1"), *_relaunch(2)]
 
 
+def test_an_open_devtools_window_counts_as_another_page(browser):
+    b = browser([URL, None], pages=1, devtools=1)
+    with _connect(b) as ws:
+        assert ws.receive_json()["t"] == "nav"
+        card = ws.receive_json()
+        assert card["t"] == "stalled" and "closes the 2 open pages" in card["detail"]
+    assert b.log == [("arm", "ws://page1")]   # Preview + DevTools: nothing closed
+
+
 def test_two_stalled_viewers_share_one_relaunch_and_both_get_the_card(browser):
     b = browser([URL] * 4)
     b.barrier = asyncio.Barrier(2)
@@ -313,8 +322,7 @@ def test_the_panel_page_renders_the_card_and_sends_reopen():
 
 
 def test_open_pages_distinguishes_no_real_pages_from_an_unreadable_list(monkeypatch):
-    targets = [{"type": "page", "url": "devtools://devtools/x"},
-               {"type": "page", "url": "chrome://newtab/"}, {"type": "service_worker", "url": URL}]
+    targets = [{"type": "page", "url": "chrome://newtab/"}, {"type": "service_worker", "url": URL}]
     monkeypatch.setattr(bs.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(targets).encode()))
     assert bs.open_pages("ws://127.0.0.1:9222/devtools/page/1") == []
 
