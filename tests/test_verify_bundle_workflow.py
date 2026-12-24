@@ -33,11 +33,38 @@ def test_bump_gate_passes_repository_dispatch_and_skips_pull_request() -> None:
     The single `!= 'pull_request'` inequality is load-bearing: it admits
     schedule, workflow_dispatch, AND repository_dispatch without enumerating
     them, so the new trigger needs no job-level change. Tightening it to an
-    allowlist that omits repository_dispatch would silently undo #2960.
+    allowlist that omits repository_dispatch would silently undo #2960. The branch
+    guard stops the verify run that `bump` starts on `bump-pins` from bumping again.
     """
     workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
     condition = " ".join(workflow["jobs"]["bump"]["if"].split())
-    assert condition == "github.event_name != 'pull_request'"
+    assert condition == "github.event_name != 'pull_request' && github.ref_name != 'bump-pins'"
+
+
+def test_the_bump_branch_result_is_posted_where_the_pr_shows_it() -> None:
+    """A workflow_dispatch run's checks never appear on the PR, so without this a
+    failing bump looks the same as a passing one to whoever merges it."""
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    report = workflow["jobs"]["report"]
+    assert report["needs"] == "verify"
+    assert "always()" in report["if"] and "github.ref_name == 'bump-pins'" in report["if"]
+    assert "context=verify" in report["steps"][0]["run"]
+    assert report["permissions"] == {"statuses": "write"}
+
+
+def test_the_job_that_runs_plugin_code_can_only_read() -> None:
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "permissions" not in workflow["jobs"]["verify"]
+    assert workflow["jobs"]["bump"]["permissions"]["actions"] == "write"
+
+
+def test_a_crashed_update_checker_fails_the_job() -> None:
+    """The checker is piped into `tee`; without `shell: bash` GitHub runs the step
+    with no pipefail and a crash looks like "no updates"."""
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    check = next(s for s in workflow["jobs"]["bump"]["steps"] if s.get("id") == "check")
+    assert "| tee" in check["run"] and check["shell"] == "bash"
 
 
 def test_pr_verify_and_weekly_cron_are_unchanged() -> None:

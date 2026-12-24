@@ -26,6 +26,10 @@ case "$1 $2" in
 "pr create" | "pr edit" | "label create" | "pr comment")
   : # exit code only matters to the SUT for these
   ;;
+"workflow run")
+  # Refused when the token lacks `actions: write` or the workflow has no such trigger.
+  [ ! -e "$FAKE_GH_STATE_DIR/workflow_run_fails" ]
+  ;;
 "run list")
   cat "$FAKE_GH_STATE_DIR/run_list_response" 2>/dev/null || echo '[]'
   ;;
