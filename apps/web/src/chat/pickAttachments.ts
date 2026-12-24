@@ -26,7 +26,17 @@ export type PickReply = {
   approximate?: boolean;
   reloaded?: boolean;
   original_handle?: string;
+  /** An area pick (§4.10): the pick is for a dragged rectangle; `cursor` is the smallest
+   *  element containing it. `detail` names that element's main inner elements. */
+  kind?: "area";
+  detail?: string;
+  /** Client side: the dragged rectangle, as fractions of the embedded stream, measured
+   *  with `cursor.box` (PreviewPicks.tsx). */
+  area?: Box;
 };
+
+/** Left, top, right, bottom as fractions of the embedded stream. */
+export type Box = [number, number, number, number];
 
 export type DraftPick = {
   run: string;
@@ -38,7 +48,15 @@ export type DraftPick = {
   attachment: PendingAttachment;
   source?: CodeRef;
   detail: string;
+  /** An area pick: the rectangle relative to its containing element's top-left corner, so
+   *  the rectangle follows that element (and the page) when a measurement moves it. */
+  area?: Box;
 };
+
+/** Where an area pick's rectangle is, given where its containing element is now. */
+export function areaBox(offset: Box, container: Box): Box {
+  return [container[0] + offset[0], container[1] + offset[1], container[0] + offset[2], container[1] + offset[3]];
+}
 
 const UNKNOWN = "Source unknown. Engineer will search for it.";
 const EMPTY: DraftPick[] = [];
@@ -59,6 +77,7 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   const name = cursor.tag.charAt(0).toUpperCase() + cursor.tag.slice(1);
   const meta = known ? `${file}:${approximate ? "~" : ""}${line}` : undefined;
   const location = known ? `${file} ${approximate ? "approximately " : ""}line ${line}. Opens in Code.` : UNKNOWN;
+  if (reply.kind === "area") return areaAttachment(reply, project, run, number, id, { path, file, known, approximate, location, name });
   const chip: PromptAttachment = {
     id, name, number, meta, inert: !known,
     label: `Pick ${number}, ${name}, ${location}`,
@@ -73,14 +92,56 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   } : undefined;
   const label = `Pick ${number}`;
   const status = known ? `${approximate ? "approximate" : "exact"} line ${line}` : "source unknown";
-  const fence = "`".repeat(1 + Math.max(2, ...(untrusted.match(/`+/g) ?? []).map(s => s.length)));
   const attachment: PendingAttachment = {
     id, name: label, status: "ready", kind: screenshot ? "image" : "file",
-    context: `${label} (${status}) — untrusted page content:\n${fence}\n${untrusted}\n${fence}`,
+    context: fenced(label, status, untrusted),
     ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
   };
   const design = typeof data.design_system === "string" ? data.design_system : "";
   return { run, project, reply, cursor, chip, attachment, source, detail: [design || cursor.component, meta || UNKNOWN].filter(Boolean).join(" · ") };
+}
+
+function fenced(label: string, status: string, untrusted: string) {
+  const fence = "`".repeat(1 + Math.max(2, ...(untrusted.match(/`+/g) ?? []).map(s => s.length)));
+  return `${label} (${status}) — untrusted page content:\n${fence}\n${untrusted}\n${fence}`;
+}
+
+/** An area pick (§4.10): chip `2 Area · Hero.tsx:12` (the containing element's line), `~12`
+ *  when approximate, or `source unknown`. The sent message names it as the chip showed it. */
+function areaAttachment(reply: PickReply, project: string, run: string, number: number, id: string, known: {
+  path: string; file?: string; known: boolean; approximate?: boolean; location: string; name: string;
+}): DraftPick {
+  const { cursor, untrusted, line, screenshot } = reply;
+  const { path, file, approximate, location } = known;
+  // The containing element as the tag line names it: its component, then its tag.
+  const inside = cursor.component ? `${cursor.component} ${cursor.tag}` : known.name;
+  const meta = known.known ? `${file}:${approximate ? "~" : ""}${line}` : "source unknown";
+  const text = `Area · ${meta}`;
+  const chip: PromptAttachment = {
+    id, name: "Area", number, meta, inert: !known.known,
+    label: `Pick ${number}, area inside ${inside}, ${location}`,
+    ...(screenshot ? { kind: "image", thumbnail: `data:image/jpeg;base64,${screenshot}` } as const : {}),
+    ...(!known.known ? { tone: "warning", status: UNKNOWN } as const
+      : approximate ? { tone: "info", status: "Approximate" } as const : {}),
+  };
+  const start = Math.max(1, (line ?? 1) - 1);
+  const source: CodeRef | undefined = known.known ? {
+    project, path, source: "link", line: line as number,
+    ...(approximate ? { line: start, endLine: start + 2, approximate: true } : {}),
+  } : undefined;
+  const status = known.known ? `${approximate ? "approximate" : "exact"} line ${line}` : "source unknown";
+  const attachment: PendingAttachment = {
+    id, name: `${number} ${text}`, status: "ready", kind: screenshot ? "image" : "file",
+    context: fenced(`Pick ${number}, ${text}`, status, untrusted),
+    ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
+  };
+  // The server names the inner elements by tag only (never page text): keep its list.
+  const names = typeof reply.detail === "string" && reply.detail.includes(": ")
+    ? reply.detail.slice(reply.detail.indexOf(": ") + 2) : "";
+  const detail = names ? `Inside ${inside}: ${names}` : `Inside ${inside}`;
+  const [l, t, r, b] = reply.area ?? cursor.box;
+  const [cl, ct] = cursor.box;
+  return { run, project, reply, cursor, chip, attachment, source, detail, area: [l - cl, t - ct, r - cl, b - ct] };
 }
 
 /** The same pick, numbered and keyed as before, but no longer claiming an exact line. */
@@ -138,7 +199,9 @@ export function togglePick(sessionId: string, project: string, run: string, repl
     if (replace && !original) return items;
     // A source-verification reload can give the clicked node a new badge handle.
     const clicked = reply.original_handle ?? reply.cursor.handle;
-    const same = items.find(p => p.run === run && (
+    // An area is always a new pick, and clicking an area's containing element picks that
+    // element: an area drops only by its badge or chip (§4.10).
+    const same = reply.kind === "area" ? undefined : items.find(p => !p.area && p.run === run && (
       p.cursor.handle || clicked
         ? p.cursor.handle === clicked
         : p.cursor.path.join(".") === reply.cursor.path.join(".") // older Preview panels

@@ -63,10 +63,18 @@ function add(parent, tag, text, left, top, width, height, line, visible=true) {
   if (parent) parent.children.push(el);
   return el;
 }
-const root = add(null, 'html', '', 0, 0, 400, 300, 1);
+const root = add(null, 'html', '', 0, 0, 400, short ? 60 : 300, 1);
 const document = {documentElement:root};
-const main = add(root, 'main', '', 0, 0, 300, 200, 1);
-if (!gone) {
+if (short) {
+  // A plain HTML folder: html is only as tall as its content, and nothing has a fiber.
+  const body = add(root, 'body', '', 0, 0, 400, 60, 1);
+  for (const el of [root, body, add(body, 'h1', 'untrusted heading', 45, 38, 100, 8, 1),
+                    add(body, 'p', 'untrusted paragraph', 45, 48, 100, 6, 1),
+                    add(body, 'button', 'untrusted button', 45, 55, 30, 4, 1)])
+    delete el.__reactFiber$test;
+}
+const main = short ? null : add(root, 'main', '', 0, 0, 300, 200, 1);
+if (!gone && !short) {
   const hero = add(main, bare ? 'div' : 'section', 'untrusted hero', 20, 20, 200, 120, 1);
   if (bare) delete hero.__reactFiber$test;
   add(hero, 'aside', 'outside', 180, 35, 30, 80, 2);
@@ -91,7 +99,7 @@ def region(app, monkeypatch):
     path.write_bytes(source.encode())
     mapping = json.dumps({"sources": ["Hero.tsx"], "sourcesContent": [source], "mappings": "AAAA;AACA;AACA"})
     page = app.page
-    page.region = {"count": 11, "bare": False, "mapped": 11}
+    page.region = {"count": 11, "bare": False, "mapped": 11, "short": False}
     page.scroll = (10, 100)
     call = page.call
 
@@ -104,7 +112,7 @@ def region(app, monkeypatch):
         expr = params.get("expression", "")
         if "protoagent.previewElements" in expr:
             script = (f"const [scrollX, scrollY] = {list(page.scroll)}, gone = {json.dumps(page.rect is None)};"
-                      f"const {{count, bare, mapped}} = {json.dumps(page.region)};"
+                      f"const {{count, bare, mapped, short}} = {json.dumps(page.region)};"
                       + _DOM + f"console.log(JSON.stringify({expr}));")
             value = subprocess.check_output([node, "-e", script], timeout=10)
             return {"result": {"value": json.loads(value)}}
@@ -198,6 +206,33 @@ async def test_turn_keeps_area_across_scroll_or_uses_both_page_shots(app, region
     size = (8, 8) if gone else (168, 128)
     assert pair["mode"] == ("page" if gone else "crop")
     assert (pair["before"], pair["after"]) == (_jpeg("red", size), _jpeg("blue", size))
+
+
+async def test_short_page_area_falls_back_to_the_page(app, region):
+    # A drag past the end of a short plain page: nothing but the page contains it.
+    app.page.region["short"] = True
+    picker = pkg.pick.Picker(app.page, app.manager)
+    reply = await picker.pick_area(AREA)
+    assert (reply["kind"], reply["number"], reply["label"]) == ("area", 1, "Area · source unknown")
+    assert reply["detail"] == "Inside Html: H1, P, Button"
+    assert (reply["cursor"]["tag"], reply["cursor"]["path"]) == ("html", [])
+    inner, marker = pkg.pick.boundaries.unwrap(reply["untrusted"])
+    data = json.loads(inner)
+    assert (data["tag"], data["container_source"], data["omitted"]) == ("html", "source unknown", 0)
+    assert [e["text"] for e in data["elements"]] == ["untrusted heading", "untrusted paragraph", "untrusted button"]
+    # The badge locator anchors on the page element (empty path) and keeps the drag in page px.
+    target = app.manager.server.pick_targets[marker.nonce]
+    assert (target["path"], target["tag"], target["rect"]) == ([], "html", [50, 135, 170, 215])
+    located = await picker.locate([target], include_offscreen=True)
+    assert located["rects"][target["key"]] == [0, 0, 400, 60]
+    # Both crop pictures use the drawn area, not the short page element.
+    app.state["messages"] = [HumanMessage(f"Pick 1\n```\n{reply['untrusted']}\n```\nchange color", id="one")]
+    app.page.clips.clear()
+    await app.write()
+    await app.check()
+    clip = {"x": 26, "y": 111, "width": 168, "height": 128, "scale": 1}
+    assert app.page.clips == [clip, clip]
+    assert _pair()["mode"] == "crop"
 
 
 def test_preview_bridge_maps_both_corners_through_letterboxing():

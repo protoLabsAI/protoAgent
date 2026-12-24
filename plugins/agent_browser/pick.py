@@ -137,7 +137,9 @@ _AREA = """function([left, top, right, bottom], limit, inspect, styles, after) {
       if (inside.length > limit) inside.pop();
     }
   }
-  if (!container) return null;
+  // A short page: html is only as tall as its content, so a drag past its end has no
+  // container. The page itself contains the area (empty path, like any located pick).
+  if (!container) container = document.documentElement;
   const result = inspect.call(container, styles);
   result.total = total;
   const last = inside.at(-1);

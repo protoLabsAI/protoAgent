@@ -25,3 +25,9 @@ it("keeps a bounded number of turns, dropping the oldest", () => {
   expect(turnPick("s", "t0")).toBeNull();
   expect(turnPick("s", "t200")?.key).toBe("k200");
 });
+
+it("an area pick's locator carries its rectangle, so a reveal brings the area into view", () => {
+  const area = { ...pick("a", "/"), area: [.1, .1, .5, .3] } as DraftPick;
+  recordTurnPicks("s1", "task-1", [area]);
+  expect(turnPick("s1", "task-1")?.area).toEqual([.1, .1, .5, .3]);
+});

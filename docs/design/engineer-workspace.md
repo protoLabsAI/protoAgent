@@ -292,7 +292,8 @@ style (solid accent outline) with its numbered badge at the top-left, like an el
 Esc during a drag cancels it and leaves picks unchanged. Clicking an area's badge drops that pick.
 The rectangle is stored in page coordinates, so it scrolls with the page; it is clamped to the
 visible page. Drawing is suspended while the text editor is open. A drag never starts text
-editing, and a double-click is still text edit (§4.9).
+editing, and a double-click is still text edit (§4.9). The mouse hint reads "Click to pick or
+drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop".
 
 **What the pick carries.** A picture of the area taken at release; the smallest element that
 contains the whole area, with its source line when known; and the main elements inside it, capped
@@ -421,6 +422,12 @@ Text edit in Preview is now in scope; see §4.9.
 - **Turn result (before/after, changed files, Undo, Redo, Undo to here):** a block on the
   assistant turn inside the existing message view (`ChatMessageView.tsx`).
 - **Preview tab:** the existing Code pane bar in `apps/web/src/codeviewer/` (`CodePane.tsx`).
+- **Area pick (§4.10):** the drag, its rectangle and its badge live in the Preview's pick overlay
+  (`apps/web/src/codeviewer/PreviewPicks.tsx`), which sends the stream's `pick-area` message; the
+  touch **Element · Area** choice sits in the same overlay's hint bar. The chip, detail line and
+  sent-message text come from `apps/web/src/chat/pickAttachments.ts`, and the turn's locator
+  (`turnPicks.ts`) carries the rectangle so a variation flip reveals the area, not only its
+  containing element.
 - The "Existing protoAgent chat" badge in the preview is a label for reviewers. Do not build it.
 
 ### 9.2 What the interface needs from the backend

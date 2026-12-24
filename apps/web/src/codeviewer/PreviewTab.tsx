@@ -610,12 +610,15 @@ function Running({ project, state, phase, layout }: {
     setPick(!picking);
   }
 
+  /** Esc during an area drag cancels the area and keeps Pick on (§4.10). */
+  const cancelArea = useRef<() => boolean>(() => false);
   useEffect(() => {
     if (!picking) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (cancelArea.current()) return;
       if (stageRef.current?.contains(document.activeElement)) pickButton.current?.focus();
       setPick(false);
     }
@@ -646,6 +649,7 @@ function Running({ project, state, phase, layout }: {
   const fullSize = useUI((s) => s.surfaceModal?.viewId === "code");
   const chatHidden = isMobile || fullSize;
   const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, isMobile);
+  cancelArea.current = picks.cancelArea;
   // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
   const movedRef = useRef(picks.moved);
   movedRef.current = picks.moved;
@@ -771,6 +775,7 @@ function Running({ project, state, phase, layout }: {
         </p>
       ) : null}
       <div className="preview-tab__live" aria-live="polite">{announce}</div>
+      <div className="preview-tab__live" aria-live="polite" data-testid="preview-picks-live">{picks.live}</div>
       <div aria-live="polite" className={picks.notice ? "preview-picks__notice" : "preview-tab__live"}>{picks.notice}</div>
       {showCompare && variations ? <PreviewCompare set={variations} frames={frames} /> : null}
       <div ref={stageRef} hidden={showCompare} className={`preview-tab__stage${preset ? " preview-tab__stage--device" : ""}`}>
