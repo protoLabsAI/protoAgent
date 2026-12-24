@@ -304,3 +304,19 @@ def test_the_panel_page_renders_the_card_and_sends_reopen():
     page = bp._INTERACTIVE_PAGE
     assert 'm.t==="stalled"' in page and "showStalled(m)" in page
     assert 'send({t:"reopen"})' in page and "window.reopenBrowser=reopenBrowser" in page
+
+
+def test_open_pages_counts_every_page_a_close_would_take(monkeypatch):
+    """pick_page_target only prefers real pages for streaming; open_pages must count the
+    chrome:// / devtools:// pages too, since closing the browser closes them as well."""
+    import io
+    targets = [{"type": "page", "url": URL}, {"type": "page", "url": "devtools://devtools/x"},
+               {"type": "page", "url": "chrome://settings/"}, {"type": "service_worker", "url": URL}]
+    monkeypatch.setattr(bs.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(targets).encode()))
+    assert [t["url"] for t in bs.open_pages("ws://127.0.0.1:9222/devtools/page/1")] == [
+        URL, "devtools://devtools/x", "chrome://settings/"]
+
+    def unreadable(*a, **k):
+        raise OSError("refused")
+    monkeypatch.setattr(bs.urllib.request, "urlopen", unreadable)
+    assert bs.open_pages("ws://127.0.0.1:9222/devtools/page/1") is None

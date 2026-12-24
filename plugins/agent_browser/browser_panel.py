@@ -232,11 +232,14 @@ def build_panel_data_router(cfg: dict | None):
         minting phone (if it is one) rides along, so the socket closes when it's revoked."""
         return JSONResponse({"ticket": browser_stream.mint_ticket(_minting_device(request))})
 
+    def _resolve_page():
+        """The shared session's streamable page (blocking — run it off the event loop)."""
+        return browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env())
+
     async def _attach(recovery: _Recovery):
         current = recovery.relaunch
         if current is None or current.done():
-            target = await asyncio.to_thread(
-                lambda: browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env()))
+            target = await asyncio.to_thread(_resolve_page)
             if current is recovery.relaunch:
                 return current, target
         # A relaunch started before or during the lookup. Wait for its new page.
@@ -466,8 +469,7 @@ def build_panel_data_router(cfg: dict | None):
         rc, err = await asyncio.to_thread(lambda: _run(*launch_flags(cfg), "open", *target))
         if rc != 0:
             return None, err
-        return await asyncio.to_thread(
-            lambda: browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env()))
+        return await asyncio.to_thread(_resolve_page)
 
     # ── Workspace Preview session (preview.py) — gated HTTP like /nav ─────────────
     @router.get("/preview")

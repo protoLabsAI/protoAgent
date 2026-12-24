@@ -139,7 +139,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("double-click edits the run's source text and leaves the numbered picks exactly as they were", async () => {
+it.each([
+  { index: 2, text: " file.", position: 2 },
+  { index: undefined, text: "To get started, edit the ", position: 1 },
+])("double-click opens text $position of the mixed heading and preserves the numbered picks", async ({ index, text, position }) => {
   const resolve = vi.spyOn(api, "previewTextResolve").mockResolvedValue(RESOLVED);
   const s = await openPreview();
   act(() => s.overlay.click());
@@ -156,22 +159,53 @@ it("double-click edits the run's source text and leaves the numbered picks exact
   expect(draftPicks()).toEqual(before);
   expect(s.last("pick")).toBeDefined();
   expect(s.post.mock.calls.filter((c) => (c[0] as { t: string }).t === "pick")).toHaveLength(2);
-  s.reply();                                   // the page names the element under the pointer
+  s.reply({ cursor: { ...CURSOR, run_index: index } });
   await flush();
 
-  expect(resolve).toHaveBeenCalledWith({ handle: "h1" });
+  expect(resolve).toHaveBeenCalledWith({ handle: "h1", run: index });
   expect(panel()?.dataset.phase).toBe("editing");
-  expect(field().value).toBe("To get started, edit the ");
+  expect(field().value).toBe(text);
   expect(document.activeElement).toBe(field());
   expect(host.textContent).toContain("src/Hero.tsx:9");
   // Two editable runs (the whitespace one is skipped): the run row shows.
-  expect(host.textContent).toContain("Text 1 of 2");
+  expect(host.textContent).toContain(`Text ${position} of 2`);
   expect(draftPicks()).toEqual(before);
 
   // Page picking is suspended while the editor is open.
   const picks = s.post.mock.calls.length;
   act(() => s.overlay.click());
   expect(s.post.mock.calls.length).toBe(picks);
+});
+
+it.each([
+  { index: 0, text: "Ada", code: "variable", reason: "This text comes from a variable, not a literal in the source." },
+  { index: 1, text: " ", code: "space", reason: "This is only the spacing between elements, not text to edit." },
+])("double-click shows the pointed run's $code refusal even with an editable sibling", async (target) => {
+  const runs = RESOLVED.runs.map(r => r.index === target.index ? { ...target, editable: false } : r);
+  vi.spyOn(api, "previewTextResolve").mockResolvedValue({ ...RESOLVED, runs, first_editable: target.index === 0 ? 2 : 0 });
+  const s = await openPreview();
+  act(() => { s.overlay.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })); });
+  s.reply({ cursor: { ...CURSOR, run_index: target.index } });
+  await flush();
+
+  expect(field()).toBeNull();
+  expect(panel()?.dataset.phase).toBe("refused");
+  expect(live()).toBe(`Can't edit this text here. ${target.reason}`);
+});
+
+it.each(["F2", "Edit text"])("%s ignores the pointer's run and opens the first editable text", async (entry) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {},
+  }));
+  vi.spyOn(api, "previewTextResolve").mockResolvedValue(RESOLVED);
+  const s = await openPreview();
+  if (entry === "F2") act(() => s.overlay.focus());
+  else act(() => s.overlay.click());
+  s.reply({ cursor: { ...CURSOR, run_index: 2 } });
+  if (entry === "F2") key(s.overlay, "F2");
+  else act(() => button("Edit text").click());
+  await flush();
+  expect(field().value).toBe("To get started, edit the ");
 });
 
 it("refuses text that is not a source literal with the server's reason under the heading (r1)", async () => {

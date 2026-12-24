@@ -55,7 +55,7 @@ _NAVIGATE = """function(path, move, handle) {
 
 # Read the host fiber first. A library may create the DOM node in node_modules,
 # in which case its owner's creation stack locates the component JSX in the app.
-_INSPECT = """function(properties, summary = false) {
+_INSPECT = """function(properties, summary = false, point = null) {
   const el = this.nodeType === 1 ? this : this.parentElement;
   const owners = [];
   let f = el[Object.keys(el).find(k => k.startsWith('__reactFiber$'))];
@@ -98,7 +98,24 @@ _INSPECT = """function(properties, summary = false) {
     if (!n.parentElement) path.unshift('shadow');
     n = n.parentElement || parent.host;
   }
-  return {tag: el.localName, handle, path,
+  function textRunAt([x, y]) {
+    const node = document.caretPositionFromPoint
+      ? document.caretPositionFromPoint(x, y)?.offsetNode
+      : document.caretRangeFromPoint?.(x, y)?.startContainer;
+    if (node?.nodeType !== 3 || node.parentElement !== el) return;
+    // Carets snap to nearby text even in padding or past the end of a wrapped line.
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if (![...range.getClientRects()].some(r =>
+      x >= r.left && x < r.right && y >= r.top && y < r.bottom)) return;
+    // Match text_edit.analyze: direct text children, including whitespace-only spacers.
+    let index = 0;
+    for (const child of el.childNodes) {
+      if (child === node) return index;
+      if (child.nodeType === 3) index++;
+    }
+  }
+  return {tag: el.localName, handle, path, run_index: point ? textRunAt(point) : undefined,
           child: Array.from((el.shadowRoot || el).children || []).some(c => c.getClientRects().length),
           scroll: [window.scrollX, window.scrollY],
           size: [Math.round(rect.width), Math.round(rect.height)], text: (el.textContent || '').slice(0, 512),
@@ -720,7 +737,7 @@ class Picker:
                 return
             await asyncio.sleep(min(_SETTLE_POLL_S, remaining))
 
-    async def _inspect(self, x, y, *, path=None, move=None, handle=None, area=None, after=None):
+    async def _inspect(self, x, y, *, path=None, move=None, handle=None, area=None, after=None, hover=False):
         cdp = self.cdp
         state = await cdp.call("Runtime.evaluate", returnByValue=True,
                                expression="[location.origin, window.scrollX, window.scrollY, innerWidth, innerHeight]")
@@ -737,9 +754,13 @@ class Picker:
             if not element:
                 raise ValueError
             return element, (sx, sy), (w, h)
+        arguments = [{"value": _STYLES}]
         if path is None and handle is None:
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError
+            if hover:
+                # Caret APIs take viewport coordinates, unlike DOM.getNodeForLocation.
+                arguments.extend([{"value": False}, {"value": [x, y]}])
             node = await cdp.call("DOM.getNodeForLocation", x=math.floor(x + sx), y=math.floor(y + sy))
             obj = await cdp.call("DOM.resolveNode", backendNodeId=node["backendNodeId"])
             oid = obj["object"]["objectId"]
@@ -756,7 +777,7 @@ class Picker:
                 raise ValueError
         try:
             result = await cdp.call("Runtime.callFunctionOn", objectId=oid, functionDeclaration=_INSPECT,
-                                    arguments=[{"value": _STYLES}], returnByValue=True)
+                                    arguments=arguments, returnByValue=True)
         finally:
             await cdp.call("Runtime.releaseObject", objectId=oid)
         element = result["result"]["value"]
@@ -781,6 +802,7 @@ class Picker:
         return {"handle": element.get("handle"), "path": element.get("path", []), "child": element.get("child", False),
                 "rect": element["rect"], "viewport": viewport, "size": element.get("size"),
                 "tag": element["tag"][:100],
+                **({"run_index": element["run_index"]} if type(element.get("run_index")) is int else {}),
                 **({"page": element["page"][:2048]} if isinstance(element.get("page"), str) else {}),
                 "component": next((o["tag"][:100] for o in owners[1:] if o.get("tag")), "")}
 
@@ -803,7 +825,7 @@ class Picker:
     async def inspect(self, x, y, *, path=None, move=None, handle=None):
         """Hover or move the keyboard cursor without resolving source or reloading."""
         await self.prepare()
-        element, _, viewport = await self._inspect(x, y, path=path, move=move, handle=handle)
+        element, _, viewport = await self._inspect(x, y, path=path, move=move, handle=handle, hover=True)
         return {"t": "pick-hover", "cursor": self._cursor(element, viewport)}
 
     async def pick_area(self, rect: dict) -> dict:

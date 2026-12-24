@@ -61,7 +61,7 @@ const currentSession = () => chatStore.getSnapshot().currentSessionId;
 /** `editing`: the text editor is open (§4.9), so nothing is picked or drawn. `onEdit` opens the
  *  text editor on an element: a double-click, F2 on the outlined element, or "Edit text". */
 export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean, editing = false,
-  onEdit?: (cursor: PickCursor, from: HTMLElement | null) => void) {
+  onEdit?: (cursor: PickCursor, from: HTMLElement | null, runIndex?: number) => void) {
   const sessionId = useSyncExternalStore(chatStore.subscribe, currentSession);
   const picks = useDraftPicks(sessionId);
   // An edit nothing reports (an outside editor, a terminal, run_command) still turns an
@@ -333,7 +333,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           editRequest.current = 0;
           if (reply.cursor) {
             setCursor(reply.cursor);
-            onEditRef.current?.(reply.cursor, page.current);
+            onEditRef.current?.(reply.cursor, page.current, reply.cursor.run_index);
           }
         }
         if (hover.current !== reply.request) return;

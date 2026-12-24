@@ -129,8 +129,9 @@ const GONE_CODES = new Set(["gone", "no_run", "no_page", "no_preview"]);
 const GONE_TEXT = "That element is no longer on the page.";
 const EDITING_TEXT = "Enter to save · Esc to cancel.";
 
-/** Open the editor on `cursor`'s first editable run. A second edit never replaces an open one. */
-export async function openTextEdit(project: string, run: string, cursor: PickCursor, returnTo: HTMLElement | null) {
+/** Only a double-click targets a specific run. F2 and Edit text use the first editable run. */
+export async function openTextEdit(project: string, run: string, cursor: PickCursor, returnTo: HTMLElement | null,
+  runIndex?: number) {
   if (useTextEdit.getState().edit || (!cursor.handle && !cursor.path.length)) return;
   const edit: TextEdit = {
     project, run, cursor, phase: "checking", file: null, line: null, revision: null, runs: [], at: 0,
@@ -139,20 +140,25 @@ export async function openTextEdit(project: string, run: string, cursor: PickCur
   useTextEdit.setState({ edit });
   say("Checking source…");
   try {
-    const r = await api.previewTextResolve({ handle: cursor.handle });
+    const r = await api.previewTextResolve({ handle: cursor.handle, run: runIndex });
+    if (useTextEdit.getState().edit !== edit) return;
     const runs = editableRuns(r.runs);
-    if (!runs.length || !r.revision) {
-      // No editable run: the refusal names the first run's reason (whitespace runs have none).
-      const first = r.runs.find((x) => !x.editable && x.reason);
-      patch({ phase: "refused", file: r.file, line: r.line, reason: first?.reason ?? "", status: "" }, edit);
-      say(first?.reason ? `${REFUSED_TITLE} ${first.reason}` : REFUSED_TITLE);
+    // DOM indices include refused runs and spacers. The editor's position skips both.
+    const at = runIndex === undefined ? 0 : runs.findIndex((x) => x.index === runIndex);
+    if (!runs[at] || !r.revision) {
+      const refused = runIndex === undefined
+        ? r.runs.find((x) => !x.editable && x.reason)
+        : r.runs.find((x) => x.index === runIndex);
+      patch({ phase: "refused", file: r.file, line: r.line, reason: refused?.reason ?? "", status: "" }, edit);
+      say(refused?.reason ? `${REFUSED_TITLE} ${refused.reason}` : REFUSED_TITLE);
       return;
     }
     patch({
-      phase: "editing", file: r.file, line: r.line, revision: r.revision, runs, at: 0,
-      original: runs[0].text, text: runs[0].text, status: EDITING_TEXT, select: 1,
+      phase: "editing", file: r.file, line: r.line, revision: r.revision, runs, at,
+      original: runs[at].text, text: runs[at].text, status: EDITING_TEXT, select: 1,
     }, edit);
   } catch (error) {
+    if (useTextEdit.getState().edit !== edit) return;
     const d = detailOf(error);
     if (GONE_CODES.has(d.code) || (error instanceof ApiError && error.status === 404)) {
       patch({ phase: "gone", status: GONE_TEXT }, edit);
