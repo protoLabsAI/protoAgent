@@ -5,7 +5,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, typ
 import { chatStore } from "../chat/chat-store";
 import { useCodeViewer } from "./store";
 import {
-  areaBox, removePicks, togglePick, useDraftPicks, type Box, type DraftPick, type PickCursor, type PickReply,
+  areaBox, removePicks, restorePicks, sameCursor, togglePick, useDraftPicks,
+  type Box, type DraftPick, type PickCursor, type PickReply,
 } from "../chat/pickAttachments";
 import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
 import type { PickLocator } from "../chat/turnPicks";
@@ -278,7 +279,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   useEffect(() => { if (!picking) setTouchMode("element"); }, [picking]);
   // The text editor opened mid-drag: drop the rectangle, add nothing.
   useEffect(() => {
-    if (!editing) return;
+    if (!editing) {
+      clearPendingAsk();
+      return;
+    }
     area.current = null;
     setDrawn(null);
   }, [editing]);
@@ -350,6 +354,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         setNotice(req.t === "pick-area" ? "Could not pick this Preview area." : "Could not pick this Preview element.");
         return;
       }
+      if (req.done && currentSession() !== req.sessionId) return;
       if (!chatStore.getSnapshot().sessions.some(s => s.id === req.sessionId)) return;
       // An area pick keeps the rectangle that was drawn; anything else is an element pick.
       const isArea = req.t === "pick-area" && reply.kind === "area";
@@ -370,7 +375,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           if (!isArea) setCursor(reply.cursor);
         }
         if (picked?.area) setLive(`Pick ${picked.chip.number}, ${picked.chip.label!.split(", ")[1]}.`);
-        req.done?.();
+        if (picked) req.done?.();
       } catch {
         if (!reply.reloaded) setNotice("Could not read this Preview pick.");
       }
@@ -432,12 +437,20 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     return true;
   }
 
+  /** Only the latest Ask Engineer request for an open edit can change the draft. */
+  function clearPendingAsk() {
+    for (const [id, req] of pending.current) if (req.done) pending.current.delete(id);
+  }
+
   /** Ask Engineer from a refused text edit: add this element ONCE to the draft's picks (an
    *  element already picked stays as it is), then `done`. */
   function addPick(c: PickCursor, done?: () => void) {
-    const known = picksRef.current.some(p => !p.area && (c.handle ? p.cursor.handle === c.handle
-      : p.cursor.path.join(".") === c.path.join(".")));
-    if (known || !send("pick", cursorTarget(c), undefined, done)) done?.();
+    clearPendingAsk();
+    if (picksRef.current.some(p => !p.area && sameCursor(p.cursor, c))) {
+      done?.();
+      return;
+    }
+    send("pick", cursorTarget(c), undefined, done);
   }
 
   /** A double-click: forget its first click's pick (sent or already applied), then open the
@@ -447,12 +460,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     gesture.current = null;
     if (g) {
       pending.current.delete(g.request);
-      useCodeViewer.setState(s => {
-        const all = new Map(s.picks);
-        if (g.before.length) all.set(g.sessionId, g.before);
-        else all.delete(g.sessionId);
-        return { picks: all };
-      });
+      restorePicks(g.sessionId, g.before);
       setLatest(undefined);
       setLive("");
     }
@@ -523,8 +531,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
 
   const shown = measured.epoch === epoch ? measured.boxes : {};
   /** Where the outlined element is now (the editor anchors to it); undefined when unknown. */
-  const boxOf = (c: PickCursor) => cursor && (c.handle ? cursor.handle === c.handle : cursor.path.join(".") === c.path.join("."))
-    ? cursor.box : undefined;
+  const boxOf = (c: PickCursor) => cursor && sameCursor(cursor, c) ? cursor.box : undefined;
   const overlay = (
     <>
       {picking && (

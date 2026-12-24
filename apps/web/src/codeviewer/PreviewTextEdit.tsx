@@ -84,9 +84,10 @@ export function announceLocked() {
   say(LOCKED_TEXT);
 }
 
-/** True while an edit is open in this project (any run). */
-export function useTextEditOpen(project?: string) {
-  return useTextEdit((s) => !!s.edit && (project === undefined || s.edit.project === project));
+/** A variation turn can touch more than one project. Match any of them, on any run. */
+export function useTextEditOpen(project?: string | readonly string[]) {
+  const projects = typeof project === "string" ? [project] : project;
+  return useTextEdit((s) => !!s.edit && (projects === undefined || projects.includes(s.edit.project)));
 }
 
 /** The Code pane's unsaved drafts of `project` (project-relative paths), sent with save and

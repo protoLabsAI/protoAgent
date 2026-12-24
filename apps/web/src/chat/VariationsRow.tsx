@@ -73,7 +73,7 @@ export function VariationsRow({
   const set = useVariationSet(sessionId);
   // An open Preview text edit locks "Use this" (it would rewrite the file under the edit):
   // focusable, described, and announced in the Preview's status region (§4.9).
-  const editing = useTextEditOpen();
+  const editing = useTextEditOpen(set ? turnProjects(set.row) : []);
   const lockedId = useId();
   // A server refusal can arrive before this tab learns the session is busy.
   // Clear it on the busy → idle edge, leaving file conflicts alone.

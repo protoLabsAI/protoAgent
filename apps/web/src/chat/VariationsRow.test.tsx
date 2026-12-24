@@ -50,6 +50,7 @@ vi.mock("../lib/notify", () => ({ notifyIfHidden: vi.fn() }));
 
 import { ArtifactChatSendContext } from "../artifacts/ArtifactRefChip";
 import { setCodePaneEnabled } from "../codeviewer/enabled";
+import { LOCKED_TEXT, openTextEdit, resetTextEdit, useTextEdit } from "../codeviewer/PreviewTextEdit";
 import { api, ApiError } from "../lib/api";
 import type { UndoTurn, VariantList, VariantRow } from "../lib/api";
 import { chatStore } from "./chat-store";
@@ -140,6 +141,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  resetTextEdit();
   host.remove();
   qc.clear();
   setCodePaneEnabled(false);
@@ -206,6 +208,29 @@ describe("the variations row", () => {
     await click("Next variation");
     expect(position()).toBe("1 of 3 · Original");
     expect(api.fsVariantSwitch).toHaveBeenCalledTimes(5);
+  });
+
+  it("locks Use this only while the variation turn includes the project being edited", async () => {
+    vi.spyOn(api, "previewTextResolve").mockRejectedValue(new ApiError(409, "Refused"));
+    await openTextEdit("web", "run", {
+      handle: "h1", path: [1], tag: "h1", component: "", child: false, size: [1, 1], box: [0, 0, 1, 1],
+    }, null);
+    await mount([row({ turn: "t2", at: 200, project: null, paths: ["api/index.ts", "web/src/Hero.tsx"] })]);
+    const use = button("Use this");
+    use.focus();
+    expect(document.activeElement).toBe(use);
+    expect(use.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(use.getAttribute("aria-describedby")!)?.textContent).toBe(LOCKED_TEXT);
+    await click("Use this");
+    expect(stream).not.toHaveBeenCalled();
+    expect(useTextEdit.getState().announce.text).toBe(LOCKED_TEXT);
+
+    const other = row({ turn: "t2", at: 200, project: "api", paths: ["index.ts"] });
+    act(() => useTurnUndoStore.setState({ rows: { [sessionId]: [other] } }));
+    expect(button("Use this").hasAttribute("aria-disabled")).toBe(false);
+    await click("Use this");
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(useTextEdit.getState().edit?.project).toBe("web");
   });
 
   it.each(["Use this", "Artifact", "Component"])("%s leaves text and picks for the next composer send", async (action) => {

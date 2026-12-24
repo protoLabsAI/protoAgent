@@ -723,7 +723,8 @@ function Running({ project, state, phase, layout }: {
   // The address appears exactly once at every width (§4.4): in the bar at full width, in the
   // size menu at ~700px, and in this frame header only at 360px.
   const scaled = preset ? scaleLabel(label, fit?.scale ?? 0) : label;
-  const title = !running ? "Starting…" : phone ? (preset ? `${server.url} · ${scaled}` : server.url) : scaled;
+  const title = running && phone ? (preset ? `${server.url} · ${scaled}` : server.url)
+    : preset || running ? scaled : "Starting…";
 
   /** Ask Engineer on a refused text edit: the element joins the existing draft's picks once,
    *  every other pick and the message text stay, and the message box gets focus (Chat opens

@@ -91,7 +91,7 @@ function stream() {
       }));
     });
   }
-  const last = (t: string) => post.mock.calls.map((c) => c[0] as { t: string }).filter((m) => m.t === t).pop();
+  const last = (t: string) => post.mock.calls.map((c) => c[0] as { t: string; request: number }).filter((m) => m.t === t).pop();
   return { overlay, post, reply, last };
 }
 
@@ -202,9 +202,23 @@ it("Ask Engineer adds the element once to the existing picks and focuses the mes
   });
   const s = await openPreview();
   await editWithF2(s);
+  // The stream can still be opening when returning to a refused edit.
+  const frame = vi.spyOn(host.querySelector("iframe")!, "contentWindow", "get").mockReturnValue(null);
+  act(() => button("Ask Engineer").click());
+  expect(host.textContent).toContain("Preview is still opening.");
+  expect(panel()?.dataset.phase).toBe("refused");
+  expect(draftPicks()).toEqual([]);
+  expect(mocks.prefill).not.toHaveBeenCalled();
+  frame.mockRestore();
+
   act(() => button("Ask Engineer").click());
   expect(s.last("pick")).toMatchObject({ handle: "h1" });
+  expect(panel()?.dataset.phase).toBe("refused");
+  expect(mocks.prefill).not.toHaveBeenCalled();
+  const first = s.last("pick")!;
+  act(() => button("Ask Engineer").click());
   s.reply();
+  s.reply(first);  // a late reply cannot toggle the pick back off
   expect(draftPicks().map((p) => p.chip.number)).toEqual([1]);
   expect(panel()).toBeNull();
   expect(mocks.prefill).toHaveBeenCalledWith("");
@@ -215,6 +229,19 @@ it("Ask Engineer adds the element once to the existing picks and focuses the mes
   act(() => button("Ask Engineer").click());
   expect(s.post.mock.calls.length).toBe(sent);
   expect(draftPicks().map((p) => p.chip.number)).toEqual([1]);
+  expect(panel()).toBeNull();
+  expect(mocks.prefill).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a late Ask Engineer pick after Cancel", async () => {
+  vi.spyOn(api, "previewTextResolve").mockRejectedValue(new ApiError(409, "Refused"));
+  const s = await openPreview();
+  await editWithF2(s);
+  act(() => button("Ask Engineer").click());
+  act(() => button("Cancel").click());
+  s.reply(s.last("pick")!);
+  expect(draftPicks()).toEqual([]);
+  expect(mocks.prefill).not.toHaveBeenCalled();
 });
 
 it("a stale file returns a conflict and keeps the operator's text, with no stale Save (r2)", async () => {

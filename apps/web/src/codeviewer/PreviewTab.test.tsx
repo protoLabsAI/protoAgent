@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type PreviewServer, type PreviewState, type VariantRow } from "../lib/api";
 import PreviewTab, { frameFit, PREVIEW_STREAM_PATH, previewLayout, resetPreviewOpens, scaleLabel } from "./PreviewTab";
 import { REVEAL_MS, SETTLE_MS } from "./PreviewPicks";
+import { LOCKED_TEXT, resetTextEdit } from "./PreviewTextEdit";
 import { resetCodeViewer, setDiffProject, useCodeViewer } from "./store";
 import { STAMP_POLL_MS } from "./liveRefresh";
 import { useUI } from "../state/uiStore";
@@ -101,6 +102,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  resetTextEdit();
   client.clear();
   vi.useRealTimers();
   host.remove();
@@ -279,11 +281,16 @@ describe("not started", () => {
 });
 
 describe("loading and running", () => {
-  it("loading shows the last log line and an unconfirmed address, with no bar controls", async () => {
-    fakeSession(stateOf(server({ running: false, url_confirmed: false, log: ["> vite", "compiling…"] })));
+  it.each([
+    ["fit", "Starting…"],
+    ["laptop", "Laptop 1440 · shown at 50%"],
+  ])("loading with %s shows the frame title, last log line and unconfirmed address without controls", async (device, title) => {
+    width = 720;
+    fakeSession(stateOf(server({ running: false, url_confirmed: false, log: ["> vite", "compiling…"] }), "app", device));
     await render(<PreviewTab project="app" />);
 
     expect(tab().dataset.phase).toBe("loading");
+    expect(host.querySelector(".preview-tab__frame")?.textContent).toContain(title);
     expect(host.querySelector("[data-testid=preview-loading-status]")?.textContent).toContain("compiling…");
     expect(host.querySelector("[data-testid=preview-unconfirmed]")?.textContent).toBe(
       "Address not confirmed yet: http://localhost:5173/");
@@ -1060,6 +1067,31 @@ describe("Compare (variations, full width only)", () => {
     resetTurnUndoStore();
     resetVariationsStore();
   }));
+
+  it.each([[1100, "Compare"], [360, "Back to message"]] as const)(
+    "at %ipx an edit keeps %s focusable and announces why it is locked", async (w, name) => {
+      width = w;
+      mocks.mobile = w === 360;
+      fakeSession(stateOf(server()));
+      showSet();
+      vi.spyOn(api, "previewTextResolve").mockRejectedValue(new ApiError(409, "Refused"));
+      await render(<PreviewTab project="app" />);
+      act(() => button("Pick").click());
+      const { overlay, reply } = stream();
+      act(() => overlay.focus());
+      reply();
+      await act(async () => { overlay.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true })); });
+      const control = button(name);
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      expect(control.getAttribute("aria-disabled")).toBe("true");
+      expect(document.getElementById(control.getAttribute("aria-describedby")!)?.textContent).toBe(LOCKED_TEXT);
+      act(() => control.click());
+      expect(host.querySelector("[data-testid=preview-text-edit-live]")?.textContent?.trim()).toBe(LOCKED_TEXT);
+      expect(host.querySelector("[data-testid=preview-compare]")).toBeNull();
+      expect(host.querySelector(".preview-picks__overlay")).toBe(overlay);
+      expect(mocks.prefill).not.toHaveBeenCalled();
+    });
 
   it("at full width shows every version as a labelled frame; selected and focus differ; a cell flips", async () => {
     width = 1100;
