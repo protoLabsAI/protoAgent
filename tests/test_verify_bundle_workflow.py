@@ -41,6 +41,17 @@ def test_bump_gate_passes_repository_dispatch_and_skips_pull_request() -> None:
     assert condition == "github.event_name != 'pull_request' && github.ref_name != 'bump-pins'"
 
 
+def test_the_bump_branch_result_is_posted_where_the_pr_shows_it() -> None:
+    """A workflow_dispatch run's checks never appear on the PR, so without this a
+    failing bump looks the same as a passing one to whoever merges it."""
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    report = workflow["jobs"]["report"]
+    assert report["needs"] == "verify"
+    assert "always()" in report["if"] and "github.ref_name == 'bump-pins'" in report["if"]
+    assert "context=verify" in report["steps"][0]["run"]
+    assert workflow["permissions"]["statuses"] == "write"
+
+
 def test_pr_verify_and_weekly_cron_are_unchanged() -> None:
     """S1 adds the dispatch only — PR-triggered verify and the Monday cron stay
     as they were (the cadence change is S2's slice)."""

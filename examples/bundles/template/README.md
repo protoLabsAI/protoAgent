@@ -32,9 +32,10 @@ wholesale every run, so hand edits to it don't survive the next bump.
 
 GitHub does **not** start `pull_request` workflows for a PR opened with the repository
 `GITHUB_TOKEN` ([GitHub's docs][gh-token-docs]). It does allow that token to start a
-`workflow_dispatch` run, so the `bump` job starts `verify` on `bump-pins` itself. The result
-shows on the PR like any other check. This needs `actions: write` and a `workflow_dispatch`
-trigger, both in the template.
+`workflow_dispatch` run, so the `bump` job starts `verify` on `bump-pins` itself. GitHub
+doesn't list such a run among the PR's checks, so the `report` job posts its result there as a
+`verify` status. This needs `actions: write`, `statuses: write` and a `workflow_dispatch`
+trigger, all in the template.
 
 If the run can't be started, the job **fails**, comments on the PR and adds a
 `needs-approval` label. Someone with write access can then click **Approve and run

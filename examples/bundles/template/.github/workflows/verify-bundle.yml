@@ -34,6 +34,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write # labeling the pin-bump PR (`gh pr edit --add-label`) rides the issues API
+  statuses: write # show the bump branch's verify result on its PR
   actions: write # start `verify` on the bump branch, and `gh run list` to see that it did
 
 jobs:
@@ -58,6 +59,21 @@ jobs:
       - name: Verify pin set (install + load + probe declared views)
         working-directory: protoagent
         run: uv run --no-sync python "$GITHUB_WORKSPACE/scripts/verify_bundle.py" "$GITHUB_WORKSPACE"
+
+  # GitHub doesn't list a workflow_dispatch run among a PR's checks, so the result of the
+  # verify run `bump` starts is posted as a commit status, which it does list.
+  report:
+    needs: verify
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'bump-pins'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ needs.verify.result == 'success' && 'success' || 'failure' }}
+        run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA"
+          -f state="$STATE" -f context=verify -f description="Bundle verification: $STATE"
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   bump:
     # Not on the bump branch: the verify run this job starts there must not bump again.
