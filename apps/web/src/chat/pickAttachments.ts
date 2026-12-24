@@ -92,8 +92,10 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   } : undefined;
   const label = `Pick ${number}`;
   const status = known ? `${approximate ? "approximate" : "exact"} line ${line}` : "source unknown";
+  // The sent message names the pick as the chip showed it (§4.5): "1 Button · Hero.tsx:9",
+  // "2 Quote · source unknown", "3 Link · Hero.tsx:~10" — never a bare "Pick 1".
   const attachment: PendingAttachment = {
-    id, name: label, status: "ready", kind: screenshot ? "image" : "file",
+    id, name: `${number} ${name} · ${meta ?? "source unknown"}`, status: "ready", kind: screenshot ? "image" : "file",
     context: fenced(label, status, untrusted),
     ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
   };

@@ -20,7 +20,7 @@ import { Tooltip, useToast } from "@protolabsai/ui/overlays";
 import { Badge, Button, Empty } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Columns3, MessageSquarePlus, MonitorPlay, MonitorSmartphone, MousePointerClick, Play, RotateCw } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 
 import { onChatReady } from "../app/chatSlashPalette";
 import { navigate } from "../app/palette/nav";
@@ -35,6 +35,10 @@ import { useIsMobile } from "../lib/useIsMobile";
 import { useUI } from "../state/uiStore";
 import { PreviewCompare, useComparisonFrames } from "./PreviewCompare";
 import { usePreviewPicks } from "./PreviewPicks";
+import {
+  announceLocked, LOCKED_TEXT, openTextEdit, PreviewTextEditPanel, TextEditUndo, TextEditUndoAlert, useTextEdit,
+  useTextEditAnnouncement, useTextEditOpen,
+} from "./PreviewTextEdit";
 import { markRetryRefused, useCodeViewer } from "./store";
 
 /** The plugin page the frame hosts: the Browser panel's stream client without its toolbar. */
@@ -588,7 +592,12 @@ function Running({ project, state, phase, layout }: {
   const qc = useQueryClient();
   const server = state.server!;
   const running = phase === "running";
-  const [picking, setPicking] = useState(false);
+  // An open text edit survives a tab switch, and editing needs Pick on: come back picking.
+  const [picking, setPicking] = useState(() => useTextEdit.getState().edit?.project === project);
+  const editing = useTextEditOpen(project);
+  const editAnnounce = useTextEditAnnouncement();
+  const editCursor = useTextEdit((s) => (s.edit?.project === project ? s.edit.cursor : undefined));
+  const lockedId = useId();
   const [announce, setAnnounce] = useState("");
   const [stageRef, stage] = useElementSize<HTMLDivElement>();
   const device = state.device || "fit";
@@ -604,8 +613,15 @@ function Running({ project, state, phase, layout }: {
   }
 
   const pickButton = useRef<HTMLButtonElement | null>(null);
+  /** While a text edit is open, the controls that would close or hide it stay focusable but
+   *  do nothing except say why (§4.9): Pick off, Compare and Back to message. */
+  const lockProps = editing ? { "aria-disabled": true, "aria-describedby": lockedId } as const : {};
   function togglePickMode(event: MouseEvent<HTMLButtonElement>) {
     pickButton.current = event.currentTarget;
+    if (editing && picking) {
+      announceLocked();
+      return;
+    }
     if (!picking) setComparing(false); // picking needs the live page, not the grid
     setPick(!picking);
   }
@@ -616,6 +632,9 @@ function Running({ project, state, phase, layout }: {
     if (!picking) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      // Esc belongs to the open text editor (it cancels the edit there); elsewhere Pick off
+      // is locked while an edit is open.
+      if (useTextEdit.getState().edit?.project === project) return;
       event.preventDefault();
       event.stopPropagation();
       if (cancelArea.current()) return;
@@ -624,7 +643,7 @@ function Running({ project, state, phase, layout }: {
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [picking]);
+  }, [picking, project]);
 
   async function setDevice(value: string) {
     if (value === CUSTOM || value === device) return;
@@ -648,7 +667,9 @@ function Running({ project, state, phase, layout }: {
   const isMobile = useIsMobile();
   const fullSize = useUI((s) => s.surfaceModal?.viewId === "code");
   const chatHidden = isMobile || fullSize;
-  const picks = usePreviewPicks(project, `${project}|${runId(server)}`, running && picking, isMobile);
+  const run = `${project}|${runId(server)}`;
+  const picks = usePreviewPicks(project, run, running && picking, isMobile, editing,
+    (cursor, from) => void openTextEdit(project, run, cursor, from));
   cancelArea.current = picks.cancelArea;
   // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
   const movedRef = useRef(picks.moved);
@@ -687,6 +708,10 @@ function Running({ project, state, phase, layout }: {
   const showCompare = frames !== null && comparing;
 
   function backToMessage() {
+    if (editing) {
+      announceLocked();
+      return;
+    }
     setPick(false);
     if (useUI.getState().surfaceModal?.viewId === "code") useUI.getState().closeSurfaceModal();
     requestAnimationFrame(() => onChatReady(() => prefillChatDraft(""), navigate));
@@ -695,13 +720,27 @@ function Running({ project, state, phase, layout }: {
   const preset = device === "fit" ? null : state.presets?.[device];
   const HEAD = 34; // the InlineFrameCard header
   const fit = preset ? frameFit(stage.width, stage.height - HEAD, preset.width, preset.height) : null;
-  const title = preset ? scaleLabel(label, fit?.scale ?? 0) : running ? server.url : "Starting…";
+  // The address appears exactly once at every width (§4.4): in the bar at full width, in the
+  // size menu at ~700px, and in this frame header only at 360px.
+  const scaled = preset ? scaleLabel(label, fit?.scale ?? 0) : label;
+  const title = !running ? "Starting…" : phone ? (preset ? `${server.url} · ${scaled}` : server.url) : scaled;
+
+  /** Ask Engineer on a refused text edit: the element joins the existing draft's picks once,
+   *  every other pick and the message text stay, and the message box gets focus (Chat opens
+   *  on phones). Nothing is sent. */
+  function askEngineer(cursor: Parameters<typeof picks.addPick>[0]) {
+    picks.addPick(cursor, () => {
+      useTextEdit.setState({ edit: null });
+      if (useUI.getState().surfaceModal?.viewId === "code") useUI.getState().closeSurfaceModal();
+      requestAnimationFrame(() => onChatReady(() => prefillChatDraft(""), navigate));
+    });
+  }
 
   return (
     <div className="preview-tab__running" data-testid={running ? "preview-running" : "preview-loading"}>
       {running ? (
         <div className="preview-tab__bar" role="toolbar" aria-label="Preview">
-          {!compact ? (
+          {layout === "full" ? (
             <input className="pl-input preview-tab__address" readOnly value={server.url} aria-label="Address"
               data-testid="preview-address" />
           ) : null}
@@ -738,14 +777,14 @@ function Running({ project, state, phase, layout }: {
           )}
           {phone ? (
             // On phones Pick renames to Done instead of being a pressed toggle (§6).
-            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePickMode} data-testid="preview-pick">
+            <Button size="sm" variant={picking ? "primary" : "ghost"} onClick={togglePickMode} data-testid="preview-pick" {...(picking ? lockProps : {})}>
               <MousePointerClick size={14} aria-hidden />
               {picking ? "Done" : "Pick"}
             </Button>
           ) : (
             <Tooltip label={compact ? "Pick" : ""}>
               <Button size="sm" icon={compact} variant={picking ? "primary" : "ghost"} aria-pressed={picking}
-                aria-label={compact ? "Pick" : undefined} onClick={togglePickMode} data-testid="preview-pick">
+                aria-label={compact ? "Pick" : undefined} onClick={togglePickMode} data-testid="preview-pick" {...(picking ? lockProps : {})}>
                 <MousePointerClick size={14} aria-hidden />
                 {compact ? null : "Pick"}
               </Button>
@@ -753,8 +792,12 @@ function Running({ project, state, phase, layout }: {
           )}
           {frames ? (
             <Button size="sm" variant="ghost" aria-pressed={comparing}
-              data-testid="preview-compare-toggle"
+              data-testid="preview-compare-toggle" {...lockProps}
               onClick={() => {
+                if (editing) {
+                  announceLocked();
+                  return;
+                }
                 if (!comparing && picking) setPick(false);
                 setComparing(!comparing);
               }}>
@@ -762,6 +805,7 @@ function Running({ project, state, phase, layout }: {
               Compare
             </Button>
           ) : null}
+          <TextEditUndo project={project} />
         </div>
       ) : (
         <div className="preview-tab__status" role="status" data-testid="preview-loading-status">
@@ -774,7 +818,13 @@ function Running({ project, state, phase, layout }: {
           Address not confirmed yet: {server.url}
         </p>
       ) : null}
+      <TextEditUndoAlert project={project} />
       <div className="preview-tab__live" aria-live="polite">{announce}</div>
+      {/* The text editor's status region; a repeated message still changes (a trailing nbsp). */}
+      <div className="preview-tab__live" aria-live="polite" data-testid="preview-text-edit-live">
+        {editAnnounce.text ? `${editAnnounce.text}${editAnnounce.seq % 2 ? "\u00a0" : ""}` : ""}
+      </div>
+      <span id={lockedId} hidden>{LOCKED_TEXT}</span>
       <div className="preview-tab__live" aria-live="polite" data-testid="preview-picks-live">{picks.live}</div>
       <div aria-live="polite" className={picks.notice ? "preview-picks__notice" : "preview-tab__live"}>{picks.notice}</div>
       {showCompare && variations ? <PreviewCompare set={variations} frames={frames} /> : null}
@@ -790,9 +840,11 @@ function Running({ project, state, phase, layout }: {
               <>
                 <div className="preview-picks__stream" inert={picking}>
                   <PluginView key={`${server.pid}`} view={STREAM_VIEW} embedded
-                    onEscape={() => { if (picking) setPick(false); }} />
+                    onEscape={() => { if (picking && !editing) setPick(false); }} />
                 </div>
                 {picks.overlay}
+                <PreviewTextEditPanel project={project} run={run} onAskEngineer={askEngineer}
+                  box={editCursor ? picks.boxOf(editCursor) : undefined} />
               </>
             ) : null}
           </InlineFrameCard>
@@ -802,7 +854,7 @@ function Running({ project, state, phase, layout }: {
       {chatHidden && (picking || picks.count > 0) ? (
         <div className="preview-picks__back">
           <span>{picks.count} {picks.count === 1 ? "pick" : "picks"}</span>
-          <Button variant="primary" size="sm" onClick={backToMessage}>Back to message</Button>
+          <Button variant="primary" size="sm" onClick={backToMessage} {...lockProps}>Back to message</Button>
         </div>
       ) : null}
     </div>

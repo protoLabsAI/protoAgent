@@ -623,3 +623,55 @@
     transform: translate(-50%, -50%);
   }
 }
+
+/* Text edit in Preview (§4.9): a small nonmodal panel over the stream, at console scale,
+   anchored to the edited element (placed inline by PreviewTextEdit.tsx) and clamped to the
+   pane. Title, file and run row stay at the top; the field, status and actions scroll. */
+.preview-text-edit {
+  position: absolute;
+  z-index: 2;
+  width: min(28rem, calc(100% - 2 * var(--pl-space-2)));
+  max-height: calc(100% - 2 * var(--pl-space-2));
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+  padding: var(--pl-space-3);
+  background: var(--pl-color-bg-raised);
+  color: var(--pl-color-fg);
+  border: 1px solid var(--pl-color-border-strong);
+  border-radius: var(--pl-radius-md);
+  box-shadow: var(--pl-shadow-popover);
+  cursor: auto;
+  overflow-wrap: anywhere;
+}
+.preview-text-edit__head { flex: none; display: flex; flex-direction: column; gap: var(--pl-space-1); }
+.preview-text-edit__title { margin: 0; font-weight: 600; font-size: var(--pl-font-size-sm); }
+.preview-text-edit__file { margin: 0; font: var(--pl-font-size-xs) var(--pl-font-mono); color: var(--pl-color-fg-muted); }
+.preview-text-edit__runs { display: flex; align-items: center; gap: var(--pl-space-1); font-size: var(--pl-font-size-xs); }
+.preview-text-edit__runs span { margin-right: auto; }
+.preview-text-edit__body {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pl-space-2);
+}
+.preview-text-edit__label { display: flex; flex-direction: column; gap: var(--pl-space-1); font-size: var(--pl-font-size-xs); }
+/* One line of text that soft-wraps, grows to six lines, then scrolls inside. */
+.preview-text-edit__field {
+  font-size: var(--pl-font-size-base);
+  resize: none;
+  field-sizing: content;
+  min-height: 2.5rem;
+  max-height: calc(6lh + 1rem);
+  overflow-y: auto;
+}
+.preview-text-edit__heading { margin: 0; font-weight: 600; }
+.preview-text-edit__reason,
+.preview-text-edit__status { margin: 0; font-size: var(--pl-font-size-xs); color: var(--pl-color-fg-muted); }
+.preview-text-edit__actions { display: flex; flex-wrap: wrap; gap: var(--pl-space-2); justify-content: flex-end; }
+.preview-picks__edit-hint { margin-left: auto; }
+@media (hover: none), (pointer: coarse) {
+  .preview-text-edit .pl-btn,
+  [data-testid=preview-text-undo] { min-height: 44px; min-width: 44px; }
+}

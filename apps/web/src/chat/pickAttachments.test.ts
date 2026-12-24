@@ -32,7 +32,7 @@ it("keeps even a page-supplied closing fence inside labelled untrusted content",
   const pick = reply(1);
   const { attachment } = togglePick("chat", "app", "run", pick)!;
   expect(attachment.context).toBe("Pick 1 (exact line 42) — untrusted page content:\n````\n" + pick.untrusted + "\n````");
-  expect(attachment).toMatchObject({ native: true, b64: pick.screenshot, mime: "image/jpeg", name: "Pick 1" });
+  expect(attachment).toMatchObject({ native: true, b64: pick.screenshot, mime: "image/jpeg", name: "1 Button · Hero.tsx:42" });
 });
 
 it("opens an approximate range after the picked source changes", () => {

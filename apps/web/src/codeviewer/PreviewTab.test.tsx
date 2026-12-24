@@ -338,6 +338,23 @@ describe("loading and running", () => {
     expect(host.querySelector<HTMLElement>(".preview-tab__frame")!.style.width).toBe("390px");
   });
 
+  it("shows the address exactly once at every width: bar, size menu, then the frame header (§4.4)", async () => {
+    fakeSession(stateOf(server()));
+    const count = () => (host.textContent ?? "").split("http://localhost:5173/").length - 1
+      + Array.from(host.querySelectorAll<HTMLInputElement>("input")).filter((i) => i.value === "http://localhost:5173/").length;
+    for (const [w, layout, where] of [[1100, "full", "bar"], [700, "compact", "menu"], [360, "phone", "header"]] as const) {
+      act(() => root.unmount());
+      root = createRoot(host);
+      width = w;
+      await render(<PreviewTab project="app" />);
+      expect(tab().dataset.layout).toBe(layout);
+      const inBar = !!host.querySelector("input[data-testid=preview-address]");
+      expect(inBar).toBe(where === "bar");
+      // The size menu holds it at ~700px (closed here, so it isn't in the page yet).
+      expect(count()).toBe(where === "menu" ? 0 : 1);
+    }
+  });
+
   it("~700px: the address moves into the size menu and Size/Pick are icon buttons; 360px hides the size menu", async () => {
     fakeSession(stateOf(server()));
     width = 700;
