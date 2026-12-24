@@ -233,11 +233,13 @@ def resolve_page_target(binary: str, timeout: float = 10.0, *,
 
 
 def open_pages(page_ws_url: str, timeout: float = 5.0) -> list[dict] | None:
-    """Every ``page`` target open in the browser behind ``page_ws_url``, or None when CDP's
-    ``/json/list`` can't be read. Unlike ``pick_page_target``, which only *prefers* non
-    chrome:// / devtools:// pages for streaming, nothing is filtered out here: closing the
-    browser closes those pages too, so a caller deciding whether a close would take other
-    pages must count them. None means "other pages may be open"."""
+    """Return real pages from CDP's ``/json/list``, or None if the list is unreadable.
+
+    Exclude Chrome's own pages (``chrome://`` and ``devtools://``). Chrome keeps a hidden
+    new-tab page even when Preview is the only tab, and closing it loses nothing.
+    Unlike ``pick_page_target``, this never falls back to Chrome's own pages. With no
+    real pages it returns an empty list so the caller shows the Reopen browser card.
+    """
     try:
         with urllib.request.urlopen(_http_base_from_ws(page_ws_url) + "/json/list", timeout=timeout) as r:
             targets = json.loads(r.read().decode())
@@ -245,7 +247,8 @@ def open_pages(page_ws_url: str, timeout: float = 5.0) -> list[dict] | None:
         return None
     if not isinstance(targets, list):
         return None
-    return [t for t in targets if isinstance(t, dict) and t.get("type") == "page"]
+    return [t for t in targets if isinstance(t, dict) and t.get("type") == "page"
+            and not str(t.get("url", "")).startswith(("chrome://", "devtools://"))]
 
 
 def viewport_metrics(w, h, dpr) -> tuple[int, int, float, int, int]:

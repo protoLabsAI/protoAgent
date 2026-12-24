@@ -6,6 +6,7 @@ re-arm, the one automatic try, and the Reopen browser card)."""
 
 import asyncio
 import importlib
+import io
 import json
 import subprocess
 from pathlib import Path
@@ -171,7 +172,11 @@ def browser(monkeypatch):
         monkeypatch.setitem(bp._recoveries, bp.runtime.shared_session_name(), bp._Recovery())
         monkeypatch.setattr(bs, "CDPStream", Stream)
         monkeypatch.setattr(bs, "resolve_page_target", lambda *a, **k: (f"ws://page{b.page}", ""))
-        monkeypatch.setattr(bs, "open_pages", lambda *a, **k: [{"type": "page", "url": b.url}] * b.pages)
+        targets = [{"type": "page", "url": b.url}] * b.pages + [
+            {"type": "page", "url": "devtools://devtools/x"},
+            {"type": "page", "url": "chrome://newtab/"},
+        ]
+        monkeypatch.setattr(bs.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(targets).encode()))
         monkeypatch.setattr(bp.preview.MANAGER, "state", lambda: {"server": b.server})
         monkeypatch.setattr(bp.display, "wake_if_asleep", b.wake)
         monkeypatch.setattr(bp.preflight, "cli_for_run", lambda *a, **k: "agent-browser")
@@ -194,6 +199,7 @@ def _relaunch(n):
 
 def test_only_the_preview_page_open_relaunches_once_by_itself(browser):
     b = browser([URL, None], pages=1)
+    assert bs.open_pages("ws://page1") == [{"type": "page", "url": URL}]
     with _connect(b) as ws:
         assert ws.receive_json()["url"] == "ws://page1"
         assert ws.receive_json()["url"] == "ws://page2"   # the relaunched stream is armed
@@ -306,15 +312,11 @@ def test_the_panel_page_renders_the_card_and_sends_reopen():
     assert 'send({t:"reopen"})' in page and "window.reopenBrowser=reopenBrowser" in page
 
 
-def test_open_pages_counts_every_page_a_close_would_take(monkeypatch):
-    """pick_page_target only prefers real pages for streaming; open_pages must count the
-    chrome:// / devtools:// pages too, since closing the browser closes them as well."""
-    import io
-    targets = [{"type": "page", "url": URL}, {"type": "page", "url": "devtools://devtools/x"},
-               {"type": "page", "url": "chrome://settings/"}, {"type": "service_worker", "url": URL}]
+def test_open_pages_distinguishes_no_real_pages_from_an_unreadable_list(monkeypatch):
+    targets = [{"type": "page", "url": "devtools://devtools/x"},
+               {"type": "page", "url": "chrome://newtab/"}, {"type": "service_worker", "url": URL}]
     monkeypatch.setattr(bs.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(targets).encode()))
-    assert [t["url"] for t in bs.open_pages("ws://127.0.0.1:9222/devtools/page/1")] == [
-        URL, "devtools://devtools/x", "chrome://settings/"]
+    assert bs.open_pages("ws://127.0.0.1:9222/devtools/page/1") == []
 
     def unreadable(*a, **k):
         raise OSError("refused")
