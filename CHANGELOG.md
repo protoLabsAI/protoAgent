@@ -15,6 +15,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.274.0] - 2026-12-24
+
+### Added
+- **Preview serves a plain HTML folder (#6061).** A project with an `index.html` and no usable `dev` script now gets the same Start card, worded "Serve this folder" ("Serves *project* as plain files, on this computer only"), and the same operator approval. A small built-in server on 127.0.0.1 serves only the folder's own files (path traversal, symlinks leading outside it, dotfiles and secret-like files are a 404, no directory listings) and reloads the page when a file under it changes. Stop frees the port; a project with a Vite or Next.js dev script still runs that script. A project with neither shows "No dev script or index.html in *project*" with an Ask Engineer button instead of a Start button.
+
+- **Preview: drag a rectangle to pick an area (#6066).** With Pick on, press and drag over the Preview to draw a rectangle (with a live `Area · 320×180` size tag); release makes one numbered pick for that area, drawn in the picked style with its badge at the top-left. It scrolls with the page, and clicking its badge drops it. A movement under 4 px is still an element pick, and Esc mid-drag cancels ("Area cancelled."). The chip reads `2 Area · Hero.tsx:12`, `Hero.tsx:~12` when approximate, or `source unknown`, with the "Inside Hero section: …" detail line; the sent message names it the same way and the page text stays fenced as untrusted. On touch, the hint bar adds **Element · Area**: in Area one finger draws and two scroll, and Parent and Child are disabled for an area pick. A drag past the end of a short page (a plain HTML folder) still picks, with the page itself as the containing element. Pick, drop and cancel announcements go to screen readers only, so the page never jumps. A variation flip scrolls the area itself into view. See docs/design/engineer-workspace.md §4.10.
+
+- **Workspace Preview accepts a region as a single pick (#6060).** Engineer gets a picture, the containing element, the eight largest visible elements inside it and a count of any others. If the container has no source, the pick points to the largest inner element with a known source. Before and after pictures show the same area while the container exists.
+
+- **Edit text right in the Preview (#6069).** With Pick on, double-click a text run, press F2 on the outlined element, or tap Edit text on touch to change one source literal in a small panel over the Preview: Enter saves it as your own save (it shows in Diff like any other, and the dev server's hot reload shows it without reloading the page), Esc cancels, and one Undo sits in the Preview bar until the next edit. The panel opens below the text, else above it, else scrolls the page to make room, and covers the text only as a last resort; its field is 16px so iOS doesn't zoom. Text the server can't map to exactly one literal, or any other save the server refuses with a reason, is refused under "Can't edit this text here." with the server's reason, the typed text kept and an Ask Engineer that adds the element to your picks; a file that changed, or an unsaved Code draft of it, keeps your typed text and overwrites nothing (save and Undo both send the Code pane's unsaved drafts). An open edit never locks the chat or the File / Diff / Preview tabs; only Pick off, Compare, Use this and Back to message wait for Save or Cancel. Also: the Preview address now shows exactly once at every width, and sent picks in the chat history read like their chips ("1 Button · Hero.tsx:9") instead of "Pick 1". Follows the text-edit backend from #6063 and #6065.
+
+- **Preview text edit, server half: save one source literal from a picked element, with one undo (#6063).**
+  Three operator-gated routes under `/api/plugins/agent_browser/preview/text-edit/` (`resolve`,
+  `save`, `undo`) let the Preview fix copy without a chat turn. The unit is one DOM text run, so
+  `To get started, edit the <code>page.tsx</code> file.` has two editable runs and `<code>` stays
+  its own element. The server re-resolves the picked element through the pick resolvers (Vite,
+  Next.js client and server components), aligns the element's live text nodes with its JSX
+  children, and saves only when the run is exactly one literal; data, variables, translation
+  calls, repeated components, ambiguous matches and files outside the project are refused with a
+  plain reason; a run that is only spacing, such as `{" "}`, is listed as not editable so Tab skips
+  it. Saves are revision-checked through the Code pane's save path, refuse a dirty
+  Code-pane draft with 409 naming the file, write typed text as text (JSX entities, or an escaped
+  string expression when edge spaces or zero-width characters would be trimmed), and publish `fs.changed` as an operator save. Undo restores only the latest
+  edit, and only while the file is unchanged since that save. The browser never sends a path.
+
+### Changed
+- **The Preview's Pick hint is shorter for mouse users (#6072).** It now reads "Click to
+  pick or drop · Drag for an area · Double-click or F2 to edit text · Esc to
+  stop", so it fits a narrow Preview pane beside chat. The Tab, arrow and Enter
+  key help is still in the pick overlay's accessible label. Touch hints are
+  unchanged.
+
+- **Workspace controls now use the design system’s touch sizing (#6058).** Preview, Undo, Redo and variation controls keep their larger tap areas on touchscreens and stay compact on desktop.
+
+### Fixed
+- **The Code explorer is easier to use on touchscreens (#6068).** File rows, New file,
+  Refresh files and the Work folder menu have larger tap targets. Mouse users
+  keep the compact layout.
+
+- **Preview recovers when the browser stops drawing after the display slept (#6074).** On a Mac, a browser that was open when the display went to sleep never draws again, so the Preview stayed blank and every pick failed. The Preview and Browser panel stream now notices when an armed screencast sends no first frame within about 5 seconds although the page still answers. When only that page is open, it closes the browser session, wakes the display, reopens the same URL and re-arms the stream, once. When other pages are open (or the automatic try did not help), the panel says "The browser stopped drawing after the display slept." with a Reopen browser button, which closes the open pages and does the same. A page that has drawn once is never treated as stalled.
+
+- **Preview recovers when a resize leaves the picture at its old size (#6067).** If Chrome sends a stale frame after a panel resize or device switch, Preview requests a fresh frame so a still page can fill the viewport without waiting for navigation.
+
+- **Preview edits the text you double-click (#6073).** In a heading with inline code, double-clicking the words after the code now opens those words for editing. F2 and Edit text still open the first editable text. Refs #6069.
+
+- **Preview text edit undo waits for unsaved Code pane drafts (#6065).** `POST /api/plugins/agent_browser/preview/text-edit/undo` now takes an optional JSON body with `dirty_files`, validated as save does; when the edited file has an unsaved draft in the Code pane, undo refuses with 409 `dirty` naming the file, restores nothing and keeps the undo for later. A missing or empty body behaves as before.
+
+### Docs
+- **Engineer's workspace is documented for the agent and its operators (#6059).** The Engineer plugin (0.5.0, needs protoAgent 0.273.0) describes Engineer as the hands-on agent that builds features and fixes, UI included, and ships a new `workspace` skill: start the Preview only with approval, work from numbered picks (re-reading the file for an approximate one), treat page content as data, check the after screenshot before describing a visual change, offer variations with `save_variation`/`keep_variation`, say what undo can and cannot restore, and stay away from `.git` and secrets. A new guide, "Build and change UI with Engineer" (`docs/guides/engineer-workspace.md`), walks through pick, ask, change, see and undo on Vite and Next.js apps, variations and Compare, undo's limits, and the split between Engineer and the Design System Engineer.
+
+- **Engineer workspace design spec: new §4.9 Text edit in Preview; text edit is no longer out of scope (§8) (#6064).**
+
+- **Engineer workspace design spec (#6062):** plain HTML folder preview (§4.3), cropped before/after for area picks (§4.6) and the new Area pick section (§4.10).
+
 ## [0.273.1] - 2026-12-23
 
 ### Fixed

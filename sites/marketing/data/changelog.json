@@ -1,5 +1,26 @@
 [
   {
+    "version": "v0.274.0",
+    "date": "2026-12-24",
+    "changes": [
+      "Preview serves a plain HTML folder (#6061).",
+      "Preview: drag a rectangle to pick an area (#6066).",
+      "Workspace Preview accepts a region as a single pick (#6060).",
+      "Edit text right in the Preview (#6069).",
+      "Preview text edit, server half: save one source literal from a picked element, with one undo (#6063).",
+      "The Preview's Pick hint is shorter for mouse users (#6072).",
+      "Workspace controls now use the design system’s touch sizing (#6058).",
+      "The Code explorer is easier to use on touchscreens (#6068).",
+      "Preview recovers when the browser stops drawing after the display slept (#6074).",
+      "Preview recovers when a resize leaves the picture at its old size (#6067).",
+      "Preview edits the text you double-click (#6073).",
+      "Preview text edit undo waits for unsaved Code pane drafts (#6065).",
+      "Engineer's workspace is documented for the agent and its operators (#6059).",
+      "Engineer workspace design spec: new §4.9 Text edit in Preview; text edit is no longer out of scope (§8) (#6064).",
+      "Engineer workspace design spec (#6062):"
+    ]
+  },
+  {
     "version": "v0.273.1",
     "date": "2026-12-23",
     "changes": [

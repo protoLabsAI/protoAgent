@@ -1,1 +1,0 @@
-- **Preview edits the text you double-click.** In a heading with inline code, double-clicking the words after the code now opens those words for editing. F2 and Edit text still open the first editable text. Refs #6069.
