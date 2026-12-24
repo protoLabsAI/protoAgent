@@ -861,7 +861,13 @@ describe("pointer type, not pane width, picks the touch controls", () => {
     await render(<PreviewTab project="app" />);
     expect(tab().dataset.layout).toBe("phone");
     act(() => button("Pick").click());
-    expect(host.textContent).toContain("Click to pick or drop · Drag to mark an area · Tab into page");
+    const help = host.querySelector(".preview-picks__help");
+    expect(help?.textContent).toBe("Click to pick or drop · Drag for an area · Double-click or F2 to edit text · Esc to stop");
+    // The longer key help stays in the overlay's accessible label.
+    const label = host.querySelector(".preview-picks__overlay")?.getAttribute("aria-label") ?? "";
+    expect(label).toMatch(/Tab/);
+    expect(label).toMatch(/arrow keys/);
+    expect(label).toMatch(/Enter/);
     expect(host.textContent).not.toContain("Tap to pick");
     const { overlay, reply } = stream();
     act(() => overlay.click());
