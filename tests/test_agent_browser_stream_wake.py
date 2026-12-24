@@ -22,6 +22,7 @@ _PKG = load_plugin(Path(__file__).resolve().parents[1] / "plugins" / "agent_brow
 bs = importlib.import_module(f"{_PKG.__name__}.browser_stream")
 bp = importlib.import_module(f"{_PKG.__name__}.browser_panel")
 URL = "http://localhost:5173/settings"
+SERVER = {"running": True, "url": "http://localhost:5173/"}
 STALLED = "The browser stopped drawing after the display slept."
 
 
@@ -116,7 +117,10 @@ class Browser:
         self.log = []
         self.stalls = list(stalls)   # stopped_drawing() result per armed stream, in order
         self.pages = pages
-        self.targets = iter(f"ws://page{i}" for i in range(1, 10))
+        self.url = self.stalls[0] or URL
+        self.server = SERVER
+        self.page = 1
+        self.barrier = None
 
     def run(self, argv, **kwargs):
         verb = argv[1:]
@@ -124,6 +128,7 @@ class Browser:
             self.log.append("close")
         elif "open" in verb:
             self.log.append(("open", verb[verb.index("open") + 1:]))
+            self.page += 1
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     def wake(self, *a, **kw):
@@ -139,6 +144,7 @@ def browser(monkeypatch):
         class Stream:
             def __init__(self, page_ws, on_frame, quality=80, nav_cb=None):
                 self.page_ws, self.nav_cb = page_ws, nav_cb
+                self.on_frame = on_frame
 
             async def __aenter__(self):
                 self.reader_task = asyncio.get_running_loop().create_future()  # never dies
@@ -152,14 +158,21 @@ def browser(monkeypatch):
                 await self.nav_cb({"url": self.page_ws, "title": "", "canBack": False, "canForward": False})
 
             async def stopped_drawing(self):
-                return b.stalls.pop(0) if b.stalls else None
+                if b.barrier and self.page_ws == "ws://page1":
+                    await b.barrier.wait()
+                stalled = b.stalls.pop(0)
+                if stalled is None:
+                    await self.on_frame(b"jpeg", {"deviceWidth": 800, "deviceHeight": 600})
+                return stalled
 
             async def dispatch(self, msg):
                 pass
 
+        monkeypatch.setitem(bp._recoveries, bp.runtime.shared_session_name(), bp._Recovery())
         monkeypatch.setattr(bs, "CDPStream", Stream)
-        monkeypatch.setattr(bs, "resolve_page_target", lambda *a, **k: (next(b.targets), ""))
-        monkeypatch.setattr(bs, "open_pages", lambda *a, **k: [{"type": "page"}] * b.pages)
+        monkeypatch.setattr(bs, "resolve_page_target", lambda *a, **k: (f"ws://page{b.page}", ""))
+        monkeypatch.setattr(bs, "open_pages", lambda *a, **k: [{"type": "page", "url": b.url}] * b.pages)
+        monkeypatch.setattr(bp.preview.MANAGER, "state", lambda: {"server": b.server})
         monkeypatch.setattr(bp.display, "wake_if_asleep", b.wake)
         monkeypatch.setattr(bp.preflight, "cli_for_run", lambda *a, **k: "agent-browser")
         monkeypatch.setattr(bp.subprocess, "run", b.run)
@@ -187,6 +200,24 @@ def test_only_the_preview_page_open_relaunches_once_by_itself(browser):
         assert b.log == [("arm", "ws://page1"), *_relaunch(2)]
 
 
+@pytest.mark.parametrize("url, server", [
+    ("https://signed-in.example/account", SERVER),
+    ("https://localhost:5173/", SERVER),
+    ("http://127.0.0.1:5173/", SERVER),
+    ("http://localhost:5174/", SERVER),
+    (URL, None),
+    (URL, {**SERVER, "running": False}),
+])
+def test_lone_page_outside_running_preview_needs_confirmation(browser, url, server):
+    b = browser([url])
+    b.server = server
+    with _connect(b) as ws:
+        assert ws.receive_json()["t"] == "nav"
+        card = ws.receive_json()
+        assert card["t"] == "stalled" and card["msg"] == STALLED and card["action"] == "Reopen browser"
+    assert b.log == [("arm", "ws://page1")]
+
+
 def test_a_stream_that_drew_is_left_alone(browser):
     b = browser([None], pages=1)
     with _connect(b) as ws:
@@ -197,7 +228,7 @@ def test_a_stream_that_drew_is_left_alone(browser):
 
 
 def test_other_pages_open_are_never_closed_and_the_card_asks_first(browser):
-    b = browser([URL], pages=3)
+    b = browser([URL, None], pages=3)
     with _connect(b) as ws:
         assert ws.receive_json()["t"] == "nav"
         card = ws.receive_json()
@@ -212,8 +243,40 @@ def test_other_pages_open_are_never_closed_and_the_card_asks_first(browser):
         assert b.log == [("arm", "ws://page1"), *_relaunch(2)]
 
 
+def test_two_stalled_viewers_share_one_relaunch_and_both_get_the_card(browser):
+    b = browser([URL] * 4)
+    b.barrier = asyncio.Barrier(2)
+    with b.client, _connect(b) as first, _connect(b) as second:
+        for ws in (first, second):
+            assert ws.receive_json()["url"] == "ws://page1"
+            assert ws.receive_json()["url"] == "ws://page2"
+            card = ws.receive_json()
+            assert card["t"] == "stalled" and card["msg"] == STALLED and card["action"] == "Reopen browser"
+        assert b.log == [("arm", "ws://page1")] * 2 + _relaunch(2) + [("arm", "ws://page2")]
+
+
+def test_reconnect_keeps_the_attempt_until_a_viewer_receives_a_frame(browser):
+    b = browser([URL, URL, URL, None, URL, None])
+    with b.client:
+        with _connect(b) as ws:
+            assert ws.receive_json()["url"] == "ws://page1"
+            assert ws.receive_json()["url"] == "ws://page2"
+            assert ws.receive_json()["t"] == "stalled"
+        with _connect(b) as ws:
+            assert ws.receive_json()["url"] == "ws://page2"
+            assert ws.receive_json()["t"] == "stalled"
+        with _connect(b) as ws:
+            assert ws.receive_json()["t"] == "nav"
+            assert ws.receive_json()["t"] == "meta"
+            assert ws.receive_bytes() == b"jpeg"
+        with _connect(b) as ws:
+            assert ws.receive_json()["url"] == "ws://page2"
+            assert ws.receive_json()["url"] == "ws://page3"
+    assert b.log.count("close") == 2
+
+
 def test_a_relaunch_that_still_cannot_draw_shows_the_button_instead_of_looping(browser):
-    b = browser([URL, URL], pages=1)
+    b = browser([URL, URL, None], pages=1)
     with _connect(b) as ws:
         assert ws.receive_json()["url"] == "ws://page1"
         assert ws.receive_json()["url"] == "ws://page2"
@@ -226,9 +289,10 @@ def test_a_relaunch_that_still_cannot_draw_shows_the_button_instead_of_looping(b
         assert b.log[-4:] == _relaunch(3)
 
 
-def test_uncountable_pages_never_close_the_browser(browser, monkeypatch):
+@pytest.mark.parametrize("pages", [None, [], [{"url": "https://signed-in.example/"}], [{}]])
+def test_missing_or_changed_page_after_the_probe_never_closes_the_browser(browser, monkeypatch, pages):
     b = browser([URL], pages=1)
-    monkeypatch.setattr(bs, "open_pages", lambda *a, **k: None)
+    monkeypatch.setattr(bs, "open_pages", lambda *a, **k: pages)
     with _connect(b) as ws:
         assert ws.receive_json()["t"] == "nav"
         card = ws.receive_json()

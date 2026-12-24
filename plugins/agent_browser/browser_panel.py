@@ -39,6 +39,8 @@ import asyncio
 import json
 import logging
 import subprocess
+from collections import defaultdict
+from urllib.parse import urlsplit
 
 # Module-scope fastapi imports (the host always provides fastapi; __init__.py catches
 # ImportError so the tools still serve if the panel can't import).
@@ -108,6 +110,45 @@ def _follow_device(cdp):
 
 
 STALLED = "The browser stopped drawing after the display slept."
+
+
+class _Recovery:
+    """One automatic attempt per shared browser until a viewer sees it draw."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.auto_tried = False
+        # Also identifies the browser generation, so a late stall or frame from
+        # the old target cannot spend or reset the replacement's attempt.
+        self.relaunch: asyncio.Task | None = None
+
+
+_recoveries = defaultdict(_Recovery)
+
+
+def _only_preview_page(pages: list[dict] | None, stalled: str) -> bool:
+    """Check both the probe and the latest target list in case the page navigated.
+    Unlike /nav, closing a browser requires an exact host match, even on loopback."""
+    if not pages or len(pages) != 1:
+        return False
+    server = preview.MANAGER.state().get("server")
+    if not server or not server.get("running"):
+        return False
+
+    def origin(url):
+        if not isinstance(url, str):
+            return None
+        try:
+            p = urlsplit(url)
+            if p.hostname and p.scheme in ("http", "https"):
+                port = p.port if p.port is not None else (443 if p.scheme == "https" else 80)
+                return p.scheme, p.hostname, port
+        except ValueError:
+            pass
+        return None
+
+    expected = origin(server.get("url"))
+    return expected is not None and expected == origin(stalled) == origin(pages[0].get("url"))
 
 
 def _stalled_message(pages: int | None) -> dict:
@@ -191,6 +232,17 @@ def build_panel_data_router(cfg: dict | None):
         minting phone (if it is one) rides along, so the socket closes when it's revoked."""
         return JSONResponse({"ticket": browser_stream.mint_ticket(_minting_device(request))})
 
+    async def _attach(recovery: _Recovery):
+        current = recovery.relaunch
+        if current is None or current.done():
+            target = await asyncio.to_thread(
+                lambda: browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env()))
+            if current is recovery.relaunch:
+                return current, target
+        # A relaunch started before or during the lookup. Wait for its new page.
+        current = recovery.relaunch
+        return current, await asyncio.shield(current)
+
     @router.websocket("/stream")
     async def _stream(ws: WebSocket):
         """Interactive viewport: CDP screencast frames out (binary JPEG), operator
@@ -204,8 +256,8 @@ def build_panel_data_router(cfg: dict | None):
             return
         _bind_device(ws, device_id)  # ADR 0121 D5: a revoked phone's viewport closes too
         await ws.accept()
-        page_ws, note = await asyncio.to_thread(
-            lambda: browser_stream.resolve_page_target(preflight.effective_binary(binary), timeout, env=_env()))
+        recovery = _recoveries[runtime.shared_session_name()]
+        current, (page_ws, note) = await _attach(recovery)
         if not page_ws:
             # A setup problem gets the setup sentence (install the CLI / install Chrome);
             # "no session" / "no page open" pass through as the normal states they are.
@@ -221,6 +273,11 @@ def build_panel_data_router(cfg: dict | None):
         picks = asyncio.Queue(maxsize=8)
 
         async def on_frame(jpeg: bytes, md: dict):
+            nonlocal drew
+            if not drew:
+                drew = True
+                if current is recovery.relaunch:
+                    recovery.auto_tried = False
             latest["jpeg"] = jpeg
             latest["wh"] = (md.get("deviceWidth"), md.get("deviceHeight"))
             pending.set()
@@ -256,15 +313,30 @@ def build_panel_data_router(cfg: dict | None):
             except Exception:  # noqa: BLE001 — client gone / cancelled on teardown
                 pass
 
+        async def reopen(url: str, *, automatic: bool) -> bool:
+            async with recovery.lock:
+                if current is not recovery.relaunch:
+                    return True  # another viewer is already replacing this browser
+                if automatic:
+                    pages = await asyncio.to_thread(browser_stream.open_pages, page_ws, timeout)
+                    if drew:  # a late first frame beat the page count
+                        return False
+                if not automatic or (not recovery.auto_tried and _only_preview_page(pages, url)):
+                    recovery.auto_tried = True
+                    recovery.relaunch = asyncio.create_task(_relaunch(url))
+                    return True
+            await picks.put(_stalled_message(len(pages) if pages is not None else None))
+            pending.set()
+            return False
+
         send_task = None
         unsubscribe = None
         recv = None
         watch = None
-        auto_tried = False   # one automatic relaunch per socket: a second stall shows the button
         last_url = ""
         try:
             while True:
-                reopen = False
+                drew = False
                 async with browser_stream.CDPStream(page_ws, on_frame, quality=quality, nav_cb=on_nav) as cdp:
                     await cdp.start_screencast()
                     if send_task is None:
@@ -294,15 +366,8 @@ def build_panel_data_router(cfg: dict | None):
                             watch = None
                             if stalled:
                                 last_url = stalled
-                                pages = await asyncio.to_thread(browser_stream.open_pages, page_ws, timeout)
-                                if not auto_tried and pages is not None and len(pages) <= 1:
-                                    # Only this page is open: nothing of the operator's to lose,
-                                    # so relaunch by ourselves, once per socket.
-                                    auto_tried = True
-                                    reopen = True
+                                if await reopen(stalled, automatic=True):
                                     break
-                                await picks.put(_stalled_message(len(pages) if pages is not None else None))
-                                pending.set()
                             continue
                         if recv not in done:
                             break
@@ -310,7 +375,7 @@ def build_panel_data_router(cfg: dict | None):
                         recv = None
                         if isinstance(msg, dict) and msg.get("t") == "reopen":
                             last_url = last_url or str((latest["nav"] or {}).get("url") or "")
-                            reopen = True
+                            await reopen(last_url, automatic=False)
                             break
                         if isinstance(msg, dict):
                             kind = msg.get("t")
@@ -366,9 +431,12 @@ def build_panel_data_router(cfg: dict | None):
                 if watch is not None:
                     watch.cancel()
                     watch = None
-                if not reopen:
+                if current is recovery.relaunch:
                     break
-                page_ws, note = await _relaunch(last_url)
+                # A peer's close can finish reader_task before our own stall check.
+                # Join the same launch even then, without cancelling it on disconnect.
+                current = recovery.relaunch
+                page_ws, note = await asyncio.shield(current)
                 if not page_ws:
                     await ws.send_json({"t": "error", "msg": await asyncio.to_thread(preflight.explain_note, note, cfg)})
                     await ws.close()
@@ -492,8 +560,6 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 def _same_origin(current: str, url: str) -> bool:
     """``current`` (the CLI's ``get url`` output) is on ``url``'s scheme, host and port;
     the loopback names count as one host."""
-    from urllib.parse import urlsplit
-
     page = next((w for w in str(current or "").split() if w.startswith(("http://", "https://"))), "")
     if not page:
         return False
@@ -652,7 +718,7 @@ function showStart(note){
 }
 
 // ── a browser that can't draw (open while a Mac's display slept): the server relaunches it
-// once by itself when only this page is open; otherwise (or a second time) it asks first,
+// once by itself when only the running Preview is open; otherwise it asks first,
 // because reopening closes every page open in the shared session. ──────────────────
 function showStalled(m){
   showMsg(m.msg,
