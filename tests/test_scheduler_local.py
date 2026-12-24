@@ -1021,6 +1021,7 @@ async def test_fire_emits_a2a_1_0_wire_shape(tmp_path, monkeypatch):
     assert rest == "do the thing"
     assert "The job prompt below is your only standing instruction" in header
     assert "notes from earlier runs are history, not rules" in header
+    assert "Do the job once, then give your final answer" in header
     assert "Before reporting an item as still open or unchanged, re-check its source of truth" in header
     assert msg["contextId"] == job.context_id
     assert msg["metadata"]["scheduler_job_id"] == job.id

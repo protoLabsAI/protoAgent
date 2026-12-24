@@ -125,6 +125,24 @@ def _strip_retained_thinking(result):
         return result
 
 
+def _keep_run_opener(state, result):
+    """Put the prompt that started this run back after the notes when compaction removed it.
+
+    Operator messages survive verbatim in ``<operator_messages>``, but a scheduler wake or
+    goal prompt is not one. Without it a long run is left with notes about a recurring job
+    and nothing saying which run this is, and it repeats the job until the step limit."""
+    try:
+        update = list((result or {}).get("messages") or [])
+        opener = compaction_engine.run_opener((state or {}).get("messages"))
+        # update = [RemoveMessage(ALL), summary, *preserved]
+        if len(update) < 2 or opener is None or any(m is opener or m.id == opener.id for m in update[2:]):
+            return result
+        return {**result, "messages": [*update[:2], compaction_engine.resumed_opener(opener), *update[2:]]}
+    except Exception:  # noqa: BLE001 — never let this cost the compaction
+        log.warning("[compaction] could not carry the run's opening prompt", exc_info=True)
+        return result
+
+
 def _thread_id() -> str | None:
     """The checkpoint thread this turn runs on, for the archive's ``thread_id``. The
     hooks run inside a graph node, so the run's config carries it; None outside a run."""
@@ -490,7 +508,9 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
         # summary shrinks nothing, so they never count toward the margin (#5106). The
         # engine's notes run to thousands of tokens (required sections + the operator's
         # messages verbatim), and counting them let one new tool result clear it.
-        head = [m for m in messages[:cutoff] if not compaction_engine.is_summary_message(m)]
+        # Nor does the run's opening prompt, which goes straight back in after the notes.
+        opener = compaction_engine.run_opener(messages)
+        head = [m for m in messages[:cutoff] if m is not opener and not compaction_engine.is_summary_message(m)]
         if not head:
             return False
         try:
@@ -690,7 +710,7 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             self._record_failure(key, state, exc)
             return None
         if result is not None:
-            result = _strip_retained_thinking(result)
+            result = _keep_run_opener(state, _strip_retained_thinking(result))
             self._record_success(key)
             # The rewrite lands only when this update is RETURNED — archiving here
             # is before-commit, exactly like the manual path's ordering.
@@ -711,7 +731,7 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             self._record_failure(key, state, exc)
             return None
         if result is not None:
-            result = _strip_retained_thinking(result)
+            result = _keep_run_opener(state, _strip_retained_thinking(result))
             self._record_success(key)
             import asyncio
 

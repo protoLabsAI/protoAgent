@@ -66,7 +66,7 @@ The template's middleware chain (`_build_middleware` in `graph/agent.py`) is ord
 
 1. **ToolCallRepairMiddleware** — heals a thread left with a dangling `tool_call` (hung tool, interrupted turn) so the provider doesn't 400 every later turn
 2. **WaitYieldMiddleware** — ends the turn after the `wait` tool (yield-and-resume instead of busy-polling)
-3. **StallGuardMiddleware** — breaks a no-progress tool loop (same tool + args + result repeating): one nudge, then end the turn
+3. **StallGuardMiddleware** — breaks a no-progress tool loop (same tool + args + result repeating, or a repeating cycle of steps): one nudge, then end the turn
 4. **RoundGovernorMiddleware** — the stall guard's sibling for LONG turns: a re-grounding nudge at N rounds, optional hard cap (ADR 0101)
 5. **SteeringMiddleware** — folds queued mid-turn user input into the running turn at the next model call
 

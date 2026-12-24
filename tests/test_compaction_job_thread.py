@@ -42,6 +42,7 @@ def _assert_job_rules(prompt: str) -> None:
     assert TO_HISTORY in prompt
     assert "standing instructions, commitments or pending" in prompt
     assert "re-check the source of truth" in prompt
+    assert "NEXT STEPS covers only the run in progress" in prompt
     # The previous notes still ride the prompt so the summarizer can carry them forward.
     assert PREVIOUS_RULE in prompt
     assert "<previous_notes>" in prompt
@@ -95,3 +96,68 @@ def test_is_job_session_true(sid):
 @pytest.mark.parametrize("sid", ["chat-1", "system:activity", "", "a2a:chat-1", ":job:x", "a:b:job:x"])
 def test_is_job_session_false(sid):
     assert engine.is_job_session(sid) is False
+
+
+# ── the prompt that started the run survives compaction ──────────────────────
+
+WAKE = "[Autonomous wake — scheduled run. Orient from <working_state>, then:]\n\nSweep the homelab."
+
+
+def _compact(messages: list, *, use_async: bool = False) -> list:
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import RemoveMessage
+
+    from graph.middleware.compaction import CountingSummarizationMiddleware
+
+    mw = CountingSummarizationMiddleware(
+        model=FakeMessagesListChatModel(responses=[AIMessage(content=NOTES)]),
+        trigger=("messages", 5),
+        keep=("messages", 2),
+        history_store=None,
+    )
+    state = {"messages": messages, "session_id": "job:abc"}
+    out = asyncio.run(mw.abefore_model(state, None)) if use_async else mw.before_model(state, None)
+    assert out is not None
+    return [m for m in out["messages"] if not isinstance(m, RemoveMessage)]
+
+
+def _steps(n: int, start: int = 0) -> list:
+    return [AIMessage(content=f"step {i}") for i in range(start, start + n)]
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_run_keeps_its_wake_prompt_through_repeated_compactions(use_async):
+    messages = _compact([HumanMessage(content=WAKE), *_steps(6)], use_async=use_async)
+    for round_ in range(3):
+        assert engine.is_summary_message(messages[0])
+        wakes = [m for m in messages if isinstance(m, HumanMessage) and "Sweep the homelab." in m.content]
+        assert wakes == [messages[1]]
+        assert messages[1].content == f"{WAKE}\n\n{engine.RUN_RESUMED_NOTE}"
+        messages = _compact([*messages, *_steps(6, 10 * (round_ + 1))], use_async=use_async)
+
+
+def test_only_the_current_runs_wake_is_kept():
+    old = HumanMessage(content=WAKE.replace("Sweep", "OLD sweep"))
+    messages = _compact([old, *_steps(3), HumanMessage(content=WAKE), *_steps(6, 5)])
+    assert [m.content for m in messages if isinstance(m, HumanMessage)][1:] == [
+        f"{WAKE}\n\n{engine.RUN_RESUMED_NOTE}"
+    ]
+
+
+def test_a_wake_still_in_the_kept_tail_is_left_alone():
+    messages = _compact([HumanMessage(content="hi"), *_steps(5), HumanMessage(content=WAKE), *_steps(1, 9)])
+    assert [m.content for m in messages[1:]] == [WAKE, "step 9"]
+
+
+def test_an_operator_turn_adds_no_opener():
+    messages = _compact([HumanMessage(content=WAKE), *_steps(2), HumanMessage(content="check the disk"), *_steps(6, 5)])
+    assert [type(m) for m in messages] == [HumanMessage, AIMessage, AIMessage]
+    assert "check the disk" in messages[0].content  # carried in <operator_messages>
+
+
+def test_guard_notes_and_steering_do_not_hide_the_opener():
+    from graph.middleware.guard_notes import guard_note
+
+    wake = HumanMessage(content=WAKE)
+    steer = HumanMessage(content=f"{engine.STEERING_PREFIX}:]\n\nskip the GPUs")
+    assert engine.run_opener([wake, *_steps(1), guard_note("stall", "[stall-guard] stop"), steer]) is wake
