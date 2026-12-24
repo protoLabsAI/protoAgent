@@ -28,6 +28,37 @@ For console UI, see [Build a plugin view](/guides/build-a-plugin-view). For mess
 integrations, see [Build a communication plugin](/guides/communication-plugins).
 [Plugin architecture](/explanation/plugin-architecture) explains loading and trust.
 
+## Let the agent build plugins (`plugin-devkit`)
+
+`plugin-devkit` is bundled and off by default. Turn it on in **Settings → Plugins**,
+or in your config, then ask the agent to build a plugin:
+
+```yaml
+plugins: { enabled: [plugin-devkit] }
+```
+
+::: warning
+With `plugin-devkit` on, the agent can write plugin code and load it into the
+running server. That code runs with the server's privileges. Turn it on only for
+an agent, and for the people who can message it, that you trust with that.
+:::
+
+It adds these tools:
+
+| Tools | What they do |
+| --- | --- |
+| `scaffold_plugin`, `scaffold_bundle` | Create a new plugin or bundle. `scaffold_plugin` also enables the new plugin by default. |
+| `plugin_list_files`, `plugin_read_file`, `plugin_write_file` | Read and edit a plugin in the plugins directory or the scaffold target directory. |
+| `test_plugin` | Run the plugin's tests. |
+| `develop_plugin` | Hand the work to a configured ACP coding delegate. |
+| `enable_plugin`, `reload_plugins`, `disable_plugin` | Load, reload or turn off a plugin without a restart. |
+| `install_plugin`, `update_plugin`, `uninstall_plugin` | Manage installed plugins. `install_plugin` will not run code from a source you have not trusted. |
+| `verify_bundle` | Check a bundle repo without installing it. |
+| `register_plugin_project` | Add a plugin's directory to your projects, with write access. |
+
+It also adds the `plugin-architect` subagent, the `design-plugin` workflow, a
+`building-plugins` skill and a console view.
+
 ## Check a plugin before you ship it
 
 With protoAgent installed and your plugin directory available, run:
