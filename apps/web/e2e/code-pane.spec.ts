@@ -364,7 +364,10 @@ test("pair on an unsaved selection, keep the draft across tabs and compare a con
   await expect(page.getByPlaceholder(/Message protoAgent/i)).toHaveValue(/unsaved draft[\s\S]*\/\/ draft export/);
 
   await pane.getByRole("button", { name: "Explorer" }).click();
-  await pane.getByRole("button", { name: "other.ts", exact: true }).click();
+  const fileRow = pane.getByRole("button", { name: "other.ts", exact: true });
+  expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
+  expect(Math.round((await fileRow.boundingBox())!.height)).toBe(25);
+  await fileRow.click();
   await expect(page.getByTestId("code-pane-path")).toHaveText("other.ts");
   text = "const value = 2;\r\n";
   revision = "external";

@@ -535,6 +535,17 @@
   .code-pane__bar .pl-tabs--segmented {
     overflow: visible;
   }
+
+  /* Grow the native controls in place so adjacent file rows have distinct tap areas. */
+  .ide-entries button { min-height: 44px; }
+  .ide-explorer .ide-tools button,
+  .ide-explorer select {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ide-explorer .ide-tools button { justify-content: center; }
+  /* WebKit overrides min-height on native selects. */
+  .ide-explorer select { height: 44px; flex: none; }
 }
 
 .preview-picks__stream { height: 100%; }
