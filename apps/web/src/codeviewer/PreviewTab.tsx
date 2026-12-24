@@ -843,7 +843,7 @@ function Running({ project, state, phase, layout }: {
                     onEscape={() => { if (picking && !editing) setPick(false); }} />
                 </div>
                 {picks.overlay}
-                <PreviewTextEditPanel project={project} run={run} onAskEngineer={askEngineer}
+                <PreviewTextEditPanel project={project} run={run} onAskEngineer={askEngineer} onScroll={picks.scrollBy}
                   box={editCursor ? picks.boxOf(editCursor) : undefined} />
               </>
             ) : null}

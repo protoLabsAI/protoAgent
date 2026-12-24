@@ -11,7 +11,7 @@ import { chatStore } from "../chat/chat-store";
 import { api, ApiError, type PreviewServer, type PreviewState, type PreviewTextResolve } from "../lib/api";
 import { useBuffers } from "./buffers";
 import PreviewTab, { resetPreviewOpens } from "./PreviewTab";
-import { LOCKED_TEXT, resetTextEdit, useTextEdit } from "./PreviewTextEdit";
+import { LOCKED_TEXT, placePanel, resetTextEdit, useTextEdit } from "./PreviewTextEdit";
 import { resetCodeViewer, useCodeViewer } from "./store";
 
 const mocks = vi.hoisted(() => ({ prefill: vi.fn((_text: string) => true) }));
@@ -255,12 +255,16 @@ it("saves, offers one Undo, and Undo sends the unsaved Code drafts like save doe
   const buf = { session: Symbol("s"), base: { revision: "r" } as never, original: Text.of(["orig"]), state: doc };
   useBuffers.setState({ tabs: [], files: { [JSON.stringify(["app", "src/Other.tsx"])]: buf } });
   const s = await openPreview();
+  const navCalls = vi.mocked(api.previewNav).mock.calls.length;
   await editWithF2(s);
   type("Start here ");
   key(field(), "Enter");
   await flush();
 
   expect(save.mock.calls[0][0].dirty_files).toEqual(["src/Other.tsx"]);
+  // Hot reload shows the change: no reload or navigate, so the page's own state (an open
+  // dialog, a half-filled form) survives the save.
+  expect(vi.mocked(api.previewNav).mock.calls.length).toBe(navCalls);
   expect(panel()).toBeNull();
   expect(live()).toBe("Text updated · Hero.tsx");
   expect(document.activeElement).toBe(s.overlay);
@@ -281,6 +285,7 @@ it("saves, offers one Undo, and Undo sends the unsaved Code drafts like save doe
   await flush();
   expect(undo).toHaveBeenLastCalledWith({ dirty_files: [] });
   expect(live()).toBe("Text edit undone · Hero.tsx");
+  expect(vi.mocked(api.previewNav).mock.calls.length).toBe(navCalls);   // nor after undo
   expect(host.querySelector("[data-testid=preview-text-undo]")).toBeNull();
   expect(document.activeElement).toBe(button("Pick"));
 });
@@ -348,4 +353,113 @@ it("an open edit locks only Pick off (focusable, described, announced) and survi
   expect(button("Pick").getAttribute("aria-pressed")).toBe("true");
   act(() => button("Cancel").click());
   expect(button("Pick").hasAttribute("aria-disabled")).toBe(false);
+});
+
+it("a refusal at save that carries a reason (read_only 403, no_project 409) shows the reason, keeps the text, offers no Retry", async () => {
+  vi.spyOn(api, "previewTextResolve").mockResolvedValue(RESOLVED);
+  const reason = "This project is read-only here.";
+  const save = vi.spyOn(api, "previewTextSave")
+    .mockRejectedValueOnce(new ApiError(403, reason, "read_only", { code: "read_only", reason }))
+    .mockRejectedValueOnce(new ApiError(409, "No project.", "no_project", { code: "no_project", reason: "No project is open." }));
+  const s = await openPreview();
+  await editWithF2(s);
+  type("Start here ");
+  key(field(), "Enter");
+  await flush();
+
+  expect(panel()?.dataset.phase).toBe("refused");
+  expect(host.querySelector("[data-testid=preview-text-edit-refused]")!.textContent).toBe(`Can't edit this text here.${reason}`);
+  expect(live()).toBe(`Can't edit this text here. ${reason}`);
+  expect(field().value).toBe("Start here ");      // the typed text is kept
+  expect(field().readOnly).toBe(true);
+  expect(host.textContent).not.toContain("Couldn't save");
+  expect(Array.from(host.querySelectorAll("button")).some((b) => /^(Save|Retry)$/.test(b.textContent ?? ""))).toBe(false);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  // no_project (409, not a conflict) reads the same way.
+  act(() => button("Cancel").click());
+  await editWithF2(s);
+  type("Again");
+  key(field(), "Enter");
+  await flush();
+  expect(host.querySelector("[data-testid=preview-text-edit-refused]")!.textContent).toBe("Can't edit this text here.No project is open.");
+  expect(field().value).toBe("Again");
+  expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Retry")).toBe(false);
+});
+
+it("a failed write with no reason says Couldn't save and offers Retry, keeping the text", async () => {
+  vi.spyOn(api, "previewTextResolve").mockResolvedValue(RESOLVED);
+  const save = vi.spyOn(api, "previewTextSave")
+    .mockRejectedValueOnce(new ApiError(500, "Internal Server Error"))
+    .mockResolvedValueOnce({ file: "src/Hero.tsx", line: 9, revision: "rev-b", undo: true });
+  const s = await openPreview();
+  await editWithF2(s);
+  type("Start here ");
+  key(field(), "Enter");
+  await flush();
+
+  expect(panel()?.dataset.phase).toBe("failed");
+  expect(status()).toBe("Couldn't save. Your text is kept.");
+  expect(field().value).toBe("Start here ");
+  expect(host.querySelector("[data-testid=preview-text-edit-refused]")).toBeNull();
+  await act(async () => button("Retry").click());
+  await flush();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(panel()).toBeNull();
+});
+
+// The Next.js starter's two-line heading (§4.9 acceptance), as fractions of the stream.
+const HEADING: [number, number, number, number] = [0.08, 0.3, 0.9, 0.46];
+
+it("places the measured panel below the text when it fits, else above, else scrolls, and covers only as a last resort", () => {
+  // Desktop, full width: a 640px pane with room under the heading — below, never over it.
+  expect(placePanel(HEADING, 190, 640)).toEqual({ kind: "below", top: 0.46 * 640 + 8 });
+  // Phone (360px wide, a 520px pane): the taller wrapped panel still fits below.
+  expect(placePanel(HEADING, 240, 520)).toEqual({ kind: "below", top: 0.46 * 520 + 8 });
+  // No room below, room above: above.
+  const low: [number, number, number, number] = [0.08, 0.7, 0.9, 0.82];
+  const above = placePanel(low, 240, 520);
+  expect(above).toEqual({ kind: "above", top: 0.7 * 520 - 8 - 240 });
+  // Neither fits: scroll the page so the heading sits at the top, the panel under it.
+  expect(placePanel(HEADING, 300, 520)).toEqual({ kind: "scroll", dy: 0.3 * 520 - 8 });
+  // Already scrolled (or the text plus panel can never fit): cover, clamped inside the pane.
+  const cover = placePanel(HEADING, 300, 520, true);
+  expect(cover.kind).toBe("cover");
+  expect((cover as { top: number }).top).toBeGreaterThanOrEqual(8);
+  expect((cover as { top: number }).top + 300).toBeLessThanOrEqual(520 - 8);
+  // Off screen or unmeasured: docked at the bottom.
+  expect(placePanel([0, 1.2, 1, 1.4], 200, 520)).toEqual({ kind: "dock" });
+  expect(placePanel(HEADING, 200, 0)).toEqual({ kind: "dock" });
+});
+
+it("measures the panel, opens below the heading, and scrolls the page once when neither side fits", async () => {
+  const proto = HTMLElement.prototype;
+  const stubs = {
+    offsetParent: { configurable: true, get(this: HTMLElement) { return this.classList.contains("preview-text-edit") ? host : null; } },
+    offsetHeight: { configurable: true, get(this: HTMLElement) { return this.classList.contains("preview-text-edit") ? 200 : 0; } },
+    clientHeight: { configurable: true, get: () => 400 },
+  };
+  for (const [k, v] of Object.entries(stubs)) Object.defineProperty(proto, k, v);
+  try {
+    vi.spyOn(api, "previewTextResolve").mockResolvedValue(RESOLVED);
+    const s = await openPreview();
+    await editWithF2(s);   // CURSOR box: 40–80px of a 400px pane, room below
+    expect(panel()?.dataset.place).toBe("below");
+    expect(panel()?.style.top).toBe("88px");
+    act(() => button("Cancel").click());
+
+    // A heading mid-pane: 200px fits neither below (240 + 8 + 200 > 392) nor above.
+    key(s.overlay, "ArrowDown");   // a fresh hover outlines the next element
+    s.reply({ cursor: { ...CURSOR, box: [.1, .45, .6, .6] } });
+    key(s.overlay, "F2");
+    await flush();
+    const scrolls = s.post.mock.calls.map((c) => c[0] as { t: string; dy?: number }).filter((m) => m.t === "pick-scroll");
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0].dy).toBe(0.45 * 400 - 8);
+    // The heading now sits at the top: the panel goes below it, not over it.
+    expect(panel()?.dataset.place).toBe("below");
+    expect(parseFloat(panel()!.style.top)).toBeCloseTo((0.6 - (0.45 * 400 - 8) / 400) * 400 + 8);
+  } finally {
+    for (const k of Object.keys(stubs)) delete (proto as unknown as Record<string, unknown>)[k];
+  }
 });

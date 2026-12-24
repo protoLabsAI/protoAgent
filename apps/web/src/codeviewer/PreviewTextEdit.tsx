@@ -13,7 +13,7 @@
 import { Textarea } from "@protolabsai/ui/forms";
 import { Alert } from "@protolabsai/ui/data";
 import { Button } from "@protolabsai/ui/primitives";
-import { useEffect, useId, useLayoutEffect, useRef, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
 
 import type { Box, PickCursor } from "../chat/pickAttachments";
@@ -234,8 +234,9 @@ export async function saveTextEdit() {
     if (useTextEdit.getState().edit !== saving) return;
     // The next successful edit replaces the one Undo; a failed one never consumes it.
     useTextEdit.setState({ edit: null, undo: { project: edit.project, file: r.file }, undoAlert: null });
+    // No reload: the dev server's hot reload shows the change and keeps the page's state
+    // (an open dialog, a half-filled form).
     say(`Text updated · ${base(r.file)}`);
-    void api.previewNav("reload").catch(() => undefined);
     restoreFocus(edit.returnTo);
   } catch (error) {
     if (useTextEdit.getState().edit !== saving) return;
@@ -256,12 +257,14 @@ export async function saveTextEdit() {
     } else if (d.code === "space" || d.code === "empty" || d.code === "too_long") {
       patch({ phase: "editing", status: d.reason }, saving);
       say(d.reason);
-    } else if (error instanceof ApiError && error.status === 422) {
+    } else if (d.reason || (error instanceof ApiError && error.status === 422)) {
+      // Any refusal the server explains (not a source literal, read_only, no_project…): the
+      // reason as sent, the typed text kept, and no Retry — retrying can't change the answer.
       patch({ phase: "refused", reason: d.reason, status: "" }, saving);
       say(d.reason ? `${REFUSED_TITLE} ${d.reason}` : REFUSED_TITLE);
     } else {
-      // Retry re-sends the same revision: if this write did land, the server answers 409
-      // (the file's revision moved), so a retry can never write twice.
+      // A failed write with no reason. Retry re-sends the same revision: if this write did
+      // land, the server answers 409 (the file's revision moved), so a retry never writes twice.
       patch({ phase: "failed", status: "Couldn't save. Your text is kept." }, saving);
       say("Couldn't save. Your text is kept.");
     }
@@ -280,7 +283,6 @@ export async function undoTextEdit() {
     await api.previewTextUndo({ dirty_files: dirtyFiles(undo.project) });
     useTextEdit.setState((s) => ({ undoing: false, undo: s.undo === undo ? null : s.undo }));
     say(`Text edit undone · ${name}`);
-    void api.previewNav("reload").catch(() => undefined);
     if (hadFocus) restoreFocus(null);
   } catch (error) {
     const d = detailOf(error);
@@ -303,29 +305,87 @@ export function dismissUndoAlert() {
 
 // ── The panel ──────────────────────────────────────────────────────────────────────────────
 
+const GAP = 8; // var(--pl-space-2)
+
+export type Placement =
+  | { kind: "dock" }
+  | { kind: "below" | "above" | "cover"; top: number }
+  | { kind: "scroll"; dy: number };
+
+/** Where the panel goes (§4.9), in px of the Preview pane: below the text if the measured
+ *  panel fits there, else above it, else scroll the page so the text sits at the top with the
+ *  panel below it (`dy`, once). Only when none of that fits (or the scroll was already asked)
+ *  does it cover the text, clamped inside the pane. Off screen or unmeasured: dock at the
+ *  bottom. `box` is in stream fractions; `pane` is the pane's height, `panel` the panel's. */
+export function placePanel(box: Box | undefined, panel: number, pane: number, scrolled = false): Placement {
+  const visible = box && box[2] > 0 && box[3] > 0 && box[0] < 1 && box[1] < 1;
+  if (!visible || pane <= 0) return { kind: "dock" };
+  const top = box[1] * pane, bottom = box[3] * pane;
+  if (bottom + GAP + panel <= pane - GAP) return { kind: "below", top: bottom + GAP };
+  if (top - GAP - panel >= GAP) return { kind: "above", top: top - GAP - panel };
+  const text = Math.max(0, bottom - Math.max(top, 0));
+  if (!scrolled && top > GAP && text + panel + 3 * GAP <= pane) return { kind: "scroll", dy: top - GAP };
+  return { kind: "cover", top: Math.max(GAP, Math.min(bottom + GAP, pane - GAP - panel)) };
+}
+
 const percent = (n: number) => `${n * 100}%`;
 
-/** Below the element when it sits in the top part of the page, above it otherwise; docked at
- *  the bottom of the Preview when the element is off screen. Both edges clamp to the pane. */
-function placement(box: Box | undefined): CSSProperties {
-  const visible = box && box[2] > 0 && box[3] > 0 && box[0] < 1 && box[1] < 1;
-  if (!visible) return { left: "var(--pl-space-2)", right: "var(--pl-space-2)", bottom: "var(--pl-space-2)" };
+function placementStyle(box: Box | undefined, where: Placement): CSSProperties {
+  if (!box || where.kind === "dock" || where.kind === "scroll") {
+    return { left: "var(--pl-space-2)", right: "var(--pl-space-2)", bottom: "var(--pl-space-2)" };
+  }
   const left = `clamp(var(--pl-space-2), ${percent(box[0])}, 100% - min(28rem, 100% - 2 * var(--pl-space-2)) - var(--pl-space-2))`;
-  return box[3] <= 0.55
-    ? { left, top: `min(calc(${percent(box[3])} + var(--pl-space-2)), 45%)` }
-    : { left, bottom: `min(calc(${percent(1 - box[1])} + var(--pl-space-2)), 45%)` };
+  return { left, top: where.top };
 }
 
 /** The editor panel over the Preview, shown while an edit for this project and run is open.
  *  `onAskEngineer` adds the element once to the composer's picks and focuses the message box. */
-export function PreviewTextEditPanel({ project, run, box, onAskEngineer }: {
+export function PreviewTextEditPanel({ project, run, box, onAskEngineer, onScroll }: {
   project: string;
   run: string;
   /** The element's last measured box (stream fractions), for placement. */
   box?: Box;
   onAskEngineer: (cursor: PickCursor) => void;
+  /** Scroll the Preview page by `dy` console px, when neither below nor above the text fits. */
+  onScroll?: (dy: number) => void;
 }) {
   const edit = useTextEdit((s) => (s.edit && s.edit.project === project ? s.edit : null));
+  const panelRef = useRef<HTMLDivElement>(null);
+  // The panel's and the pane's measured heights: placement follows the real panel, not a guess.
+  const [size, setSize] = useState({ panel: 0, pane: 0 });
+  // The one page scroll asked for this edit's element, so its last box can follow it until
+  // the element is measured again.
+  const [shift, setShift] = useState<{ cursor: PickCursor; dy: number } | null>(null);
+  const open = !!edit;
+  const phaseNow = edit?.phase;
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!open || !el) return;
+    const measure = () => {
+      const panel = el.offsetHeight, pane = (el.offsetParent as HTMLElement | null)?.clientHeight ?? 0;
+      setSize((s) => (s.panel === panel && s.pane === pane ? s : { panel, pane }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.offsetParent) observer.observe(el.offsetParent);
+    return () => observer.disconnect();
+  }, [open, phaseNow]);
+  const cursor = edit?.cursor;
+  const shifted = shift && shift.cursor === cursor && size.pane > 0 ? shift.dy / size.pane : 0;
+  const anchor: Box | undefined = box ?? (cursor
+    ? [cursor.box[0], cursor.box[1] - shifted, cursor.box[2], cursor.box[3] - shifted] : undefined);
+  const scrolled = !!shift && shift.cursor === cursor;
+  const want = placePanel(anchor, size.panel, size.pane, scrolled || !onScroll);
+  const scrollBy = want.kind === "scroll" ? want.dy : 0;
+  useEffect(() => {
+    if (!scrollBy || !cursor || !onScroll) return;
+    setShift({ cursor, dy: scrollBy });
+    onScroll(scrollBy);
+  }, [scrollBy, cursor, onScroll]);
+  // Until the scroll lands, sit where it would if nothing could move (never a jump twice).
+  const placed = want.kind === "scroll" ? placePanel(anchor, size.panel, size.pane, true) : want;
   // The DS Textarea takes no ref: reach the field through its label.
   const fieldWrap = useRef<HTMLLabelElement>(null);
   const heading = useRef<HTMLParagraphElement>(null);
@@ -356,7 +416,8 @@ export function PreviewTextEditPanel({ project, run, box, onAskEngineer }: {
   const { phase, runs, at } = edit;
   const runCount = runs.length;
   const conflicted = phase === "conflict" || phase === "dirty";
-  const fieldShown = phase !== "checking" && phase !== "refused";
+  // A refusal at save keeps the operator's typed text in view (read-only: Save can't help).
+  const fieldShown = phase !== "checking" && (phase !== "refused" || edit.text !== edit.original);
   const saving = phase === "saving";
   const element = edit.cursor.tag.charAt(0).toUpperCase() + edit.cursor.tag.slice(1);
 
@@ -391,8 +452,8 @@ export function PreviewTextEditPanel({ project, run, box, onAskEngineer }: {
 
   const where = edit.file ? `${edit.file}${edit.line ? `:${edit.line}` : ""}` : "";
   return (
-    <div className="preview-text-edit" role="group" aria-labelledby={titleId} data-testid="preview-text-edit"
-      data-phase={phase} style={placement(box ?? edit.cursor.box)}
+    <div ref={panelRef} className="preview-text-edit" role="group" aria-labelledby={titleId} data-testid="preview-text-edit"
+      data-phase={phase} data-place={placed.kind} style={placementStyle(anchor, placed)}
       onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}>
       <div className="preview-text-edit__head">
@@ -419,7 +480,7 @@ export function PreviewTextEditPanel({ project, run, box, onAskEngineer }: {
           <label className="preview-text-edit__label" ref={fieldWrap}>
             <span>Text</span>
             <Textarea className="preview-text-edit__field" rows={1} value={edit.text}
-              aria-describedby={statusId} readOnly={saving} data-testid="preview-text-edit-field"
+              aria-describedby={statusId} readOnly={saving || refused} data-testid="preview-text-edit-field"
               onChange={(e) => setEditText(e.currentTarget.value)} onKeyDown={onKeyDown} onPaste={onPaste}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={() => { composing.current = false; }} />

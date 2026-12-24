@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { seedCurrentChat } from "./chat-helpers";
 import { withArtifactPanel } from "./artifactPanel";
@@ -232,6 +232,7 @@ test("mobile shell: new-chat never piles up blanks", async ({ page }) => {
 // Guards the two defect classes the mobile audit turned up — both silent, both the kind
 // that creep back without a test pinning them.
 test("mobile shell: no input zooms iOS, no touch target under 44px", async ({ page }) => {
+  await withCodePane(page);
   await page.goto("/app/", { waitUntil: "load" });
 
   // iOS Safari zooms the viewport on focus of any control computing under 16px. Before the
@@ -271,6 +272,22 @@ test("mobile shell: no input zooms iOS, no touch target under 44px", async ({ pa
     return out;
   });
   expect(small).toEqual([]);
+
+  // The Preview text-edit field (§4.9) uses the 16px step: its own class must not pull it back
+  // under the floor. Open Code so its stylesheet is live, then measure the field's real cascade.
+  await page.getByTestId("header-menu").tap();
+  await page.getByTestId("app-drawer").getByRole("button", { name: "Code", exact: true }).tap();
+  await expect(page.getByTestId("code-pane")).toBeVisible();
+  const textEditField = await page.evaluate(() => {
+    const panel = document.createElement("div");
+    panel.className = "preview-text-edit";
+    panel.innerHTML = '<label class="preview-text-edit__label"><textarea class="pl-textarea preview-text-edit__field"></textarea></label>';
+    document.querySelector("[data-testid=code-pane]")!.appendChild(panel);
+    const size = parseFloat(getComputedStyle(panel.querySelector("textarea")!).fontSize);
+    panel.remove();
+    return size;
+  });
+  expect(textEditField).toBeGreaterThanOrEqual(16);
 });
 
 // ── The palette on the shell that needs it most (ADR 0057 finding 04) ─────────────────
@@ -326,6 +343,39 @@ test("mobile: show_code never auto-opens the pane; tapping the chip pushes it", 
 
   await page.locator('button[aria-label="Back"]').click();
   await expect(page.locator(".mshell-pushed")).toHaveCount(0);
+});
+
+test("mobile: Code explorer has separate 44px touch targets", async ({ page }) => {
+  await withCodePane(page);
+  const entries = ["index.ts", "server.ts", "config.ts"].map((path) => ({ kind: "file", path }));
+  await page.route("**/api/fs/explore?*", (route) => route.fulfill({ json: {
+    entries, write: true, truncated: false,
+  } }));
+  await page.goto("/app/", { waitUntil: "load" });
+  await page.getByTestId("header-menu").tap();
+  await page.getByTestId("app-drawer").getByRole("button", { name: "Code", exact: true }).tap();
+
+  const explorer = page.getByRole("complementary", { name: "Project explorer" });
+  const rows = explorer.locator(".ide-entries button");
+  await expect(rows).toHaveCount(entries.length);
+
+  // Measure the buttons themselves so an overlay cannot mask cramped rows.
+  async function expectTouchTarget(target: Locator) {
+    const box = (await target.boundingBox())!;
+    expect(box.width, target.toString()).toBeGreaterThanOrEqual(44);
+    expect(box.height, target.toString()).toBeGreaterThanOrEqual(44);
+    return box;
+  }
+
+  await expectTouchTarget(explorer.getByRole("combobox", { name: "Work folder" }));
+  await expectTouchTarget(explorer.getByRole("button", { name: "New file" }));
+  await expectTouchTarget(explorer.getByRole("button", { name: "Refresh files" }));
+  let previousBottom = 0;
+  for (const row of await rows.all()) {
+    const box = await expectTouchTarget(row);
+    expect(box.y).toBeGreaterThanOrEqual(previousBottom);
+    previousBottom = box.y + box.height;
+  }
 });
 
 // ── Artifact chip on a phone (#3617 × ADR 0086) ─────────────────────────────────────────

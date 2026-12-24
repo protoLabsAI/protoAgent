@@ -496,9 +496,9 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
               onClick={e => onEdit(last.cursor, e.currentTarget)}>Edit text</Button>
           )}
         </>
-      ) : touchMode === "area" ? <span>Drag to mark an area · Tap its number to drop · Done to stop</span>
-        : "Tap to pick · Tap a pick again to drop · Done to stop"
-        : "Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
+      ) : touchMode === "area" ? <span className="preview-picks__help">Drag to mark an area · Tap its number to drop · Done to stop</span>
+        : <span className="preview-picks__help">Tap to pick · Tap a pick again to drop · Done to stop</span>
+        : <span className="preview-picks__help">Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop</span>}
       {!touch && onEdit && <span className="preview-picks__edit-hint">Double-click text or F2 to edit.</span>}
     </div>
   );
@@ -662,5 +662,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, live, count: picks.length, moved, reveal, cancelArea, addPick, boxOf };
+  /** Scroll the page by `dy` console px (the text editor making room beside its text, §4.9). */
+  const scrollBy = (dy: number) => scroll(center, 0, dy);
+  return { frame, overlay, hint, notice, live, count: picks.length, moved, reveal, cancelArea, addPick, boxOf, scrollBy };
 }
