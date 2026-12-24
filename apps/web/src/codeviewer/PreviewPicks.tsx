@@ -506,8 +506,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         </>
       ) : touchMode === "area" ? <span className="preview-picks__help">Drag to mark an area · Tap its number to drop · Done to stop</span>
         : <span className="preview-picks__help">Tap to pick · Tap a pick again to drop · Done to stop</span>
-        : <span className="preview-picks__help">Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop</span>}
-      {!touch && onEdit && <span className="preview-picks__edit-hint">Double-click text or F2 to edit.</span>}
+        // Short enough for a narrow pane: Tab, arrow and Enter help lives in the overlay's label.
+        : <span className="preview-picks__help">{onEdit
+          ? "Click to pick or drop · Drag for an area · Double-click or F2 to edit text · Esc to stop"
+          : "Click to pick or drop · Drag for an area · Esc to stop"}</span>}
     </div>
   );
 
@@ -536,7 +538,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     <>
       {picking && (
         <div ref={page} className="preview-picks__overlay" tabIndex={0} role="application"
-          aria-label="Pick an element. Arrow keys move, Enter or Space picks, Escape stops."
+          aria-label="Pick an element. Tab into the page, arrow keys move, Enter or Space picks, Escape stops."
           aria-keyshortcuts={onEdit ? "F2" : undefined}
           aria-description={onEdit ? "F2 edits the outlined element's text." : undefined}
           onFocus={() => { if (!cursor) send("pick-hover", center); }}
