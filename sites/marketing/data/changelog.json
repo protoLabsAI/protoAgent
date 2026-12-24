@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.274.1",
+    "date": "2026-12-24",
+    "changes": [
+      "Preview picks only suggest design changes for projects that use the design system (#6076)."
+    ]
+  },
+  {
     "version": "v0.274.0",
     "date": "2026-12-24",
     "changes": [

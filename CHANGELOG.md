@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.274.1] - 2026-12-24
+
+### Fixed
+- **Preview picks only suggest design changes for projects that use the design system (#6076).**
+  Preview checks the nearest package and project root for a matching dependency.
+  Suggestions skip transparent colors and common defaults, and remind the agent
+  to check whether the source already uses the suggested tokens.
+  Slow checks continue in the background after 150 ms so you can keep picking.
+
 ## [0.274.0] - 2026-12-24
 
 ### Added
