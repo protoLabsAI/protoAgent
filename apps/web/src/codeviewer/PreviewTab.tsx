@@ -669,7 +669,7 @@ function Running({ project, state, phase, layout }: {
   const chatHidden = isMobile || fullSize;
   const run = `${project}|${runId(server)}`;
   const picks = usePreviewPicks(project, run, running && picking, isMobile, editing,
-    (cursor, from) => void openTextEdit(project, run, cursor, from));
+    (cursor, from, runIndex) => void openTextEdit(project, run, cursor, from, runIndex));
   cancelArea.current = picks.cancelArea;
   // A resized pane or a new device size reflows the page: badges wait for a fresh measurement.
   const movedRef = useRef(picks.moved);
