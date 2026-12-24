@@ -689,8 +689,6 @@
 .preview-text-edit__reason,
 .preview-text-edit__status { margin: 0; font-size: var(--pl-font-size-xs); color: var(--pl-color-fg-muted); }
 .preview-text-edit__actions { display: flex; flex-wrap: wrap; gap: var(--pl-space-2); justify-content: flex-end; }
-/* The edit hint wraps rather than truncating at narrow widths. */
-.preview-picks__hint .preview-picks__edit-hint { margin-left: auto; white-space: normal; overflow: visible; }
 @media (hover: none), (pointer: coarse) {
   .preview-text-edit .pl-btn,
   [data-testid=preview-text-undo] { min-height: 44px; min-width: 44px; }

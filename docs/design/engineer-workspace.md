@@ -202,7 +202,7 @@ hidden on "Original". The row wraps so Send never leaves the column.
 
 #### Entry and picks
 
-Text editing is available only while Pick is on. The unit of editing is one **text run**: one DOM text node. Double-click a run to edit that run. Press F2 on the outlined element, or use **Edit text** beside **Parent** and **Child** on touch, to edit the element's first editable run. An element with mixed children, such as `To get started, edit the <code>page.tsx</code> file.`, is editable one run at a time. The hint reads: “Double-click text or F2 to edit.” With Pick off, the page owns its double-clicks and keys.
+Text editing is available only while Pick is on. The unit of editing is one **text run**: one DOM text node. Double-click a run to edit that run. Press F2 on the outlined element, or use **Edit text** beside **Parent** and **Child** on touch, to edit the element's first editable run. An element with mixed children, such as `To get started, edit the <code>page.tsx</code> file.`, is editable one run at a time. The mouse hint reads: “Click to pick or drop · Drag for an area · Double-click or F2 to edit text · Esc to stop” (§4.10). With Pick off, the page owns its double-clicks and keys.
 
 A double-click leaves the numbered picks exactly as they were before its first click, including their order. Resolve the gesture before committing a single-click pick change, or restore the pre-gesture selection without announcing transient picks. F2 and Edit text also leave picks unchanged. Editing does not require adding the target as a pick. Keep Pick on, but suspend page picking while the editor is open. A second edit cannot replace an open draft.
 
@@ -293,7 +293,8 @@ Esc during a drag cancels it and leaves picks unchanged. Clicking an area's badg
 The rectangle is stored in page coordinates, so it scrolls with the page; it is clamped to the
 visible page. Drawing is suspended while the text editor is open. A drag never starts text
 editing, and a double-click is still text edit (§4.9). The mouse hint reads "Click to pick or
-drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop".
+drop · Drag for an area · Double-click or F2 to edit text · Esc to stop"; the Tab, arrow and
+Enter key help is in the overlay's accessible label.
 
 **What the pick carries.** A picture of the area taken at release; the smallest element that
 contains the whole area, with its source line when known; and the main elements inside it, capped
