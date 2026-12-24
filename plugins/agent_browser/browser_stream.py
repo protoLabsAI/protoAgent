@@ -232,6 +232,21 @@ def resolve_page_target(binary: str, timeout: float = 10.0, *,
     return (page, "" if page else "no page target to stream (open a URL first)")
 
 
+def open_pages(page_ws_url: str, timeout: float = 5.0) -> list[dict] | None:
+    """The real pages open in the browser behind ``page_ws_url`` (the same filter
+    ``pick_page_target`` prefers), or None when CDP's ``/json/list`` can't be read. A caller
+    that would close the browser treats None as "other pages may be open"."""
+    try:
+        with urllib.request.urlopen(_http_base_from_ws(page_ws_url) + "/json/list", timeout=timeout) as r:
+            targets = json.loads(r.read().decode())
+    except Exception:  # noqa: BLE001 — unknown, never "nothing open"
+        return None
+    if not isinstance(targets, list):
+        return None
+    return [t for t in targets if isinstance(t, dict) and t.get("type") == "page"
+            and not str(t.get("url", "")).startswith(("chrome://", "devtools://"))]
+
+
 def viewport_metrics(w, h, dpr) -> tuple[int, int, float, int, int]:
     """Clamp a panel size → ``(css_w, css_h, scale, frame_max_w, frame_max_h)``. The CSS
     size drives Chrome's layout viewport; scale (device-pixel-ratio, capped at 2) keeps
@@ -280,6 +295,11 @@ _NAV_DONE = frozenset((
     "Page.frameNavigated", "Page.navigatedWithinDocument",
 ))
 _CALL_TIMEOUT = 5
+# How long an armed screencast may go without its FIRST frame, while the page still answers
+# over CDP, before the stream counts as "the browser can't draw" (a Mac browser that was open
+# when the display slept: display.py). Only the first frame counts: a still page that has
+# drawn once is healthy and may send nothing more.
+FIRST_FRAME_LIMIT = 5.0
 _RESIZE_RETRY_DELAY = 0.2
 _RESIZE_RETRY_LIMIT = 3
 
@@ -338,6 +358,8 @@ class CDPStream:
         self._replies: dict[int, asyncio.Future] = {}
         self.pick_event = None
         self.last_frame = None
+        self._drew = asyncio.Event()  # set by the first screencast frame this stream gets
+        self._armed_at: float | None = None   # loop time of the latest arm before that frame
 
     async def __aenter__(self):
         import websockets
@@ -391,6 +413,8 @@ class CDPStream:
             self._replies.pop(rid, None)
 
     async def _arm_cast(self):
+        if not self._drew.is_set():   # a re-arm before the first frame restarts its clock
+            self._armed_at = asyncio.get_running_loop().time()
         mw, mh = self._cast
         await self._send("Page.startScreencast", {"format": "jpeg", "quality": self._quality,
                          "maxWidth": mw, "maxHeight": mh, "everyNthFrame": 1})
@@ -451,6 +475,33 @@ class CDPStream:
         self._cast = (max_w, max_h)
         await self._arm_cast()
         await self.request_nav_state()   # the page already open when the panel attached
+
+    async def stopped_drawing(self, limit: float | None = None) -> str | None:
+        """Wait for this stream's first frame. Returns None once it arrives (or when the page
+        is gone, so the reconnect path handles it); returns the page's URL when ``limit``
+        seconds pass after the latest arm with no frame although the page still answers a
+        cheap ``Runtime.evaluate``: the browser can't draw (display.py). Never fires after a
+        first frame, so a still page that drew once stays healthy."""
+        limit = FIRST_FRAME_LIMIT if limit is None else limit
+        loop = asyncio.get_running_loop()
+        while not self._drew.is_set():
+            left = (self._armed_at if self._armed_at is not None else loop.time()) + limit - loop.time()
+            if left <= 0:
+                break
+            try:
+                await asyncio.wait_for(self._drew.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+        if self._drew.is_set() or self._reader is None or self._reader.done():
+            return None
+        try:
+            reply = await self.call("Runtime.evaluate", expression="location.href", returnByValue=True)
+        except Exception:  # noqa: BLE001 — no answer: not the can't-draw case
+            return None
+        if self._drew.is_set():
+            return None
+        href = ((reply or {}).get("result") or {}).get("value")
+        return href if isinstance(href, str) and href else "about:blank"
 
     async def set_viewport(self, w, h, dpr=1.0):
         """Resize Chrome's layout viewport to the panel and re-arm the screencast at the
@@ -542,6 +593,7 @@ class CDPStream:
                     pass
             if method == "Page.screencastFrame":
                 p = m["params"]
+                self._drew.set()
                 try:
                     self.last_frame = (base64.b64decode(p["data"]), p.get("metadata", {}))
                     self._check_frame_size(*self.last_frame)
