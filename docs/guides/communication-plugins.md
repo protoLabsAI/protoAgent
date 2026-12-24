@@ -75,9 +75,18 @@ So your adapter only implements **connect / receive → `handle` / send**.
 # config.yaml → plugins: { enabled: [telegram] }
 ```
 
-Set the bot token in **Settings → Telegram**, hit **Test connection**, enable, save —
-the gateway reconnects live. Message your bot; replies come back in the same chat,
-each chat its own thread.
+In **Settings → Telegram**:
+
+1. Set the bot token.
+2. Set **Admin user IDs** to your numeric Telegram user ID, one ID per line.
+3. Hit **Test connection**, enable, and save. The gateway reconnects live.
+
+::: warning
+An empty **Admin user IDs** list means anyone who finds your bot can message your
+agent. Fill it in before you enable the bot.
+:::
+
+Message your bot; replies come back in the same chat, each chat its own thread.
 
 See [ADR 0029](../adr/0029-communication-plugins-standard.md),
 [Plugins](./plugins.md), [Install & publish plugins](./plugin-registry.md).

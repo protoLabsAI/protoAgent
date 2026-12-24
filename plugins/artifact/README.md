@@ -488,19 +488,23 @@ every fresh load of the panel) is held to the same rule.
 > - **ESM modules** (the `react` / `html` import map) — `d3.mjs`, `chartjs.mjs`, `lucide.mjs`, `marked.mjs`
 >   (esbuild-bundled, self-contained), three.js's own `three.module.min.js` and anime.js's own
 >   `anime.esm.min.js` builds (byte-for-byte, also SRI-pinned in the `LIB` map), plus the authored `pl-ui.mjs` + `react*.shim.mjs`. These are
->   same-origin and **install-pinned** (the `plugins.lock` commit sha pins the exact bytes) rather
->   than SRI-pinned — import-map `integrity` isn't yet broadly supported. To bump a curated lib,
+>   same-origin and **release-pinned** (they ship inside protoAgent, so the release pins the exact bytes)
+>   rather than SRI-pinned — import-map `integrity` isn't yet broadly supported. To bump a curated lib,
 >   re-bundle it into `vendor/` (`esbuild --bundle --format=esm --minify`).
 
 ## Development
 
+This plugin ships inside protoAgent. Its tests are in the repo's `tests/`
+directory. From the repo root:
+
 ```bash
-pip install -r requirements-dev.txt
-pytest            # the suite
-ruff check . && ruff format --check .
+uv sync
+uv pip install pytest pytest-asyncio
+uv run python -m pytest tests/test_artifact_*.py -q
+uvx ruff@0.15.10 check .
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same on every PR.
+CI (`.github/workflows/checks.yml`) runs the full test suite and lint on every PR.
 
 ---
 Built for [protoAgent](https://github.com/protoLabsAI/protoAgent).
