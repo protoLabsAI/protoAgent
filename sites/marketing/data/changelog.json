@@ -1,5 +1,16 @@
 [
   {
+    "version": "v0.274.2",
+    "date": "2026-12-24",
+    "changes": [
+      "Bundle repos now check their own plugin updates (#6080).",
+      "A scheduled job no longer repeats itself, and its messages, when its history is compacted (#6084).",
+      "A setting saved as \"off\", \"on\", \"yes\" or \"no\" is read back as that word (#6079).",
+      "The plugin docs now cover plugin-devkit, Telegram's allow list and the artifact developer steps (#6081).",
+      "The Engineer guide covers editing text in the Preview, picking an area, plain HTML folders and phones (#6078)."
+    ]
+  },
+  {
     "version": "v0.274.1",
     "date": "2026-12-24",
     "changes": [
