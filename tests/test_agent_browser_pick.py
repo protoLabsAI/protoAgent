@@ -155,13 +155,15 @@ async def session(page):
 
 
 @pytest.fixture
-def design_check(monkeypatch):
+def design_check(monkeypatch, tmp_path):
     class DesignCheck:
         name = "ds_check"
+        metadata = {"packages": ["@example/ui"]}
 
         async def ainvoke(self, args):
             return "use --pl-color-link" if "rgb(1, 2, 3)" in args["code"] else None
 
+    (tmp_path / "package.json").write_text('{"dependencies":{"@example/ui":"1"}}')
     monkeypatch.setattr(pick, "_ds_check", None)
     pick.bind_design_tools([DesignCheck()], None)
 
@@ -553,7 +555,8 @@ async def test_refuses_hidden_traversal_and_missing_files(page, session, source)
     assert result["line_status"] == "approximate" and not result["reloaded"]
 
 
-def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
+@pytest.fixture
+def pick_socket(page, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -574,7 +577,11 @@ def test_pick_mode_intercepts_click_only_while_enabled(page, monkeypatch):
     app.include_router(bp.build_panel_data_router({}))
     client = TestClient(app)
     ticket = client.post("/stream-ticket").json()["ticket"]
-    with client.websocket_connect(f"/stream?ticket={ticket}") as ws:
+    return client.websocket_connect(f"/stream?ticket={ticket}")
+
+
+def test_pick_mode_intercepts_click_only_while_enabled(page, pick_socket):
+    with pick_socket as ws:
         ws.send_json({"t": "pick-hover", "x": 20, "y": 15, "request": 7})
         hover = ws.receive_json()
         assert hover["request"] == 7 and hover["cursor"]["rect"] == [10, 10, 50, 30]

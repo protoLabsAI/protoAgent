@@ -53,10 +53,15 @@ const DRAG_SLOP_PX = 8;
 export const AREA_MIN_PX = 4;
 /** A pick, or an area pick that becomes one: both make a numbered pick in this chat. */
 const picksSomething = (t: Kind) => t === "pick" || t === "pick-area";
+
 /** After a variation flip, measurements scroll the turn's pick into view for this long:
  *  the rewritten files reach the page a little later (HMR), and the element may move. */
 export const REVEAL_MS = 2_000;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
+
+function postPickMode(iframe: HTMLIFrameElement, enabled: boolean) {
+  iframe.contentWindow?.postMessage({ type: "preview-pick", t: "pick-mode", enabled }, new URL(iframe.src).origin);
+}
 
 /** `editing`: the text editor is open (§4.9), so nothing is picked or drawn. `onEdit` opens the
  *  text editor on an element: a double-click, F2 on the outlined element, or "Edit text". */
@@ -264,6 +269,14 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const pickKeys = runPicks.map(p => p.chip.id).join(" ");
   useEffect(() => { if (pickKeys) locate(); }, [pickKeys]);
 
+  // Prepare the stream before the first pointer move. Mode changes have no reply.
+  useEffect(() => {
+    const iframe = frame.current?.querySelector("iframe");
+    if (!picking || !iframe) return;
+    postPickMode(iframe, true);
+    return () => { if (iframe.isConnected) postPickMode(iframe, false); };
+  }, [picking, run]);
+
   useEffect(() => {
     clearHover();
     setLatest(undefined);
@@ -313,7 +326,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         if (reply.t === "offline") requests.clear();
         else requests.delete(hover.current);
         clearHover();
-        if (reply.t === "ready" && page.current === document.activeElement) send("pick-hover", center);
+        if (reply.t === "ready" && page.current) {
+          postPickMode(iframe, true);
+          if (page.current === document.activeElement) send("pick-hover", center);
+        }
         return;
       }
       const req = requests.get(reply?.request);

@@ -480,6 +480,9 @@ def _prepare_jpeg():
 
 
 _ds_check = None
+_package_cache: dict[Path, tuple[int, frozenset[str]]] = {}
+_design_calls: dict[tuple, asyncio.Task] = {}
+_design_warmups: set[asyncio.Task] = set()
 
 
 def bind_design_tools(all_tools, config):
@@ -488,19 +491,100 @@ def bind_design_tools(all_tools, config):
     _ds_check = next((t for t in all_tools if t.name == "ds_check"), None)
 
 
-async def _design_match(tag, styles):
-    if _ds_check is None:
+def _package_dependencies(root: Path, directory: Path) -> frozenset[str] | None:
+    """Only a missing manifest permits walking up to the next workspace."""
+    relative = directory / "package.json"
+    path = root / relative
+    try:
+        with _project_file(root, relative.as_posix()) as file:
+            mtime = os.fstat(file.fileno()).st_mtime_ns
+            cached = _package_cache.get(path)
+            if cached and cached[0] == mtime:
+                return cached[1]
+            data = file.read(_MAX_SOURCE + 1)
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError, RuntimeError):
+        return frozenset()
+    try:
+        package = json.loads(data.decode("utf-8")) if len(data) <= _MAX_SOURCE else {}
+    except (ValueError, RecursionError):
+        package = {}
+    dependencies = set()
+    if isinstance(package, dict):
+        for key in ("dependencies", "devDependencies"):
+            if isinstance(package.get(key), dict):
+                dependencies.update(package[key])
+    names = frozenset(dependencies)
+    if len(_package_cache) >= 128:
+        _package_cache.clear()
+    _package_cache[path] = mtime, names
+    return names
+
+
+def _nearest_dependencies(root: Path, source: Source) -> frozenset[str]:
+    # A map may name a missing file or a path outside the project. Apply the
+    # same fence as source verification before trusting its parent directories.
+    try:
+        with _project_file(root, source.path):
+            parents = Path(source.path).parents
+    except (OSError, ValueError, RuntimeError):
+        return frozenset()
+    for directory in parents[:-1]:  # The project root is always checked separately.
+        names = _package_dependencies(root, directory)
+        if names is not None:
+            return names
+    return frozenset()
+
+
+def _uses_design_system(root: Path, source: Source | None, packages: list[str]) -> bool:
+    if source and not _nearest_dependencies(root, source).isdisjoint(packages):
+        return True
+    names = _package_dependencies(root, Path("."))
+    return bool(names and not names.isdisjoint(packages))
+
+
+async def _design_report(tool, tag, styles):
     # ds_check accepts JSX and CSS literals and suggests DS components and tokens.
     css = "; ".join(f"{key}: {value}" for key, value in styles.items())
     try:
-        report = await asyncio.wait_for(_ds_check.ainvoke(
-            {"filename": "Pick.tsx", "code": f"<{tag} />\nconst style = `{css}`"}), timeout=2)
+        report = await tool.ainvoke({"filename": "Pick.tsx", "code": f"<{tag} />\nconst style = `{css}`"})
         if isinstance(report, str) and not report.startswith(("ds_check error", "Error:")):
             return report[:2048]
     except Exception:  # optional plugin unavailable or not configured
         pass
     return None
+
+
+async def _design_match(root: Path, source: Source | None, tag: str, styles: dict[str, str]) -> str | None:
+    tool = _ds_check
+    metadata = getattr(tool, "metadata", None) or {}
+    packages = metadata.get("packages") if isinstance(metadata, dict) else None
+    if not isinstance(packages, list) or not packages or not all(isinstance(p, str) and p for p in packages):
+        return None
+    try:
+        async with asyncio.timeout(0.15):
+            if not await asyncio.to_thread(_uses_design_system, root, source, packages):
+                return None
+            # Only share live calls. The plugin owns caching and invalidation
+            # of completed reports, including ones that arrive after a pick.
+            key = (asyncio.get_running_loop(), id(tool), tag, tuple(styles.items()))
+            task = _design_calls.get(key)
+            if task is None:
+                task = asyncio.create_task(_design_report(tool, tag, styles))
+                _design_calls[key] = task
+                task.add_done_callback(lambda _: _design_calls.pop(key, None))
+            return await asyncio.shield(task)
+    except TimeoutError:
+        return None
+
+
+def warm_design(root: str):
+    """Before the first click only the root package is known."""
+    if _ds_check is not None:
+        task = asyncio.create_task(_design_match(Path(root), None, "div", {}))
+        _design_warmups.add(task)
+        task.add_done_callback(_design_warmups.discard)
 
 
 def _hmr_socket(framework: str, url: str, protocols: str) -> bool:
@@ -876,10 +960,11 @@ class Picker:
         tag = element["tag"][:100]
         styles = {k: element["styles"][k][:128] for k in _STYLES if k in element["styles"]}
         elements = element["elements"][:_AREA_LIMIT] if area else []
-        screenshot, source, design, *sources = await asyncio.gather(
+        screenshot, source, *sources = await asyncio.gather(
             _try_screenshot(self.cdp, area or element["rect"], scroll, viewport),
-            self._resolve(resolver, element), _design_match(tag, styles),
+            self._resolve(resolver, element),
             *(self._resolve(new_resolver(), child) for child in elements))
+        design = await _design_match(root, source, tag, styles)
         # Check the disk after any slow optional design tool, immediately before delivery.
         location = await self._location(root, source)
         if self._generation != generation or self.manager.server is not server or not server.running():

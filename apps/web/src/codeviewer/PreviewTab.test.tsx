@@ -655,6 +655,19 @@ function stream() {
 
 const badge = () => host.querySelector<HTMLElement>(".preview-picks__badge");
 
+it("signals Pick mode before the first hover and restores it on reconnect", async () => {
+  fakeSession(stateOf(server()));
+  await render(<PreviewTab project="app" />);
+  const s = stream();
+  act(() => button("Pick").click());
+  expect(s.last("pick-mode")).toMatchObject({ enabled: true });
+  s.deliver({ t: "ready" });
+  act(() => button("Pick").click());
+  s.deliver({ t: "ready" });
+  expect(s.sent().filter(m => m.t === "pick-mode")).toEqual([true, true, false].map(enabled =>
+    ({ type: "preview-pick", t: "pick-mode", enabled })));
+});
+
 it("enters the page only on focus, moves with arrows and toggles a pick with Enter or Space", async () => {
   fakeSession(stateOf(server()));
   await render(<PreviewTab project="app" />);
