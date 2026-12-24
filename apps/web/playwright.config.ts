@@ -65,7 +65,7 @@ export default defineConfig({
       name: "mobile-webkit",
       use: { ...devices["iPhone 13"] },
       testMatch: /mobile\.spec\.ts/,
-      grep: /session sheet|returns to its opener after touch|no input zooms|composer model menu/,
+      grep: /session sheet|returns to its opener after touch|no input zooms|composer model menu|Code explorer/,
     },
     // Tablet band of the DESKTOP shell (#4336 S5). The spec sets a device profile per describe
     // block (iPad Mini / iPad Pro 11 / Galaxy Tab S4, both orientations), so this project only

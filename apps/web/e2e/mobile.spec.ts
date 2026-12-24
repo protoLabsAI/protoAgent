@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { seedCurrentChat } from "./chat-helpers";
 import { withArtifactPanel } from "./artifactPanel";
@@ -326,6 +326,39 @@ test("mobile: show_code never auto-opens the pane; tapping the chip pushes it", 
 
   await page.locator('button[aria-label="Back"]').click();
   await expect(page.locator(".mshell-pushed")).toHaveCount(0);
+});
+
+test("mobile: Code explorer has separate 44px touch targets", async ({ page }) => {
+  await withCodePane(page);
+  const entries = ["index.ts", "server.ts", "config.ts"].map((path) => ({ kind: "file", path }));
+  await page.route("**/api/fs/explore?*", (route) => route.fulfill({ json: {
+    entries, write: true, truncated: false,
+  } }));
+  await page.goto("/app/", { waitUntil: "load" });
+  await page.getByTestId("header-menu").tap();
+  await page.getByTestId("app-drawer").getByRole("button", { name: "Code", exact: true }).tap();
+
+  const explorer = page.getByRole("complementary", { name: "Project explorer" });
+  const rows = explorer.locator(".ide-entries button");
+  await expect(rows).toHaveCount(entries.length);
+
+  // Measure the buttons themselves so an overlay cannot mask cramped rows.
+  async function expectTouchTarget(target: Locator) {
+    const box = (await target.boundingBox())!;
+    expect(box.width, target.toString()).toBeGreaterThanOrEqual(44);
+    expect(box.height, target.toString()).toBeGreaterThanOrEqual(44);
+    return box;
+  }
+
+  await expectTouchTarget(explorer.getByRole("combobox", { name: "Work folder" }));
+  await expectTouchTarget(explorer.getByRole("button", { name: "New file" }));
+  await expectTouchTarget(explorer.getByRole("button", { name: "Refresh files" }));
+  let previousBottom = 0;
+  for (const row of await rows.all()) {
+    const box = await expectTouchTarget(row);
+    expect(box.y).toBeGreaterThanOrEqual(previousBottom);
+    previousBottom = box.y + box.height;
+  }
 });
 
 // ── Artifact chip on a phone (#3617 × ADR 0086) ─────────────────────────────────────────
