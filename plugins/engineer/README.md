@@ -9,8 +9,8 @@ keep the keyboard yourself. Commits, pushes and GitHub writes require a request.
   baseline checks and a short repo card. Explore architecture through an existing
   Atlas model or a code-linked Mermaid overview. Guided tours are optional.
 - **workspace** covers hands-on UI work in the Code pane: starting the Preview with
-  your approval, numbered picks, before/after checks, variations and what undo can
-  restore. See [Engineer workspace](../../docs/guides/engineer-workspace.md).
+  your approval, numbered element and area picks, before/after checks, variations and
+  what undo can restore. See [Build and change UI with Engineer](../../docs/guides/engineer-workspace.md).
 - **debug-loop** reproduces a failure, explains the evidence, implements a focused
   fix and checks the result. Either partner can take over along the way.
 

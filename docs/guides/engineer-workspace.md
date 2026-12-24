@@ -19,8 +19,9 @@ The loop is always the same:
   and register the project as a writable work folder.
 - Enable the **Agent browser** plugin. Preview streams the same browser session the agent
   uses, so Engineer can read and check the page you are looking at.
-- The project needs a `dev` script in `package.json` that runs Vite or Next.js.
-- The Engineer plugin needs protoAgent 0.273.0 or later.
+- The project needs a `dev` script in `package.json` that runs Vite or Next.js, or an
+  `index.html` at its root.
+- Text editing, area picks and plain HTML folders need protoAgent 0.274.0 or later.
 
 ## Start the Preview
 
@@ -29,6 +30,12 @@ Open **Code**, choose the project, then the **Preview** tab (`File · Diff · Pr
 approval. Or ask Engineer to start the preview. It calls `browser_preview_start`, which
 shows you the same command in an approval card and runs it only after you approve.
 Engineer never starts a dev server any other way. If you decline, nothing runs.
+
+**A plain HTML folder** has no dev script to run, so the button reads **Serve this folder**.
+protoAgent serves the files itself, to this computer only, and reloads the page when one
+changes. Hidden files and anything that looks like a secret are never served. Everything else
+in this guide works the same, except that picks read "source unknown" and text can't be edited
+in the page: there are no components to trace an element back to.
 
 Choose a device size (`desktop`, `laptop`, `tablet`, `phone` or `fit`) from the Preview bar
 or ask Engineer to switch. Ask it to stop the preview when you are done; the dev server
@@ -61,12 +68,55 @@ Take a Vite + React app with a hero section in `src/Hero.tsx`.
 Picks clear when the message sends. A chip with a warning dot reads "Source unknown":
 Engineer searches for the component and tells you which file it matched.
 
+### Pick an area
+
+When no single element fits, drag a rectangle with **Pick** on. It becomes one numbered pick,
+such as `2 Area · Hero.tsx:12`. Engineer gets a picture of it, the element around it and the
+main elements inside. Press Esc while dragging to cancel. Click the area's number on the page
+to drop it.
+
+### Design-system hints
+
+If the [design system plugin](https://github.com/protoLabsAI/design-system-plugin) is on **and**
+your project depends on that design system's package, a pick also carries the nearest design
+tokens. They are based on the final colors and sizes on the page, so the code may already use
+them; Engineer reads the source before changing anything. Other projects get no hints. This
+needs protoAgent 0.274.1.
+
 ### Approximate picks
 
 If a file changes after you pick (Engineer's edit, your save or a hot reload that shifts
 lines), the chip reads `Hero.tsx:~9` and is marked **Approximate**. The element is still
 known, but the line may have moved. Engineer re-reads the file before editing. Pick the
 element again to get an exact line.
+
+## Fix text yourself
+
+For a typo or a word you'd rather choose yourself, skip the chat. With **Pick** on:
+
+1. **Double-click** the text, or outline its element with the arrow keys and press **F2**. A small editor opens next to it.
+2. Type, then press **Enter** to save or **Esc** to cancel.
+3. The page updates, and the change shows in **Diff** like any other save of yours. **Undo**
+   in the Preview bar takes back the last text edit.
+
+A heading with a link or code inside it has several pieces of text. You edit one at a time:
+**Tab** moves to the next until you start typing. After that, save or cancel first.
+
+Some text can't be edited this way, because it isn't written out once in your code: it comes
+from data, a variable or a translation, or it's repeated by a list. The editor says which, and **Ask Engineer**
+adds the element to your message so you can ask for the change instead.
+
+Your work is never overwritten. If the file changed while you were typing, or has unsaved
+changes in **Code**, nothing is saved and your text is kept for you to copy.
+
+## On a phone or tablet
+
+Turn on **Pick** and tap an element. The bar above the page has the rest:
+
+- **Element · Area** switches between tapping elements and drawing a rectangle. In **Area**, one finger draws and two fingers scroll.
+- **Parent** and **Child** move the last pick outwards or inwards.
+- **Edit text** opens the text editor for that element.
+- **Done** stops picking.
 
 ## The same loop on a Next.js app
 
@@ -140,7 +190,20 @@ Two agents work on UI, with a clear split:
   components; picks tell it which ones an element already matches. When a change needs
   something the library lacks, it says so rather than forking the component locally.
 
-Both use the same design tools, so a token or component means the same thing to each.
+Give both agents the [design system plugin](https://github.com/protoLabsAI/design-system-plugin)
+and a token or component means the same thing to each. It comes with the Design System Engineer;
+add it to Engineer yourself.
+
+## If something goes wrong
+
+| You see | What to do |
+|---|---|
+| "Preview needs the Browser plugin" | Turn on **Agent Browser** in **Settings → Plugins → Installed** |
+| "No dev script or index.html" | Press **Ask Engineer**, or add one yourself. Preview runs Vite and Next.js |
+| "The dev server stopped" | Read the last lines of its log on the same screen, then **Ask Engineer to fix** |
+| "The browser stopped drawing after the display slept." | Press **Reopen browser**. Preview usually does this by itself; it asks first when other pages are open, because reopening closes them |
+| A pick says "Source unknown" | Ask anyway. Engineer searches for the component and tells you which file it found |
+| "Can't undo: … changed after this turn" | Choose **Undo the other files**, or look at that file in **Diff** first |
 
 ## Related
 
