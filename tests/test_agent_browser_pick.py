@@ -52,6 +52,7 @@ class Chrome:
         self.messages = asyncio.Queue()
         self.loaded = SOURCE
         self.text = "first"
+        self.styles = {"color": "rgb(1, 2, 3)", "margin": "x" * 500, "other": "ignore"}
         self.source = "App.jsx"
         self.reloads = 0
         self.owners = [{"tag": "a", "stack": STACK}]
@@ -98,7 +99,7 @@ class Chrome:
             result = {"object": {"objectId": str(params["backendNodeId"])}}
         elif cmd == "Runtime.callFunctionOn":
             value = {"identity": ["link"], "tag": "a", "handle": f"page-{self.reloads}", "text": self.text if params["objectId"] == "1" else "other",
-                     "styles": {"color": "rgb(1, 2, 3)", "margin": "x" * 500, "other": "ignore"},
+                     "styles": self.styles,
                      "rect": [10, 10, 50, 30], "owners": self.owners, "page": "/docs?x=1"}
             result = {"result": {"value": value}}
         elif cmd == "Page.captureScreenshot":
@@ -173,7 +174,7 @@ async def test_scrolled_vite_pick_includes_verified_location_crop_and_untrusted_
     data = _content(result)
     assert (data["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
     assert result["number"] == 1 and not result["reloaded"]
-    assert data["text"] == "first" and data["design_system"] == "use --pl-color-link"
+    assert data["text"] == "first" and data["design_system"].endswith("\nuse --pl-color-link")
     assert data["styles"] == {"color": "rgb(1, 2, 3)", "margin": "x" * 128}
     assert "screenshot_error" not in result
     with Image.open(io.BytesIO(base64.b64decode(result["screenshot"]))) as crop:
@@ -190,7 +191,7 @@ async def test_capture_failure_keeps_numbered_pick_and_recovers_on_next_click(pa
     assert result["screenshot_error"] == "Picture missing: the screenshot could not be taken"
     assert (data["file"], result["line"], result["line_status"]) == ("src/App.jsx", 3, "exact")
     assert data["styles"] == {"color": "rgb(1, 2, 3)", "margin": "x" * 128}
-    assert data["text"] == "first" and data["design_system"] == "use --pl-color-link"
+    assert data["text"] == "first" and data["design_system"].endswith("\nuse --pl-color-link")
 
     page.chrome.capture_error = None
     again = await session.pick(20, 15)

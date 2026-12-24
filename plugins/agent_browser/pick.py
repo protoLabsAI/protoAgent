@@ -67,8 +67,13 @@ _INSPECT = """function(properties, summary = false, point = null) {
   }
   if (summary) return {tag: el.localName, text: (el.textContent || '').slice(0, 128), owners};
   const rect = el.getBoundingClientRect(), css = getComputedStyle(el);
-  const styles = {};
-  for (const name of properties) styles[name] = css.getPropertyValue(name).slice(0, 128);
+  // Computed values lose var() references. Inline declarations still expose
+  // them directly, without walking stylesheets or guessing from RGB values.
+  const styles = {}, variableStyles = [];
+  for (const name of properties) {
+    styles[name] = css.getPropertyValue(name).slice(0, 128);
+    if (el.style?.getPropertyValue?.(name)?.toLowerCase().includes('var(')) variableStyles.push(name);
+  }
   const identity = ['id', 'href', 'src', 'name', 'aria-label', 'data-testid']
       .map(name => el.getAttribute(name)?.slice(0, 256));
   const uniqueId = !!el.id && el.id === identity[0] && el.getRootNode() === el.ownerDocument &&
@@ -119,7 +124,7 @@ _INSPECT = """function(properties, summary = false, point = null) {
           child: Array.from((el.shadowRoot || el).children || []).some(c => c.getClientRects().length),
           scroll: [window.scrollX, window.scrollY],
           size: [Math.round(rect.width), Math.round(rect.height)], text: (el.textContent || '').slice(0, 512),
-          identity, uniqueId, styles, owners, page: `${globalThis.location?.pathname ?? ''}${globalThis.location?.search ?? ''}`.slice(0, 2048),
+          identity, uniqueId, styles, variableStyles, owners, page: `${globalThis.location?.pathname ?? ''}${globalThis.location?.search ?? ''}`.slice(0, 2048),
           rect: [Math.max(0, rect.left), Math.max(0, rect.top),
                  Math.min(innerWidth, rect.right), Math.min(innerHeight, rect.bottom)]};
 }"""
@@ -480,6 +485,8 @@ def _prepare_jpeg():
 
 
 _ds_check = None
+_DESIGN_PREFIX = ("Nearest design tokens for the computed styles. "
+                  "The source may already use them; read it before changing anything.\n")
 _package_cache: dict[Path, tuple[int, frozenset[str]]] = {}
 _design_calls: dict[tuple, asyncio.Task] = {}
 _design_warmups: set[asyncio.Task] = set()
@@ -544,34 +551,51 @@ def _uses_design_system(root: Path, source: Source | None, packages: list[str]) 
     return bool(names and not names.isdisjoint(packages))
 
 
-async def _design_report(tool, tag, styles):
+def _design_value(value: str) -> bool:
+    value = value.strip().lower()
+    if value in {"", "0", "0px", "normal", "none", "auto", "transparent"} or "var(" in value:
+        return False
+    # Alpha follows a slash in modern CSS, or the third comma in legacy
+    # rgba()/hsla(). A zero final channel in e.g. rgb(255, 0, 0) is opaque.
+    return not re.fullmatch(
+        r"(?:rgba?|hsla?|color|hwb|oklch|oklab|lab|lch)\((?:[^()]+/|(?:[^(),]+,){3})"
+        r"\s*[+-]?(?:0+|0*\.0+)%?\s*\)", value)
+
+
+async def _design_report(tool, tag, css):
     # ds_check accepts JSX and CSS literals and suggests DS components and tokens.
-    css = "; ".join(f"{key}: {value}" for key, value in styles.items())
     try:
         report = await tool.ainvoke({"filename": "Pick.tsx", "code": f"<{tag} />\nconst style = `{css}`"})
-        if isinstance(report, str) and not report.startswith(("ds_check error", "Error:")):
-            return report[:2048]
+        if isinstance(report, str) and report.strip() and not report.startswith(("ds_check error", "Error:")):
+            return (_DESIGN_PREFIX + report)[:2048]
     except Exception:  # optional plugin unavailable or not configured
         pass
     return None
 
 
-async def _design_match(root: Path, source: Source | None, tag: str, styles: dict[str, str]) -> str | None:
+async def _design_match(root: Path, source: Source | None, tag: str, styles: dict[str, str] | None,
+                        variables: Iterable[str] = ()) -> str | None:
     tool = _ds_check
     metadata = getattr(tool, "metadata", None) or {}
     packages = metadata.get("packages") if isinstance(metadata, dict) else None
     if not isinstance(packages, list) or not packages or not all(isinstance(p, str) and p for p in packages):
         return None
+    # Only the explicit warm-up (None) may send a bare tag.
+    css = ""
+    if styles is not None:
+        css = "; ".join(f"{k}: {v}" for k, v in styles.items() if k not in variables and _design_value(v))
+        if not css:
+            return None
     try:
         async with asyncio.timeout(0.15):
             if not await asyncio.to_thread(_uses_design_system, root, source, packages):
                 return None
             # Only share live calls. The plugin owns caching and invalidation
             # of completed reports, including ones that arrive after a pick.
-            key = (asyncio.get_running_loop(), id(tool), tag, tuple(styles.items()))
+            key = (asyncio.get_running_loop(), id(tool), tag, css)
             task = _design_calls.get(key)
             if task is None:
-                task = asyncio.create_task(_design_report(tool, tag, styles))
+                task = asyncio.create_task(_design_report(tool, tag, css))
                 _design_calls[key] = task
                 task.add_done_callback(lambda _: _design_calls.pop(key, None))
             return await asyncio.shield(task)
@@ -582,7 +606,7 @@ async def _design_match(root: Path, source: Source | None, tag: str, styles: dic
 def warm_design(root: str):
     """Before the first click only the root package is known."""
     if _ds_check is not None:
-        task = asyncio.create_task(_design_match(Path(root), None, "div", {}))
+        task = asyncio.create_task(_design_match(Path(root), None, "div", None))
         _design_warmups.add(task)
         task.add_done_callback(_design_warmups.discard)
 
@@ -964,7 +988,7 @@ class Picker:
             _try_screenshot(self.cdp, area or element["rect"], scroll, viewport),
             self._resolve(resolver, element),
             *(self._resolve(new_resolver(), child) for child in elements))
-        design = await _design_match(root, source, tag, styles)
+        design = await _design_match(root, source, tag, styles, element.get("variableStyles", ()))
         # Check the disk after any slow optional design tool, immediately before delivery.
         location = await self._location(root, source)
         if self._generation != generation or self.manager.server is not server or not server.running():
