@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import secrets
+import struct
 import subprocess
 import time
 import urllib.request
@@ -242,6 +243,36 @@ def viewport_metrics(w, h, dpr) -> tuple[int, int, float, int, int]:
     return cw, ch, scale, min(int(cw * scale), 2560), min(int(ch * scale), 2560)
 
 
+def _jpeg_size(jpeg: bytes) -> tuple[int, int] | None:
+    """Read the first JPEG start-of-frame header without decoding pixels."""
+    if not jpeg.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    while pos < len(jpeg) and jpeg[pos] == 0xFF:
+        while pos < len(jpeg) and jpeg[pos] == 0xFF:  # marker prefix and optional fill
+            pos += 1
+        if pos >= len(jpeg):
+            return None
+        marker = jpeg[pos]
+        pos += 1
+        if marker in (0xD9, 0xDA):  # end of image or start of compressed scan
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # standalone markers
+            continue
+        if pos + 2 > len(jpeg):
+            return None
+        length, = struct.unpack_from(">H", jpeg, pos)
+        if length < 2 or pos + length > len(jpeg):
+            return None
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if length < 8:
+                return None
+            height, width = struct.unpack_from(">HH", jpeg, pos + 3)
+            return (width, height) if width and height else None
+        pos += length
+    return None
+
+
 # CDP events that mean "a new document is ready" → re-arm the screencast. The set that
 # actually fires varies by navigation kind, so we listen for all of them (debounced).
 _NAV_DONE = frozenset((
@@ -249,6 +280,8 @@ _NAV_DONE = frozenset((
     "Page.frameNavigated", "Page.navigatedWithinDocument",
 ))
 _CALL_TIMEOUT = 5
+_RESIZE_RETRY_DELAY = 0.2
+_RESIZE_RETRY_LIMIT = 3
 
 
 class CDPTimeout(RuntimeError):
@@ -294,7 +327,9 @@ class CDPStream:
         self._last_vp = None          # last applied (css_w, css_h, scale) — dedupe resize thrash
         self._device = None           # Preview device preset (css_w, css_h) pinning the viewport, or None
         self._panel = None            # last panel (w, h, dpr), re-applied when a preset is cleared
-        self._metrics = None          # last setDeviceMetricsOverride params, resent before a nav re-arm
+        self._metrics = None          # last setDeviceMetricsOverride params, including expected CSS size
+        self._resize_retries = 0
+        self._resize_retry: asyncio.Task | None = None
         self._ws = None
         self._id = 0
         self._last_arm = 0.0          # debounce re-arms (multi-frame pages fire many events)
@@ -314,6 +349,7 @@ class CDPStream:
     async def __aexit__(self, *exc):
         if self._reader:
             self._reader.cancel()
+        self._reset_resize_retry()
         if self._ws:
             await self._ws.close()
 
@@ -359,6 +395,41 @@ class CDPStream:
         await self._send("Page.startScreencast", {"format": "jpeg", "quality": self._quality,
                          "maxWidth": mw, "maxHeight": mh, "everyNthFrame": 1})
 
+    def _reset_resize_retry(self):
+        if self._resize_retry is not None:
+            self._resize_retry.cancel()
+            self._resize_retry = None
+        self._resize_retries = 0
+
+    def _check_frame_size(self, jpeg, metadata):
+        if self._metrics is None or not isinstance(metadata, dict):
+            return
+        width, height = metadata.get("deviceWidth"), metadata.get("deviceHeight")
+        if width is None or height is None:
+            return
+        want_w, want_h = self._metrics["width"], self._metrics["height"]
+        matches = (width, height) == (want_w, want_h)
+        # Chrome can report the new CSS size while still scaling the old surface
+        # to fit. Compare aspect ratios to allow for DPR and pixel rounding.
+        if matches and (size := _jpeg_size(jpeg)) is not None:
+            jpeg_w, jpeg_h = size
+            matches = abs(jpeg_w * want_h - jpeg_h * want_w) <= 2 * max(want_w, want_h, jpeg_w, jpeg_h)
+        if matches:
+            self._reset_resize_retry()
+        elif self._resize_retries < _RESIZE_RETRY_LIMIT and (
+            self._resize_retry is None or self._resize_retry.done()
+        ):
+            self._resize_retries += 1
+            self._resize_retry = asyncio.create_task(self._retry_resize())
+
+    async def _retry_resize(self):
+        await asyncio.sleep(_RESIZE_RETRY_DELAY)
+        try:
+            await self._send("Emulation.setDeviceMetricsOverride", dict(self._metrics))
+            await self._arm_cast()
+        except Exception:  # noqa: BLE001 — transient during teardown
+            log.debug("[agent_browser] resize re-arm failed", exc_info=True)
+
     async def request_nav_state(self):
         """Ask where the tab is; the reply is handled in ``_read_loop`` → ``nav_cb``."""
         if self._nav_cb is not None:
@@ -388,6 +459,7 @@ class CDPStream:
         cw, ch, scale, mw, mh = viewport_metrics(w, h, dpr)
         if (cw, ch, scale) == self._last_vp:
             return
+        self._reset_resize_retry()
         self._last_vp = (cw, ch, scale)
         self._metrics = {"width": cw, "height": ch, "deviceScaleFactor": scale, "mobile": False}
         await self._send("Emulation.setDeviceMetricsOverride", dict(self._metrics))
@@ -400,10 +472,11 @@ class CDPStream:
         ``deviceScaleFactor: 0`` keeps the browser's own scale — sharpness comes from the
         launch flag (``--force-device-scale-factor``), since an emulated scale factor does not
         raise screencast resolution in headless Chrome. ``frame_dpr`` only lets the frame cap
-        admit a 2x browser's pixels. One override + one re-arm; nothing per frame."""
+        admit a 2x browser's pixels."""
         if size is None:
             if self._device is None:   # already following the panel
                 return
+            self._reset_resize_retry()
             self._device = None
             self._last_vp = None
             self._metrics = None   # override cleared; set_viewport below re-remembers the panel's
@@ -415,6 +488,7 @@ class CDPStream:
         cw, ch, _scale, mw, mh = viewport_metrics(size[0], size[1], frame_dpr)
         if self._device == (cw, ch):
             return
+        self._reset_resize_retry()
         self._device = (cw, ch)
         self._last_vp = ("device", cw, ch)
         self._metrics = {"width": cw, "height": ch, "deviceScaleFactor": 0, "mobile": False}
@@ -470,6 +544,7 @@ class CDPStream:
                 p = m["params"]
                 try:
                     self.last_frame = (base64.b64decode(p["data"]), p.get("metadata", {}))
+                    self._check_frame_size(*self.last_frame)
                     await self._frame_cb(*self.last_frame)
                 finally:
                     await self._send("Page.screencastFrameAck", {"sessionId": p["sessionId"]})
