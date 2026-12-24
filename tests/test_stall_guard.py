@@ -127,3 +127,55 @@ async def test_async_before_model_matches_sync():
     mw = _mw()
     out = await mw.abefore_model({"messages": _history(6)}, None)
     assert out is not None and out.get("jump_to") == "end"
+
+
+# ── a repeating cycle of steps ───────────────────────────────────────────────
+
+
+def _sweep(i: int):
+    """One pass of a check-and-report job: a moving reading, steady checks, a reworded post."""
+    return [
+        *_roundtrip(3 * i, tool="alerts", args={"q": "all"}, result=f"disk low; gpu at {360 + i}W"),
+        *_roundtrip(3 * i + 1, tool="containers", args={"q": "ps"}, result="65 up"),
+        *_roundtrip(3 * i + 2, tool="send", args={"text": f"still low, gpu {360 + i}W"}, result=f"posted {i}"),
+    ]
+
+
+def _run_guard(passes: int):
+    """Feed the sweeps one round-trip at a time, applying the guard's notes; (nudges, stop step)."""
+    mw, msgs, nudges = _mw(), [HumanMessage(content="run the sweep")], 0
+    for i in range(passes):
+        trips = _sweep(i)
+        for step in range(3):
+            msgs += trips[2 * step : 2 * step + 2]
+            out = mw.before_model({"messages": msgs}, None)
+            if out and out.get("jump_to") == "end":
+                return nudges, 3 * i + step + 1, out["messages"][0].content
+            if out:
+                nudges += 1
+                msgs += out["messages"]
+    return nudges, None, ""
+
+
+def test_a_repeating_cycle_is_nudged_once_then_stopped():
+    assert _run_guard(2) == (0, None, "")
+    assert _run_guard(4)[:2] == (1, None)
+    nudges, stopped_at, text = _run_guard(20)
+    assert (nudges, stopped_at) == (1, 15)
+    assert "`alerts`, `containers`, `send`" in text
+
+
+def test_edit_and_test_loop_is_not_a_cycle():
+    msgs = [HumanMessage(content="fix it")]
+    for i in range(10):
+        msgs += _roundtrip(2 * i, tool="edit", args={"text": f"try {i}"}, result="ok")
+        msgs += _roundtrip(2 * i + 1, tool="run_command", args={"command": "pytest"}, result="1 failed")
+        assert _mw().before_model({"messages": msgs}, None) is None
+
+
+def test_a_cycle_whose_results_all_change_is_not_a_stall():
+    msgs = [HumanMessage(content="watch the deploy")]
+    for i in range(10):
+        msgs += _roundtrip(2 * i, tool="status", result=f"{i}0%")
+        msgs += _roundtrip(2 * i + 1, tool="logs", result=f"line {i}")
+        assert _mw().before_model({"messages": msgs}, None) is None

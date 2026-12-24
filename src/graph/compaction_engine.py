@@ -185,6 +185,16 @@ SYSTEM_PROMPT_PREFIXES = (
 #: (``graph/middleware/steering.py``): the operator's words follow it.
 STEERING_PREFIX = "[User message received while you were working"
 
+#: The subset of :data:`SYSTEM_PROMPT_PREFIXES` that starts a run and carries its task.
+RUN_OPENER_PREFIXES = ("[Autonomous wake", "[goal kickoff", "[goal continuation")
+
+#: Added to a run's opening prompt when compaction carries it past the notes, so the model
+#: resumes the run instead of reading the prompt as a new one.
+RUN_RESUMED_NOTE = (
+    "[This run is already under way: the prompt above started it, and your notes cover what you have "
+    "done in it so far. Finish what is missing, then give your final answer. Don't start over.]"
+)
+
 OPERATOR, SYSTEM, PEER, SUMMARY = "operator", "system", "peer", "summary"
 
 
@@ -207,6 +217,37 @@ def human_kind(message) -> str:
     if message_text(message).lstrip().startswith(SYSTEM_PROMPT_PREFIXES):
         return SYSTEM
     return OPERATOR
+
+
+def run_opener(messages) -> HumanMessage | None:
+    """The runtime-written prompt that started the current run (a scheduler wake, a goal
+    prompt), or None when a person or another agent started it.
+
+    Messages added while the run was going (guard notes, context frames, task notifications,
+    steering) are looked past."""
+    for message in reversed(messages or []):
+        if not isinstance(message, HumanMessage):
+            continue
+        kind = human_kind(message)
+        text = message_text(message).lstrip()
+        if kind == SYSTEM:
+            if text.startswith(RUN_OPENER_PREFIXES) and not (message.additional_kwargs or {}).get(
+                "protoagent_injected_context"
+            ):
+                return message
+            continue
+        if kind == OPERATOR and text.startswith(STEERING_PREFIX):
+            continue
+        return None
+    return None
+
+
+def resumed_opener(message: HumanMessage) -> HumanMessage:
+    """``message`` (a :func:`run_opener`) with :data:`RUN_RESUMED_NOTE` added once."""
+    text = message_text(message).rstrip()
+    if text.endswith(RUN_RESUMED_NOTE):
+        return message
+    return message.model_copy(update={"content": f"{text}\n\n{RUN_RESUMED_NOTE}"})
 
 
 def _operator_words(message) -> str:
@@ -681,8 +722,12 @@ as rules ("keep", "always", "continue to").
 - PENDING ACTIONS lists only waits, watches, schedules or delegations still armed.
 - If your previous notes list such self-made items as standing instructions, commitments or pending \
 actions, carry them forward but move them to STATE & DECISIONS as history.
-- NEXT STEPS must say to re-check the source of truth (tracker, store, inbox) before reporting \
-anything as still open."""
+- NEXT STEPS covers only the run in progress, the one the latest scheduler wake started. Name the steps \
+of it that are already done, above all any message already sent, and list only what is still missing. If \
+nothing is missing, NEXT STEPS is: write the final answer and stop. Never list steps for a later run: \
+the scheduler starts each run with its own wake.
+- When a check is still missing, NEXT STEPS must say to re-check the source of truth (tracker, store, \
+inbox) before reporting anything as still open."""
 
 
 def is_job_session(session_id: str) -> bool:

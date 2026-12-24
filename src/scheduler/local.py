@@ -2700,7 +2700,8 @@ class LocalScheduler:
         else:
             wake_header = (
                 "[Autonomous wake — scheduled run. Orient from <working_state>. The job prompt below is "
-                "your only standing instruction; notes from earlier runs are history, not rules. Before "
+                "your only standing instruction; notes from earlier runs are history, not rules. Do the "
+                "job once, then give your final answer; the scheduler starts the next run. Before "
                 "reporting an item as still open or unchanged, re-check its source of truth (tracker, "
                 "store, inbox) on this run, then:]"
             )

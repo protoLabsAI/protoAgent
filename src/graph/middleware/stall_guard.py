@@ -14,8 +14,11 @@ round-trips at ``before_model``:
 - if the loop continues to ``stop_at`` it ends the turn with a short explanation
   instead of looping to the recursion limit.
 
-It is a **no-op on any healthy / varied history**: the run only extends while the
-*exact same* calls keep getting the *exact same* answers, contiguously, right at
+It also catches a **cycle**: a job that checks, reports, and starts over repeats a few steps
+rather than one call, and a live reading or a reworded report makes each pass look new. See
+:func:`_cycle_period` for what counts.
+
+It is a **no-op on any healthy / varied history**: a run only extends contiguously, right at
 the tail. A real user message (mid-turn steering) breaks the run, as it should;
 the middleware's own nudge does not (it carries a marker the scan skips).
 
@@ -37,6 +40,12 @@ from graph.middleware.guard_notes import guard_note, is_guard_note
 # headroom so a legitimate short repeat is never touched.
 NUDGE_AT = 3
 STOP_AT = 6
+
+# The same, for a repeating cycle of 2 to MAX_CYCLE steps. Lower than STOP_AT because each
+# repeat is several calls, and compaction trims a long loop's older repeats out of view.
+CYCLE_NUDGE_AT = 3
+CYCLE_STOP_AT = 5
+MAX_CYCLE = 8
 
 # Leading tag on our injected note — informative to the model only. The scan recognises
 # our note by the message's guard tag (`guard_notes`), not this text, so the note does not
@@ -78,11 +87,9 @@ def _signature(msg, results: dict):
     return calls, answers
 
 
-def trailing_repeat(messages) -> tuple[int, str, str]:
-    """Length of the trailing run of identical tool round-trips, plus the tool
-    name and a result snippet for the message. ``0`` when the tail is not an
-    active repeated-tool loop (e.g. a fresh user turn, a varied tail, or no tools).
-    """
+def _trailing_units(messages) -> list:
+    """Signatures of the tool round-trips at the tail, newest first, back to the last real
+    boundary (a user message or a plain answer). Empty when the tail is not a tool result."""
     msgs = messages or []
     results = {
         m.tool_call_id: _content(m) for m in msgs if isinstance(m, ToolMessage) and getattr(m, "tool_call_id", None)
@@ -93,7 +100,7 @@ def trailing_repeat(messages) -> tuple[int, str, str]:
         i -= 1
     # An active loop means we just ran tools — the tail is a ToolMessage block.
     if i < 0 or not isinstance(msgs[i], ToolMessage):
-        return 0, "", ""
+        return []
 
     units: list = []
     while i >= 0:
@@ -109,7 +116,15 @@ def trailing_repeat(messages) -> tuple[int, str, str]:
             break  # results with no answering assistant tool_calls — give up scanning
         units.append(_signature(msgs[j], results))
         i = j - 1
+    return units
 
+
+def trailing_repeat(messages) -> tuple[int, str, str]:
+    """Length of the trailing run of identical tool round-trips, plus the tool
+    name and a result snippet for the message. ``0`` when the tail is not an
+    active repeated-tool loop (e.g. a fresh user turn, a varied tail, or no tools).
+    """
+    units = _trailing_units(messages)
     if not units or not units[0][0]:
         return 0, "", ""
     last = units[0]
@@ -124,9 +139,34 @@ def trailing_repeat(messages) -> tuple[int, str, str]:
     return n, tool, snippet
 
 
+def _cycle_period(units: list, repeats: int) -> int:
+    """Length of the step sequence the newest ``units`` have repeated ``repeats`` times, or 0.
+
+    A cycle needs all three, compared step by step across every repeat: the same tools
+    throughout; the same arguments in more than half the steps; and at least one step with
+    the same arguments AND results. The rest may vary, so a report worded differently each
+    time or a live reading that moves doesn't hide the loop, while work that changes what
+    it calls (reading new files, an edit-and-test loop) is not one."""
+    for period in range(2, MAX_CYCLE + 1):
+        if len(units) < period * repeats:
+            break
+        steps = [units[pos : period * repeats : period] for pos in range(period)]
+        if any(len({tuple(name for name, _ in calls) for calls, _ in step}) > 1 for step in steps):
+            continue
+        same_args = sum(len({calls for calls, _ in step}) == 1 for step in steps)
+        if same_args * 2 > period and any(len(set(step)) == 1 for step in steps):
+            return period
+    return 0
+
+
+def _cycle_tools(units: list, period: int) -> str:
+    names = [name for calls, _ in reversed(units[:period]) for name, _ in calls]
+    return ", ".join(f"`{n}`" for n in dict.fromkeys(names))
+
+
 class StallGuardMiddleware(AgentMiddleware):
-    """Interrupt a no-progress loop — same tool + args + result, repeated. Nudges
-    once at ``nudge_at``, ends the turn at ``stop_at``. No-op on healthy histories.
+    """Interrupt a no-progress loop — same tool + args + result, repeated — or a repeating
+    cycle of steps. Nudges once, then ends the turn. No-op on healthy histories.
     """
 
     def __init__(self, *, nudge_at: int = NUDGE_AT, stop_at: int = STOP_AT):
@@ -153,6 +193,27 @@ class StallGuardMiddleware(AgentMiddleware):
                 "not help. Change your approach — different arguments, a different tool, or "
                 "fix the underlying problem — or, if you cannot make progress, stop and tell "
                 "the user what is blocking you and what you need. Do not issue that same call again."
+            )
+            return {"messages": [guard_note(GUARD, note)]}
+        return self._intervene_cycle(_trailing_units(state.get("messages") or []))
+
+    def _intervene_cycle(self, units: list):
+        period = _cycle_period(units, CYCLE_STOP_AT)
+        if period:
+            text = (
+                f"I'm stopping because I'm stuck in a loop: I repeated the same {period} steps "
+                f"({_cycle_tools(units, period)}) {CYCLE_STOP_AT} times in this turn. Any messages those "
+                "steps sent went out each time."
+            )
+            return {"jump_to": "end", "messages": [AIMessage(content=text)]}
+        period = _cycle_period(units, CYCLE_NUDGE_AT)
+        # Only on the step that completes the cycle's Nth repeat, so the note is added once.
+        if period and not _cycle_period(units[1:], CYCLE_NUDGE_AT):
+            note = (
+                f"{NUDGE_MARK} You have repeated the same {period} steps ({_cycle_tools(units, period)}) "
+                f"{CYCLE_NUDGE_AT} times in this turn. The work is already done or is not progressing. Don't "
+                "run those steps or send that message again. Give your final answer now, or say what is "
+                "blocking you."
             )
             return {"messages": [guard_note(GUARD, note)]}
         return None

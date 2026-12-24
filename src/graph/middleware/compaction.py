@@ -125,6 +125,24 @@ def _strip_retained_thinking(result):
         return result
 
 
+def _keep_run_opener(state, result):
+    """Put the prompt that started this run back after the notes when compaction removed it.
+
+    Operator messages survive verbatim in ``<operator_messages>``, but a scheduler wake or
+    goal prompt is not one. Without it a long run is left with notes about a recurring job
+    and nothing saying which run this is, and it repeats the job until the step limit."""
+    try:
+        update = list((result or {}).get("messages") or [])
+        opener = compaction_engine.run_opener((state or {}).get("messages"))
+        # update = [RemoveMessage(ALL), summary, *preserved]
+        if len(update) < 2 or opener is None or any(m is opener or m.id == opener.id for m in update[2:]):
+            return result
+        return {**result, "messages": [*update[:2], compaction_engine.resumed_opener(opener), *update[2:]]}
+    except Exception:  # noqa: BLE001 — never let this cost the compaction
+        log.warning("[compaction] could not carry the run's opening prompt", exc_info=True)
+        return result
+
+
 def _thread_id() -> str | None:
     """The checkpoint thread this turn runs on, for the archive's ``thread_id``. The
     hooks run inside a graph node, so the run's config carries it; None outside a run."""
@@ -697,6 +715,7 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             self._archive(state, _thread_id())
             _count()
             _surface_op(state, result)
+            result = _keep_run_opener(state, result)
         return result
 
     async def _abefore_model(self, state, runtime):
@@ -720,4 +739,5 @@ class CountingSummarizationMiddleware(SummarizationMiddleware):
             await asyncio.to_thread(self._archive, state, _thread_id())
             _count()
             _surface_op(state, result)
+            result = _keep_run_opener(state, result)
         return result
