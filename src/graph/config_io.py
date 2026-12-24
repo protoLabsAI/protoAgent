@@ -931,6 +931,33 @@ def pop_keys_from_yaml(doc: Any, dotted_keys: list[str]) -> Any:
 _DELETE = None
 
 
+def _keep_strings(value: Any) -> Any:
+    """``value`` with every string the config READER would retype marked for quoting.
+
+    ruamel writes YAML 1.2, where ``off`` / ``yes`` / ``22:00`` are plain strings, so it
+    leaves them bare. ``config_load`` reads with PyYAML (YAML 1.1), which turns them into
+    ``False`` / ``True`` / a base-60 integer. A select set to "off" in Settings therefore
+    came back as ``False``, and a plugin that didn't recognise it used its default.
+
+    Only values being SET are quoted, never the whole document: a hand-written
+    ``enabled: off`` means the boolean, and quoting it on some later save would turn it
+    into a truthy string.
+    """
+    if not _HAS_RUAMEL:
+        return value  # the PyYAML dumper quotes for its own reader
+    if type(value) is str:
+        import yaml
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+
+        resolvers = yaml.SafeLoader.yaml_implicit_resolvers.get(value[:1], [])
+        return DoubleQuotedScalarString(value) if any(rx.match(value) for _tag, rx in resolvers) else value
+    if type(value) is dict:
+        return {k: _keep_strings(v) for k, v in value.items()}
+    if type(value) is list:
+        return [_keep_strings(v) for v in value]
+    return value
+
+
 def apply_updates_to_yaml(doc: Any, updates: dict[str, Any]) -> Any:
     """Merge a nested updates dict into the loaded YAML document.
 
@@ -966,6 +993,7 @@ def apply_updates_to_yaml(doc: Any, updates: dict[str, Any]) -> Any:
     never the sentinel. Non-``None`` merge behavior — add or replace — is unchanged.
     """
     for section, values in updates.items():
+        values = _keep_strings(values)
         if not isinstance(values, dict):
             doc[section] = values
             continue

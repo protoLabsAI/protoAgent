@@ -248,6 +248,43 @@ def test_apply_updates_none_does_not_delete_falsy_scalars(tmp_path: Path) -> Non
     assert doc["middleware"]["memory"] is True  # sibling untouched
 
 
+@pytest.mark.parametrize("word", ["off", "on", "yes", "no", "Off", "NO", "22:00", "2026-12-24", "~", "null", "1_000"])
+def test_a_string_setting_reads_back_as_the_same_string(tmp_path: Path, word: str) -> None:
+    """The writer is YAML 1.2 and the reader 1.1, so a bare ``off`` came back as False and
+    a plugin's "off" switch did nothing. Goes through the real save and the real reader."""
+    from graph import config_io
+    from graph.config_load import _read_mapping
+
+    path = tmp_path / "langgraph-config.yaml"
+    path.write_text("terminal:\n  agent_access: run  # keep me\n", encoding="utf-8")
+    doc = config_io.load_yaml_doc(path)
+    update = {"terminal": {"agent_access": word, "nested": {"list": [word, "plain"]}}, "top": word}
+    config_io.apply_updates_to_yaml(doc, update)
+    config_io.save_yaml_doc(doc, path)
+
+    assert _read_mapping(path)[0] == update
+    # A second save (another setting changes) must not lose the quotes.
+    doc = config_io.load_yaml_doc(path)
+    config_io.apply_updates_to_yaml(doc, {"other": {"x": 1}})
+    config_io.save_yaml_doc(doc, path)
+    assert _read_mapping(path)[0] == {**update, "other": {"x": 1}}
+
+
+def test_a_hand_written_boolean_word_stays_a_boolean(tmp_path: Path) -> None:
+    """Saving another setting must not quote ``enabled: off`` into a truthy string."""
+    from graph import config_io
+    from graph.config_load import _read_mapping
+
+    path = tmp_path / "langgraph-config.yaml"
+    path.write_text("feature:\n  enabled: off\n  name: plain\n", encoding="utf-8")
+    doc = config_io.load_yaml_doc(path)
+    config_io.apply_updates_to_yaml(doc, {"feature": {"name": "still plain", "live": True}})
+    config_io.save_yaml_doc(doc, path)
+
+    assert _read_mapping(path)[0] == {"feature": {"enabled": False, "name": "still plain", "live": True}}
+    assert "name: still plain" in path.read_text(encoding="utf-8")  # no needless quotes
+
+
 def test_apply_updates_top_level_none_writes_null_not_delete(tmp_path: Path) -> None:
     """r5: deletion is confined to NESTED map entries. A documented nullable TOP-LEVEL
     scalar setting sent as None is written through as `null`, not silently dropped —
