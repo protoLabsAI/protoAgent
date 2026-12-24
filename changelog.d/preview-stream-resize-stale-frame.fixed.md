@@ -1,1 +1,0 @@
-- **Preview recovers when a resize leaves the picture at its old size.** If Chrome sends a stale frame after a panel resize or device switch, Preview requests a fresh frame so a still page can fill the viewport without waiting for navigation.

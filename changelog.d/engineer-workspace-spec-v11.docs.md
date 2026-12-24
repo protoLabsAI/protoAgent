@@ -1,1 +1,0 @@
-- **Engineer workspace design spec:** plain HTML folder preview (§4.3), cropped before/after for area picks (§4.6) and the new Area pick section (§4.10).
