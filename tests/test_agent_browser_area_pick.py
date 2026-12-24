@@ -249,9 +249,11 @@ def test_preview_bridge_maps_both_corners_through_letterboxing():
     """ + bridge + """
     const post = data => window.message({source:parent, origin:'https://host', data});
     post({type:'protoagent:init'});
+    post({type:'preview-pick', t:'pick-mode', enabled:true});
     post({type:'preview-pick', t:'pick-area', x:.25, y:.25, w:.5, h:.25, request:7});
     console.log(JSON.stringify(sent));
     """
     assert json.loads(subprocess.check_output([node, "-e", script], timeout=10)) == [
+        {"t": "pick-mode", "enabled": True},
         {"t": "pick-area", "x": 100, "y": 50, "w": 200, "h": 100, "request": 7}
     ]

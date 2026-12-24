@@ -383,10 +383,13 @@ def build_panel_data_router(cfg: dict | None):
                         if isinstance(msg, dict):
                             kind = msg.get("t")
                             if kind == "pick-mode":
+                                was_picking = picking
                                 picking = msg.get("enabled") is True
                                 try:
                                     if picking:
-                                        await picker.prepare()  # Replay loaded maps before the first click.
+                                        server = await picker.prepare()  # Replay loaded maps before the first click.
+                                        if not was_picking:
+                                            pick.warm_design(server.root)
                                     else:
                                         await picker.disable()
                                 except (RuntimeError, ValueError):
@@ -805,6 +808,10 @@ if(EMBED) window.addEventListener("message",e=>{
   if(e.data?.type==="protoagent:init") previewOrigin=e.origin;
   if(e.origin!==previewOrigin || e.data?.type!=="preview-pick") return;
   const {t,x,y,w,h,path,handle,move,request,dx,dy,picks}=e.data;
+  if(t==="pick-mode"){
+    if(connected && typeof e.data.enabled==="boolean") send({t,enabled:e.data.enabled});
+    return;
+  }
   if(!["pick","pick-area","pick-hover","pick-scroll","pick-locate"].includes(t)) return;
   if(!connected){ if(t!=="pick-scroll") pickReply({t:"pick-error",request}); return; }
   if(t==="pick-locate"){ send({t,request,picks}); return; }
