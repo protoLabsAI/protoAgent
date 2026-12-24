@@ -99,8 +99,8 @@ For a typo or a word you'd rather choose yourself, skip the chat. With **Pick** 
 3. The page updates, and the change shows in **Diff** like any other save of yours. **Undo**
    in the Preview bar takes back the last text edit.
 
-A heading with a link or code inside it has several pieces of text. You edit one at a time;
-**Tab** moves to the next.
+A heading with a link or code inside it has several pieces of text. You edit one at a time:
+**Tab** moves to the next until you start typing. After that, save or cancel first.
 
 Some text can't be edited this way, because it isn't written out once in your code: it comes
 from data, a variable or a translation, or it's repeated by a list. The editor says which, and **Ask Engineer**
