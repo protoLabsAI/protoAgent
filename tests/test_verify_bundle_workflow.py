@@ -52,6 +52,14 @@ def test_the_bump_branch_result_is_posted_where_the_pr_shows_it() -> None:
     assert workflow["permissions"]["statuses"] == "write"
 
 
+def test_a_crashed_update_checker_fails_the_job() -> None:
+    """The checker is piped into `tee`; without `shell: bash` GitHub runs the step
+    with no pipefail and a crash looks like "no updates"."""
+    workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    check = next(s for s in workflow["jobs"]["bump"]["steps"] if s.get("id") == "check")
+    assert "| tee" in check["run"] and check["shell"] == "bash"
+
+
 def test_pr_verify_and_weekly_cron_are_unchanged() -> None:
     """S1 adds the dispatch only — PR-triggered verify and the Monday cron stay
     as they were (the cadence change is S2's slice)."""
