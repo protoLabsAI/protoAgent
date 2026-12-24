@@ -232,6 +232,7 @@ test("mobile shell: new-chat never piles up blanks", async ({ page }) => {
 // Guards the two defect classes the mobile audit turned up — both silent, both the kind
 // that creep back without a test pinning them.
 test("mobile shell: no input zooms iOS, no touch target under 44px", async ({ page }) => {
+  await withCodePane(page);
   await page.goto("/app/", { waitUntil: "load" });
 
   // iOS Safari zooms the viewport on focus of any control computing under 16px. Before the
@@ -271,6 +272,22 @@ test("mobile shell: no input zooms iOS, no touch target under 44px", async ({ pa
     return out;
   });
   expect(small).toEqual([]);
+
+  // The Preview text-edit field (§4.9) uses the 16px step: its own class must not pull it back
+  // under the floor. Open Code so its stylesheet is live, then measure the field's real cascade.
+  await page.getByTestId("header-menu").tap();
+  await page.getByTestId("app-drawer").getByRole("button", { name: "Code", exact: true }).tap();
+  await expect(page.getByTestId("code-pane")).toBeVisible();
+  const textEditField = await page.evaluate(() => {
+    const panel = document.createElement("div");
+    panel.className = "preview-text-edit";
+    panel.innerHTML = '<label class="preview-text-edit__label"><textarea class="pl-textarea preview-text-edit__field"></textarea></label>';
+    document.querySelector("[data-testid=code-pane]")!.appendChild(panel);
+    const size = parseFloat(getComputedStyle(panel.querySelector("textarea")!).fontSize);
+    panel.remove();
+    return size;
+  });
+  expect(textEditField).toBeGreaterThanOrEqual(16);
 });
 
 // ── The palette on the shell that needs it most (ADR 0057 finding 04) ─────────────────

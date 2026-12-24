@@ -101,6 +101,21 @@ export type PreviewState = {
 
 /** GET …/preview/command (operator only) — what Start will run, and the package.json
  *  revision the Start request must echo back (a mismatch is a 409). */
+/** One DOM text node of a picked element (preview text edit, §4.9). `text` is the source
+ *  literal's decoded text when editable; `code`/`reason` say why not otherwise. */
+export type PreviewTextRun = { index: number; editable: boolean; text: string; code?: string; reason?: string };
+export type PreviewTextResolve = {
+  file: string | null;
+  line: number | null;
+  line_status: string;
+  revision: string | null;
+  tag: string;
+  runs: PreviewTextRun[];
+  first_editable: number | null;
+};
+/** The element the editor targets: the stream's element handle (never a path). */
+export type PreviewTextTarget = { handle?: string; nonce?: string };
+
 export type PreviewCommand = {
   command: string;
   cwd: string;
@@ -273,6 +288,22 @@ export const workspaceApi = {
       method: "POST",
       body: url ? { action, url, ...(opts?.unlessOnOrigin ? { unless_on_origin: true } : {}) } : { action },
     });
+  },
+  // Preview text edit (§4.9, plugins/agent_browser/text_edit.py): the browser sends the
+  // element handle, never a path. `dirty_files` are the Code pane's unsaved drafts; the server
+  // refuses (409 `dirty`) a save or undo of a file with one. Structured refusals carry
+  // `{code, reason, file?, text?}` on `ApiError.detail`.
+  previewTextResolve(body: PreviewTextTarget & { run?: number }) {
+    return request<PreviewTextResolve>(`${PREVIEW}/text-edit/resolve`, { method: "POST", body });
+  },
+  previewTextSave(body: PreviewTextTarget & {
+    run: number; expected_text: string; new_text: string; revision: string; dirty_files: string[];
+  }) {
+    return request<{ file: string; line: number | null; revision: string; undo: boolean }>(
+      `${PREVIEW}/text-edit/save`, { method: "POST", body });
+  },
+  previewTextUndo(body: { dirty_files: string[] }) {
+    return request<{ file: string; revision: string; undone: boolean }>(`${PREVIEW}/text-edit/undo`, { method: "POST", body });
   },
   // Per-turn undo of agent edits (ADR 0112 turn-undo): the session's journal (metadata
   // only), undo/redo of a newest-first contiguous range (`paths` = only those files), and

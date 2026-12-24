@@ -94,4 +94,12 @@ test("mobile: the Pick hint's Element and Area choices have a 44px tap area", as
   // The tap area grew, the hint bar did not.
   expect(await hint.boundingBox()).toEqual(before);
   expect(before!.height).toBeLessThan(44);
+
+  // §4.9: a double-click never selects the console's own overlay or labels, and the hint's
+  // instructions wrap instead of being cut off.
+  expect(await page.locator(".preview-picks__overlay").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return style.userSelect || style.webkitUserSelect;
+  })).toBe("none");
+  expect(await hint.locator(".preview-picks__help").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

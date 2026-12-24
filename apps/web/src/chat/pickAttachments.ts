@@ -92,8 +92,10 @@ export function pickAttachment(reply: PickReply, project: string, run: string, n
   } : undefined;
   const label = `Pick ${number}`;
   const status = known ? `${approximate ? "approximate" : "exact"} line ${line}` : "source unknown";
+  // The sent message names the pick as the chip showed it (§4.5): "1 Button · Hero.tsx:9",
+  // "2 Quote · source unknown", "3 Link · Hero.tsx:~10" — never a bare "Pick 1".
   const attachment: PendingAttachment = {
-    id, name: label, status: "ready", kind: screenshot ? "image" : "file",
+    id, name: `${number} ${name} · ${meta ?? "source unknown"}`, status: "ready", kind: screenshot ? "image" : "file",
     context: fenced(label, status, untrusted),
     ...(screenshot ? { native: true, mime: "image/jpeg", b64: screenshot } : {}),
   };
@@ -190,6 +192,17 @@ export function removePicks(sessionId: string, removed: DraftPick[]) {
   update(sessionId, items => items.filter(p => !ids.has(p.chip.id)));
 }
 
+/** Restore the draft as it was before the first click of a double-click. */
+export function restorePicks(sessionId: string, before: DraftPick[]) {
+  update(sessionId, () => before);
+}
+
+/** A source-verification reload can give the clicked node a new handle. Only older
+ *  Preview panels without handles identify elements by path. */
+export function sameCursor(a: PickCursor, b: PickCursor, handle = b.handle) {
+  return a.handle || handle ? a.handle === handle : a.path.join(".") === b.path.join(".");
+}
+
 /** Numbers belong to this draft. Removing one must not change any other
  * number the operator has already typed. A touch move keeps its number. */
 export function togglePick(sessionId: string, project: string, run: string, reply: PickReply, replace?: DraftPick) {
@@ -197,15 +210,10 @@ export function togglePick(sessionId: string, project: string, run: string, repl
   update(sessionId, items => {
     const original = replace && items.find(p => p.chip.id === replace.chip.id);
     if (replace && !original) return items;
-    // A source-verification reload can give the clicked node a new badge handle.
-    const clicked = reply.original_handle ?? reply.cursor.handle;
     // An area is always a new pick, and clicking an area's containing element picks that
     // element: an area drops only by its badge or chip (§4.10).
-    const same = reply.kind === "area" ? undefined : items.find(p => !p.area && p.run === run && (
-      p.cursor.handle || clicked
-        ? p.cursor.handle === clicked
-        : p.cursor.path.join(".") === reply.cursor.path.join(".") // older Preview panels
-    ));
+    const same = reply.kind === "area" ? undefined : items.find(p =>
+      !p.area && p.run === run && sameCursor(p.cursor, reply.cursor, reply.original_handle));
     if (same && !replace) return items.filter(p => p !== same);
     const number = replace?.chip.number ?? Math.max(0, ...items.map(p => p.chip.number!)) + 1;
     picked = pickAttachment(reply, project, run, number);

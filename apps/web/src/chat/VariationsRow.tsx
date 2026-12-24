@@ -2,9 +2,10 @@ import { Alert } from "@protolabsai/ui/data";
 import { Button } from "@protolabsai/ui/primitives";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 
 import { openDiff } from "../codeviewer/open";
+import { announceLocked, LOCKED_TEXT, useTextEditOpen } from "../codeviewer/PreviewTextEdit";
 import type { UndoConflict } from "../lib/api";
 import { pathList, splitTurnPath, turnProjects } from "./turnUndo";
 import {
@@ -70,6 +71,10 @@ export function VariationsRow({
 }) {
   const qc = useQueryClient();
   const set = useVariationSet(sessionId);
+  // An open Preview text edit locks "Use this" (it would rewrite the file under the edit):
+  // focusable, described, and announced in the Preview's status region (§4.9).
+  const editing = useTextEditOpen(set ? turnProjects(set.row) : []);
+  const lockedId = useId();
   // A server refusal can arrive before this tab learns the session is busy.
   // Clear it on the busy → idle edge, leaving file conflicts alone.
   const wasBusy = useRef(busy);
@@ -125,9 +130,14 @@ export function VariationsRow({
         </div>
         <div className="variations-row__actions">
           {original ? null : (
-            <Button size="sm" variant="primary" disabled={busy || pending} onClick={() => onUseThis(keepVariationMessage(set))}>
-              Use this
-            </Button>
+            <>
+              <Button size="sm" variant="primary" disabled={busy || pending}
+                {...(editing ? { "aria-disabled": true, "aria-describedby": lockedId } as const : {})}
+                onClick={() => (editing ? announceLocked() : onUseThis(keepVariationMessage(set)))}>
+                Use this
+              </Button>
+              {editing ? <span id={lockedId} hidden>{LOCKED_TEXT}</span> : null}
+            </>
           )}
           <Button
             size="sm"

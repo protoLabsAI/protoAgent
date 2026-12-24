@@ -3,8 +3,10 @@ import { Button } from "@protolabsai/ui/primitives";
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 
 import { chatStore } from "../chat/chat-store";
+import { useCodeViewer } from "./store";
 import {
-  areaBox, removePicks, togglePick, useDraftPicks, type Box, type DraftPick, type PickCursor, type PickReply,
+  areaBox, removePicks, restorePicks, sameCursor, togglePick, useDraftPicks,
+  type Box, type DraftPick, type PickCursor, type PickReply,
 } from "../chat/pickAttachments";
 import { notePickBaseline, usePickStampPoll } from "../chat/pickStamps";
 import type { PickLocator } from "../chat/turnPicks";
@@ -17,7 +19,7 @@ type Target = Point | CursorTarget
 type AreaTarget = { x: number; y: number; w: number; h: number };
 type Kind = "pick" | "pick-area" | "pick-hover" | "pick-scroll" | "pick-locate";
 /** `area`: the rectangle a "pick-area" asked for, as fractions of the stream. */
-type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number; area?: Box };
+type Request = { t: Kind; sessionId: string | null; replace?: DraftPick; epoch: number; area?: Box; done?: () => void };
 /** Badge positions, valid only for the epoch they were measured in. */
 type Measured = { epoch: number; boxes: Record<string, Box | null> };
 const arrows: Record<string, string> = {
@@ -56,8 +58,10 @@ const picksSomething = (t: Kind) => t === "pick" || t === "pick-area";
 export const REVEAL_MS = 2_000;
 const currentSession = () => chatStore.getSnapshot().currentSessionId;
 
-/** `editing`: the text editor is open (§4.9), so no area is drawn (set by the text edit card). */
-export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean, editing = false) {
+/** `editing`: the text editor is open (§4.9), so nothing is picked or drawn. `onEdit` opens the
+ *  text editor on an element: a double-click, F2 on the outlined element, or "Edit text". */
+export function usePreviewPicks(project: string, run: string, picking: boolean, mobile: boolean, editing = false,
+  onEdit?: (cursor: PickCursor, from: HTMLElement | null) => void) {
   const sessionId = useSyncExternalStore(chatStore.subscribe, currentSession);
   const picks = useDraftPicks(sessionId);
   // An edit nothing reports (an outside editor, a terminal, run_command) still turns an
@@ -106,6 +110,13 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   const touches = useRef(new Set<number>());
   /** Page CSS px per stream fraction, from the last element measured (for the size tag). */
   const scale = useRef<[number, number] | null>(null);
+  /** A click that may be the first half of a double-click: the picks before it, and its
+   *  request, so a double-click leaves the picks exactly as they were (§4.9). */
+  const gesture = useRef<{ sessionId: string; before: DraftPick[]; request: number } | null>(null);
+  /** The hover request whose reply opens the text editor (a double-click). */
+  const editRequest = useRef(0);
+  const onEditRef = useRef(onEdit);
+  onEditRef.current = onEdit;
 
   useEffect(() => {
     const query = window.matchMedia?.("(pointer: coarse)");
@@ -122,7 +133,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     setCursor(undefined);
   }
 
-  function send(t: Kind, target: Target | AreaTarget, replace?: DraftPick) {
+  function send(t: Kind, target: Target | AreaTarget, replace?: DraftPick, done?: () => void) {
     const iframe = frame.current?.querySelector("iframe");
     if (!iframe?.contentWindow) {
       if (picksSomething(t)) setNotice("Preview is still opening.");
@@ -139,7 +150,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       const id = currentSession() ?? (picksSomething(t) ? chatStore.createSession().id : null);
       const asked = t === "pick-area" && "w" in target
         ? { area: [target.x, target.y, target.x + target.w, target.y + target.h] as Box } : {};
-      pending.current.set(request, { t, sessionId: id, replace, epoch: epochRef.current, ...asked });
+      pending.current.set(request, { t, sessionId: id, replace, epoch: epochRef.current, ...asked, ...(done ? { done } : {}) });
     }
     iframe.contentWindow.postMessage({ type: "preview-pick", t, request, ...target }, new URL(iframe.src).origin);
     return true;
@@ -268,7 +279,10 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   useEffect(() => { if (!picking) setTouchMode("element"); }, [picking]);
   // The text editor opened mid-drag: drop the rectangle, add nothing.
   useEffect(() => {
-    if (!editing) return;
+    if (!editing) {
+      clearPendingAsk();
+      return;
+    }
     area.current = null;
     setDrawn(null);
   }, [editing]);
@@ -315,6 +329,13 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         return;
       }
       if (req.t === "pick-hover") {
+        if (editRequest.current === reply.request) {
+          editRequest.current = 0;
+          if (reply.cursor) {
+            setCursor(reply.cursor);
+            onEditRef.current?.(reply.cursor, page.current);
+          }
+        }
         if (hover.current !== reply.request) return;
         hover.current = 0;
         setCursor(reply.cursor);
@@ -333,6 +354,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
         setNotice(req.t === "pick-area" ? "Could not pick this Preview area." : "Could not pick this Preview element.");
         return;
       }
+      if (req.done && currentSession() !== req.sessionId) return;
       if (!chatStore.getSnapshot().sessions.some(s => s.id === req.sessionId)) return;
       // An area pick keeps the rectangle that was drawn; anything else is an element pick.
       const isArea = req.t === "pick-area" && reply.kind === "area";
@@ -353,6 +375,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
           if (!isArea) setCursor(reply.cursor);
         }
         if (picked?.area) setLive(`Pick ${picked.chip.number}, ${picked.chip.label!.split(", ")[1]}.`);
+        if (picked) req.done?.();
       } catch {
         if (!reply.reloaded) setNotice("Could not read this Preview pick.");
       }
@@ -414,6 +437,36 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
     return true;
   }
 
+  /** Only the latest Ask Engineer request for an open edit can change the draft. */
+  function clearPendingAsk() {
+    for (const [id, req] of pending.current) if (req.done) pending.current.delete(id);
+  }
+
+  /** Ask Engineer from a refused text edit: add this element ONCE to the draft's picks (an
+   *  element already picked stays as it is), then `done`. */
+  function addPick(c: PickCursor, done?: () => void) {
+    clearPendingAsk();
+    if (picksRef.current.some(p => !p.area && sameCursor(p.cursor, c))) {
+      done?.();
+      return;
+    }
+    send("pick", cursorTarget(c), undefined, done);
+  }
+
+  /** A double-click: forget its first click's pick (sent or already applied), then open the
+   *  editor on the element under the pointer once the page names it. */
+  function editAt(e: MouseEvent) {
+    const g = gesture.current;
+    gesture.current = null;
+    if (g) {
+      pending.current.delete(g.request);
+      restorePicks(g.sessionId, g.before);
+      setLatest(undefined);
+      setLive("");
+    }
+    if (send("pick-hover", point(e))) editRequest.current = sequence.current;
+  }
+
   function drop(p: DraftPick) {
     if (!sessionId) return;
     removePicks(sessionId, [p]);
@@ -446,10 +499,15 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
             onClick={() => send("pick", cursorTarget(last.cursor, "parent"), last)}>Parent</Button>
           <Button size="sm" disabled={!!last.area || !last.cursor.child}
             onClick={() => send("pick", cursorTarget(last.cursor, "child"), last)}>Child</Button>
+          {onEdit && (
+            <Button size="sm" disabled={!!last.area || editing}
+              onClick={e => onEdit(last.cursor, e.currentTarget)}>Edit text</Button>
+          )}
         </>
-      ) : touchMode === "area" ? <span>Drag to mark an area · Tap its number to drop · Done to stop</span>
-        : "Tap to pick · Tap a pick again to drop · Done to stop"
-        : "Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop"}
+      ) : touchMode === "area" ? <span className="preview-picks__help">Drag to mark an area · Tap its number to drop · Done to stop</span>
+        : <span className="preview-picks__help">Tap to pick · Tap a pick again to drop · Done to stop</span>
+        : <span className="preview-picks__help">Click to pick or drop · Drag to mark an area · Tab into page · Arrows to move · Enter to pick · Esc to stop</span>}
+      {!touch && onEdit && <span className="preview-picks__edit-hint">Double-click text or F2 to edit.</span>}
     </div>
   );
 
@@ -472,11 +530,15 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
   }
 
   const shown = measured.epoch === epoch ? measured.boxes : {};
+  /** Where the outlined element is now (the editor anchors to it); undefined when unknown. */
+  const boxOf = (c: PickCursor) => cursor && sameCursor(cursor, c) ? cursor.box : undefined;
   const overlay = (
     <>
       {picking && (
         <div ref={page} className="preview-picks__overlay" tabIndex={0} role="application"
           aria-label="Pick an element. Arrow keys move, Enter or Space picks, Escape stops."
+          aria-keyshortcuts={onEdit ? "F2" : undefined}
+          aria-description={onEdit ? "F2 edits the outlined element's text." : undefined}
           onFocus={() => { if (!cursor) send("pick-hover", center); }}
           onPointerDown={e => {
             if (e.pointerType !== "touch") {
@@ -528,10 +590,26 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
               dragged.current = false;
               return;
             }
+            // Page picking is suspended while the text editor is open (§4.9), and a
+            // double-click's second click never picks.
+            if (editing || e.detail >= 2) return;
+            const sid = currentSession();
+            gesture.current = onEdit && sid
+              ? { sessionId: sid, before: useCodeViewer.getState().picks.get(sid) ?? [], request: sequence.current + 1 }
+              : null;
             send("pick", point(e));
           }}
+          onDoubleClick={e => {
+            if (!onEdit || editing || dragged.current) return;
+            e.preventDefault();
+            editAt(e);
+          }}
           onKeyDown={e => {
-            if (e.key === "Enter" || e.key === " ") {
+            if (editing) return;
+            if (e.key === "F2" && onEdit) {
+              e.preventDefault();
+              if (cursor) onEdit(cursor, e.currentTarget);
+            } else if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               if (!e.repeat) send("pick", cursor ? cursorTarget(cursor) : center);
             } else if (arrows[e.key]) {
@@ -591,5 +669,7 @@ export function usePreviewPicks(project: string, run: string, picking: boolean, 
       })}
     </>
   );
-  return { frame, overlay, hint, notice, live, count: picks.length, moved, reveal, cancelArea };
+  /** Scroll the page by `dy` console px (the text editor making room beside its text, §4.9). */
+  const scrollBy = (dy: number) => scroll(center, 0, dy);
+  return { frame, overlay, hint, notice, live, count: picks.length, moved, reveal, cancelArea, addPick, boxOf, scrollBy };
 }

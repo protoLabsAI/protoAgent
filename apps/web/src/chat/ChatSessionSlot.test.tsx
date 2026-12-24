@@ -327,7 +327,7 @@ it("regenerates twice with the original fenced pick and keeps the bubble clean",
     expect(stream.mock.calls[attempt][0]).toBe(original);
     expect(api.rewindChatSession).toHaveBeenNthCalledWith(attempt, sessionId, "", original, 0, true);
     expect(messages().filter(m => m.role === "user")).toMatchObject([
-      { id: userId, content: "Why?\n\nAttached: Pick 1", pickText: original },
+      { id: userId, content: "Why?\n\nAttached: 1 Button · Hero.tsx:42", pickText: original },
     ]);
     expect(view.composer!.attachments).toMatchObject([{ meta: "Other.tsx:~9" }]);
   }

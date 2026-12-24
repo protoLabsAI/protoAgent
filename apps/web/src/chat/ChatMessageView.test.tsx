@@ -470,3 +470,35 @@ describe("ChatMessageView — Reply on a Home report card", () => {
     expect(loadDraft(HOME_ID)).toBe("> Fleet member sol stopped\n\n");
   });
 });
+
+// §4.5 "Sent picks in the history": a sent message names each pick as its chip did — number,
+// element, file and line — through the existing "Attached:" line, never a bare "Pick 1".
+describe("ChatMessageView — sent picks in the history", () => {
+  it("shows number, element, file and line for exact, unknown and approximate picks", async () => {
+    const { pickAttachment } = await import("./pickAttachments");
+    const { sentAttachments } = await import("./imageThumbnails");
+    const reply = (tag: string, file: string | null, line: number | null, approximate = false, screenshot?: string) => ({
+      cursor: { path: [0], tag, component: "", child: false, size: [10, 10] as [number, number], box: [0, 0, 1, 1] as [number, number, number, number] },
+      untrusted: `--- AGENT_BROWSER_PAGE_CONTENT nonce=n ---\n${JSON.stringify({ file })}\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=n ---`,
+      line, approximate, screenshot,
+    });
+    const picks = [
+      pickAttachment(reply("button", "src/Hero.tsx", 9, false, "anBlZw=="), "app", "run", 1),
+      pickAttachment(reply("quote", null, null), "app", "run", 2),
+      pickAttachment(reply("a", "src/Hero.tsx", 10, true), "app", "run", 3),
+    ];
+    // What the composer sends: piped context names plus native images (a pick has no thumb).
+    const piped = picks.filter((p) => !p.attachment.native).map((p) => p.attachment.name);
+    const images = picks.filter((p) => p.attachment.native).map((p) => p.attachment);
+    const { bubble } = sentAttachments("Make 1 bigger", images, piped);
+    render({ id: "u1", role: "user", content: bubble, status: "done" });
+    const text = container.textContent ?? "";
+    expect(text).toContain("Make 1 bigger");
+    for (const chip of ["1 Button · Hero.tsx:9", "2 Quote · source unknown", "3 A · Hero.tsx:~10"]) {
+      expect(text).toContain(chip);
+    }
+    expect(text).not.toMatch(/Pick \d/);
+    // The existing attachment line, not buttons.
+    expect(container.querySelector(".chat-user-text button")).toBeNull();
+  });
+});
