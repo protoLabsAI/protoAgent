@@ -6,6 +6,8 @@ import type { PendingAttachment } from "./useAttachments";
 
 export type PickCursor = {
   handle?: string;
+  /** Point hover only. Direct text-node index, including whitespace runs. */
+  run_index?: number;
   path: (number | "shadow")[];
   child: boolean;
   tag: string;

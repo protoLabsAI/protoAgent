@@ -429,6 +429,47 @@ async def test_pick_numbering_keeps_preview_lock_off_event_loop(page, session, m
 
 
 @pytest.mark.platform_sensitive
+async def test_hover_counts_direct_text_runs_including_spacers(session, monkeypatch):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    # Run the actual CDP function and its arguments against a scrolled, mixed heading.
+    script = """
+    const innerWidth = 200, innerHeight = 100, window = {scrollX: 21, scrollY: 490};
+    const getComputedStyle = () => ({getPropertyValue: () => ''});
+    const heading = {nodeType: 1, localName: 'h1', getAttribute: () => null,
+      getBoundingClientRect: () => ({top: 10, left: 5, bottom: 40, right: 180})};
+    const code = {nodeType: 1, localName: 'code', parentElement: heading};
+    const text = (data, parentElement = heading) => ({nodeType: 3, data, parentElement});
+    const first = text('To get started, edit the'), space = text(' '), last = text(' file.');
+    heading.childNodes = [first, {nodeType: 8}, space, code, last];
+    const at = x => x < 60 ? first : x < 70 ? space : x < 110 ? text('page.tsx', code) : last;
+    const document = {
+      caretPositionFromPoint: x => ({offsetNode: at(x)}),
+      caretRangeFromPoint: x => ({startContainer: at(x)}),
+      createRange: () => ({selectNodeContents() {},
+        getClientRects: () => [{left: 5, top: 10, right: 150, bottom: 25}]})
+    };
+    """
+    call = session.cdp.call
+
+    async def evaluate(method, **params):
+        if method != "Runtime.callFunctionOn":
+            return await call(method, **params)
+        args = json.dumps([arg["value"] for arg in params["arguments"]])
+        js = script + ("delete document.caretPositionFromPoint;" if fallback else "")
+        js += f"console.log(JSON.stringify(({params['functionDeclaration']}).call(heading, ...{args})))"
+        return {"result": {"value": json.loads(subprocess.check_output([node, "-e", js], timeout=10))}}
+
+    monkeypatch.setattr(session.cdp, "call", evaluate)
+    for x, fallback, expected in [(20, False, 0), (65, False, 1), (90, False, None),
+                                  (125, True, 2), (170, False, None)]:
+        reply = await session.inspect(x, 15)
+        assert reply["t"] == "pick-hover"
+        assert reply["cursor"].get("run_index") == expected
+
+
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize("case", ["insert", "shadow"])
 def test_keyboard_pick_keeps_outlined_element(case):
     node = shutil.which("node")
