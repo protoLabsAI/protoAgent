@@ -33,11 +33,12 @@ def test_bump_gate_passes_repository_dispatch_and_skips_pull_request() -> None:
     The single `!= 'pull_request'` inequality is load-bearing: it admits
     schedule, workflow_dispatch, AND repository_dispatch without enumerating
     them, so the new trigger needs no job-level change. Tightening it to an
-    allowlist that omits repository_dispatch would silently undo #2960.
+    allowlist that omits repository_dispatch would silently undo #2960. The branch
+    guard stops the verify run that `bump` starts on `bump-pins` from bumping again.
     """
     workflow = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
     condition = " ".join(workflow["jobs"]["bump"]["if"].split())
-    assert condition == "github.event_name != 'pull_request'"
+    assert condition == "github.event_name != 'pull_request' && github.ref_name != 'bump-pins'"
 
 
 def test_pr_verify_and_weekly_cron_are_unchanged() -> None:
