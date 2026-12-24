@@ -9,15 +9,12 @@
 #   bump   — (every trigger except pull_request: the schedule, manual dispatch,
 #            and the `member-released` repository_dispatch member repos send on
 #            release, #2960) checks each tag-pinned member for a newer
-#            release tag and opens/updates a PR with the bump; that PR then runs
-#            `verify`. But a PR opened with the repository GITHUB_TOKEN never
-#            auto-starts a `pull_request` run — GitHub holds it `action_required`
-#            until a maintainer approves it (see README.md "Pin-bump PR lifecycle",
-#            #2645). So this job (a) reuses ONE branch/PR per bundle repo instead of
-#            piling up duplicates every week, and (b) fails loudly — PR comment +
-#            label + a red job — if the run it just pushed doesn't show up started
-#            within a bounded wait, so an unapproved candidate reads as a
-#            maintenance failure instead of quietly rotting.
+#            release tag and opens/updates ONE PR per bundle repo with the bump.
+#            GitHub never auto-starts `pull_request` runs for a PR opened with
+#            GITHUB_TOKEN, so this job starts `verify` on the branch itself with a
+#            workflow_dispatch, which GitHub does allow (README.md "Pin-bump PR
+#            lifecycle", #2645). If that fails it says so loudly: PR comment, label
+#            and a red job, rather than a candidate quietly rotting.
 
 name: verify-bundle
 
@@ -37,7 +34,7 @@ permissions:
   contents: write
   pull-requests: write
   issues: write # labeling the pin-bump PR (`gh pr edit --add-label`) rides the issues API
-  actions: read # `gh run list`, to detect the approval-required stall below
+  actions: write # start `verify` on the bump branch, and `gh run list` to see that it did
 
 jobs:
   verify:
@@ -63,7 +60,8 @@ jobs:
         run: uv run --no-sync python "$GITHUB_WORKSPACE/scripts/verify_bundle.py" "$GITHUB_WORKSPACE"
 
   bump:
-    if: github.event_name != 'pull_request'
+    # Not on the bump branch: the verify run this job starts there must not bump again.
+    if: github.event_name != 'pull_request' && github.ref_name != 'bump-pins'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,12 +88,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash "$GITHUB_WORKSPACE/scripts/bump_pins_pr.sh" open-or-update
 
-      # Make the approval-required stall visible instead of silent (#2645): poll
-      # for the `verify` run this push should have queued. If it comes back
-      # `action_required` (GitHub's recursion guard for GITHUB_TOKEN-authored
-      # PRs) — or never shows up at all within the bounded wait, which is worse —
-      # comment on the PR, label it, and fail this job so an unapproved candidate
-      # turns the weekly schedule red instead of rotting quietly.
+      # Start `verify` for the commit just pushed and wait for it to appear (#2645). If it
+      # can't be started, comment on the PR, label it, and fail this job so an unverified
+      # candidate turns the weekly schedule red instead of rotting quietly.
       #
       # `bump-pins` is a permanently-reused branch (one candidate per bundle repo,
       # see the step above), so on a repeat run the branch name alone can
@@ -105,7 +100,7 @@ jobs:
       # exact commit SHA (`gh run list -c/--commit`) so the poll can only ever
       # see the run for THIS push, not whatever last happened to be on top of
       # the branch's run list.
-      - name: Flag the approval-required verify run
+      - name: Start verify on the bump branch
         if: steps.check.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

@@ -12,9 +12,12 @@
 #                                #2645) instead of piling up a dated branch every run.
 #   flag-approval <number> <branch> <sha>
 #                              — GitHub never auto-starts a `pull_request` run for a
-#                                PR opened with GITHUB_TOKEN (recursion-prevention);
-#                                make that stall visible (label + comment + red job)
-#                                instead of letting the candidate rot silently.
+#                                PR opened with GITHUB_TOKEN (recursion-prevention), but
+#                                it does let that token start a `workflow_dispatch` run.
+#                                So start verify on the branch ourselves. If that isn't
+#                                possible (no `actions: write`, no such trigger), make the
+#                                stall visible (label + comment + red job) instead of
+#                                letting the candidate rot silently.
 #
 # Every output this prints as `key=value` on stdout ALSO goes to $GITHUB_OUTPUT when
 # that's set (real CI) — callers (CI or a test) only ever need to read stdout.
@@ -52,7 +55,7 @@ $(cat "$SCRATCH/bumps.txt" 2>/dev/null || true)
 
 Merging requires the verify job green — the pin only moves through a passing verification.
 
-This PR was opened with the repository GITHUB_TOKEN, so GitHub holds its \`verify\` run for approval (Actions tab -> **Approve and run workflows**) instead of starting it automatically — the documented explicit-approval contract, see README.md's "Pin-bump PR lifecycle" section (#2645). A later scheduled run updates THIS PR in place rather than opening a new one.
+The bump job starts \`verify\` on this branch itself. If it can't, it labels this PR \`needs-approval\` and says what to click; see README.md's "Pin-bump PR lifecycle" section (#2645). A later scheduled run updates THIS PR in place rather than opening a new one.
 BODY
 
   local number
@@ -83,8 +86,12 @@ cmd_flag_approval() {
   local status="" conclusion="" run_url=""
 
   local workflow_file="${BUMP_PINS_WORKFLOW_FILE:-verify-bundle.yml}"
+  local event="pull_request"
+  if gh workflow run "$workflow_file" --ref "$branch"; then
+    event="workflow_dispatch"
+  fi
   for _ in 1 2 3 4 5 6; do
-    run_json="$(gh run list --branch "$branch" --commit "$sha" --event pull_request \
+    run_json="$(gh run list --branch "$branch" --commit "$sha" --event "$event" \
       --workflow "$workflow_file" --limit 1 \
       --json status,conclusion,url 2>/dev/null || echo '[]')"
     status="$(echo "$run_json" | jq -r '.[0].status // empty')"
@@ -122,6 +129,7 @@ cmd_flag_approval() {
     exit 1
   fi
 
+  gh pr edit "$number" --remove-label "needs-approval" >/dev/null 2>&1 || true
   echo "verify run started without manual approval (status=$status)"
 }
 

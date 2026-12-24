@@ -188,7 +188,50 @@ def test_flag_approval_passes_quietly_when_the_run_actually_started(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     calls = _calls(gh_state)
     assert any(c.startswith("run list") for c in calls)  # the poll itself always happens
-    assert not any(c.startswith(("label create", "pr edit", "pr comment")) for c in calls)
+    assert not any(c.startswith(("label create", "pr comment")) or "--add-label" in c for c in calls)
+
+
+def test_verify_is_started_on_the_bump_branch(tmp_path: Path, gh_state: Path) -> None:
+    # A PR opened with GITHUB_TOKEN never starts its own checks, so bump PRs sat unverified
+    # for months waiting for a click. The poll must look for the run we started: the PR's
+    # own held run is there too and would read as a stall.
+    result = _run(
+        tmp_path,
+        gh_state,
+        "flag-approval",
+        "9",
+        "bump-pins",
+        "deadbeef",
+        run_list_response=[{"status": "queued", "conclusion": None, "url": "https://x/run/1"}],
+    )
+    assert result.returncode == 0, result.stderr
+    calls = _calls(gh_state)
+    assert "workflow run verify-bundle.yml --ref bump-pins" in calls
+    assert any(c.startswith("run list") and "--event workflow_dispatch" in c for c in calls)
+
+
+def test_a_refused_start_falls_back_to_asking_for_approval(tmp_path: Path, gh_state: Path) -> None:
+    (gh_state / "workflow_run_fails").touch()
+    result = _run(
+        tmp_path,
+        gh_state,
+        "flag-approval",
+        "9",
+        "bump-pins",
+        "deadbeef",
+        run_list_response=[{"status": "completed", "conclusion": "action_required", "url": "https://x/run/2"}],
+        pr_view_comment_count=0,
+    )
+    assert result.returncode == 1
+    calls = _calls(gh_state)
+    assert any(c.startswith("run list") and "--event pull_request" in c for c in calls)
+    assert any(c.startswith("pr edit 9 --add-label needs-approval") for c in calls)
+
+
+def test_the_run_started_on_the_bump_branch_does_not_bump_again() -> None:
+    workflow = (SCRIPT.parent.parent / ".github" / "workflows" / "verify-bundle.yml").read_text(encoding="utf-8")
+    assert "github.ref_name != 'bump-pins'" in workflow
+    assert "actions: write" in workflow
 
 
 def test_flag_approval_labels_and_comments_on_action_required(tmp_path: Path, gh_state: Path) -> None:

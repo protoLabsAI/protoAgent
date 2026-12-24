@@ -22,7 +22,7 @@ claim true after authoring day:
    the PR must pass `verify` — which installs the manifest for real and probes every
    declared view. The weekly schedule re-runs it so silent rot turns a badge red.
 
-## Pin-bump PR lifecycle (explicit-approval model, [#2645][issue-2645])
+## Pin-bump PR lifecycle ([#2645][issue-2645])
 
 The scheduled `bump` job pushes to a single, stable branch — `bump-pins` — and keeps **at
 most one** open pin-bump PR per bundle repo (one manifest, one candidate). A
@@ -30,38 +30,22 @@ later scheduled run that finds more bumps force-pushes that same branch, updatin
 in place instead of piling up duplicates. Treat `bump-pins` as bot-owned: it's rewritten
 wholesale every run, so hand edits to it don't survive the next bump.
 
-GitHub does **not** auto-start a `pull_request` workflow run for a PR opened with the
-repository `GITHUB_TOKEN` — it's held `action_required` until someone with write access
-clicks **Approve and run workflows** on the Actions tab (recursion-prevention; see
-[GitHub's docs][gh-token-docs]). This template has no GitHub App installation or PAT
-provisioned to avoid that (the alternative, Option 1 in #2645, needs org-level credentials
-this repo doesn't have), so it deliberately runs the **explicit-approval model** instead:
+GitHub does **not** start `pull_request` workflows for a PR opened with the repository
+`GITHUB_TOKEN` ([GitHub's docs][gh-token-docs]). It does allow that token to start a
+`workflow_dispatch` run, so the `bump` job starts `verify` on `bump-pins` itself. The result
+shows on the PR like any other check. This needs `actions: write` and a `workflow_dispatch`
+trigger, both in the template.
 
-- **Approving is a documented, one-click operator responsibility, not a bug.** Watch the
-  repo's Actions tab (or PR notifications) for the pin-bump PR and approve its run so
-  `verify` actually runs before merge.
-- **The `bump` job makes a stall visible instead of silent.** After pushing, it polls
-  (bounded wait) for the `verify` run it should have queued. If that run comes back
-  `action_required` — or never shows up at all, which is worse — the job **fails**,
-  comments on the PR, and adds a `needs-approval` label. An unapproved pin-bump PR then
-  shows up as a red weekly schedule, not a PR quietly rotting for weeks.
-- **ADR 0049's invariant still holds either way:** `verify` still has to pass before merge
-  — this only makes sure someone notices it needs to be *started*.
+If the run can't be started, the job **fails**, comments on the PR and adds a
+`needs-approval` label. Someone with write access can then click **Approve and run
+workflows** on the Actions tab.
 
-If your org does have a GitHub App installation or PAT available, Option 1 (swap
-`GH_TOKEN: ${{ github.token }}` in the `bump` job for that token) removes the approval
-step entirely and this whole section stops applying.
+**`verify` still has to pass, and a person still merges.** Before merging, check that the
+README and the stated minimum protoAgent version still fit the new plugin versions: the bump
+only rewrites `ref:`.
 
 [issue-2645]: https://github.com/protoLabsAI/protoAgent/issues/2645
 [gh-token-docs]: https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs
-
-**Out of scope here:** this is a template-only change. The four archetype repos published
-before this contract existed (`cowork-archetype`, `design-system-archetype`,
-`portfolio-manager-archetype`, `product-archetype` — renamed from `*-stack` 2026-08-19)
-still run the old duplicate-opening workflow and between them carry 17
-open, unverified pin-bump PRs. Migrating each repo's workflow and reconciling that backlog
-is separate follow-up work, tracked on #2645 — each is its own repo with its own PR queue,
-not something a protoAgent-core PR touches.
 
 ## Members poke the bundle on release ([#2960][issue-2960])
 
