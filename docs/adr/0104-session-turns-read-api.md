@@ -129,8 +129,10 @@ the server has MORE turns for (the index's `turn_count` above the copy's own
 turns and the count it last reconciled against) is behind — another client ran
 turns in it after this cache was written — and is re-read: the server turns after
 its newest one are added, a turn it held only as a running durable snapshot is
-redrawn from the server's copy, and older server turns it lacks stay out (their
-absence is local intent, e.g. a regenerate). A copy whose own turn is still live
+redrawn from the server's copy, and missing turns between shared anchors are
+restored only when the host marks them as not rewound. The earlier prefix and
+gaps before hidden regenerations stay out. The turns response retains the full
+record and includes a boolean `rewound` from the stored task metadata. A copy whose own turn is still live
 is left to its reattach until the next boot. Fetches are bounded and a
 failed member/read leaves the local console usable. Each read captures the
 eligible local session object; delete, clear, send, rename, or another local

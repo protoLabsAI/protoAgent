@@ -1929,6 +1929,22 @@ describe("a cached chat behind the server reconciles on reload (another client's
     expect(update.messages?.map((message) => message.content)).toEqual(["first", "one", "second", "two"]);
   });
 
+  it("keeps rewound turns out after a new visible send and a phone reply", () => {
+    const local: ChatMessage[] = [
+      ...liveFirst,
+      { id: "u3", role: "user", status: "done", content: "third" },
+      { id: "a3", role: "assistant", status: "done", taskId: "task-c", content: "three" },
+    ];
+    for (const rewound of [true, undefined]) {
+      const reconciled = reconcileServerTurns(local, [
+        first, { ...second, rewound }, stopped, turn({ task_id: "task-d" }),
+      ], null);
+      expect(Array.isArray(reconciled) && reconciled.map(m => m.content)).toEqual([
+        "first", "one", "third", "three", "How do I ship this?", "answer",
+      ]);
+    }
+  });
+
   it("syncs missed turns before and after a stopped tool call in an open chat", async () => {
     const session = chatStore.createSession();
     const call = { id: "lookup", name: "lookup", input: "", status: "done" as const, stopped: true };
@@ -1941,7 +1957,7 @@ describe("a cached chat behind the server reconciles on reload (another client's
     chatStore.updateMessages(session.id, local);
     const phone = turn({ task_id: "task-d", history: [{ role: "ROLE_USER", parts: [{ text: "phone" }] }] });
     vi.spyOn(api, "chatSessions").mockResolvedValue({ sessions: [{ ...indexed(4), session_id: session.id, last_task_id: phone.task_id }] });
-    vi.spyOn(api, "chatSessionTurns").mockResolvedValue({ turns: [first, second, stopped, phone], live_task_id: null });
+    vi.spyOn(api, "chatSessionTurns").mockResolvedValue({ turns: [first, { ...second, rewound: false }, stopped, phone], live_task_id: null });
     try {
       await hydrateDurableChatSessions();
       await hydrateDurableChatSessions();

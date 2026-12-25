@@ -591,9 +591,12 @@ export function reconcileServerTurns(
       let at = messages.findIndex((m) => isOwnTurnBubble(m) && m.taskId === turn.task_id);
       if (at > 0 && (!user || operatorPrompt(turn))) {
         if (user && messages[at - 1].role === "user") at--;
-        const gap = turns.slice(previous + 1, i).flatMap(draw);
-        messages = [...messages.slice(0, at), ...gap, ...messages.slice(at)];
-        changed = true;
+        // Older hosts do not distinguish a deliberate rewind from a missed turn.
+        const gap = turns.slice(previous + 1, i).filter(t => t.rewound === false).flatMap(draw);
+        if (gap.length) {
+          messages = [...messages.slice(0, at), ...gap, ...messages.slice(at)];
+          changed = true;
+        }
       }
     }
     previous = i;

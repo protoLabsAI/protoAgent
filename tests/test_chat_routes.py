@@ -1911,6 +1911,7 @@ def test_session_turns_reads_the_task_store(monkeypatch, tmp_path):
             def row(task_id, minute, state, text, history=None):
                 return {
                     "id": task_id,
+                    "metadata": {"protoagent_rewound": task_id == "t-2"},
                     "context_id": "sess-1",
                     "kind": "task",
                     "status": {"state": state},
@@ -1931,6 +1932,7 @@ def test_session_turns_reads_the_task_store(monkeypatch, tmp_path):
                     row("t-3", 5, "TASK_STATE_WORKING", "latest partial"),
                     {  # a different session must not leak in
                         "id": "t-x",
+                        "metadata": {},
                         "context_id": "sess-OTHER",
                         "kind": "task",
                         "status": {"state": "TASK_STATE_COMPLETED"},
@@ -1953,6 +1955,7 @@ def test_session_turns_reads_the_task_store(monkeypatch, tmp_path):
     assert [t["task_id"] for t in body["turns"]] == ["t-2", "t-3"]
     assert body["live_task_id"] == "t-3"
     assert body["turns"][0]["text"] == "second answer"
+    assert [t["rewound"] for t in body["turns"]] == [True, False]
     assert body["turns"][1]["state"] == "TASK_STATE_WORKING"
     assert all(t["task_id"] != "t-x" for t in body["turns"])
 

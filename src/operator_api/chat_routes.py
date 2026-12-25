@@ -2082,6 +2082,8 @@ def register_chat_routes(app, ui: str) -> None:
         turns = [
             {
                 "task_id": r.id,
+                # Keep the full transcript, but distinguish local rewinds from missed turns.
+                "rewound": isinstance(r.metadata, dict) and r.metadata.get("protoagent_rewound") is True,
                 "state": ((r.status or {}).get("state") or "") if isinstance(r.status, dict) else "",
                 "last_updated": _utc_iso(r.last_updated),
                 "text": _text(r.artifacts),
