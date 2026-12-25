@@ -1829,7 +1829,7 @@ wheels = [
 
 [[package]]
 name = "protolabs-agent"
-version = "0.274.2"
+version = "0.274.3"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["fastapi", "http-server", "sqlite"] },
