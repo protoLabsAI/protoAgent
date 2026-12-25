@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.274.3] - 2026-12-25
+
+### Fixed
+- **Open chats catch up across devices after a stopped tool call (#6086).** New messages and photos sync even when an earlier reply has no text, including turns missed before another local send.
+
 ## [0.274.2] - 2026-12-24
 
 ### Fixed

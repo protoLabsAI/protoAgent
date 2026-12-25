@@ -1,5 +1,12 @@
 [
   {
+    "version": "v0.274.3",
+    "date": "2026-12-25",
+    "changes": [
+      "Open chats catch up across devices after a stopped tool call (#6086)."
+    ]
+  },
+  {
     "version": "v0.274.2",
     "date": "2026-12-24",
     "changes": [
