@@ -527,6 +527,7 @@ export function reconcileServerTurns(
   local: ChatMessage[],
   rows: DurableChatTurn[],
   liveTaskId?: string | null,
+  rewoundTaskIds: readonly string[] = [],
 ): ChatMessage[] | null | "retry" {
   const { turns, queued } = planDurableTurns(rows, liveTaskId);
   const known = localTurnIds(local);
@@ -590,9 +591,10 @@ export function reconcileServerTurns(
       const user = turn.history?.find(isOperatorMessage);
       let at = messages.findIndex((m) => isOwnTurnBubble(m) && m.taskId === turn.task_id);
       if (at > 0 && (!user || operatorPrompt(turn))) {
-        if (user && messages[at - 1].role === "user") at--;
+        // One or more steers may follow the opening prompt before the first reply.
+        if (user) while (at > 0 && messages[at - 1].role === "user") at--;
         // Older hosts do not distinguish a deliberate rewind from a missed turn.
-        const gap = turns.slice(previous + 1, i).filter(t => t.rewound === false).flatMap(draw);
+        const gap = turns.slice(previous + 1, i).filter(t => t.rewound === false && !rewoundTaskIds.includes(t.task_id)).flatMap(draw);
         if (gap.length) {
           messages = [...messages.slice(0, at), ...gap, ...messages.slice(at)];
           changed = true;
@@ -601,7 +603,8 @@ export function reconcileServerTurns(
     }
     previous = i;
   }
-  const missing = turns.slice(anchor + 1).filter((turn) => !known.has(turn.task_id));
+  const missing = turns.slice(anchor + 1).filter((turn) =>
+    !known.has(turn.task_id) && !turn.rewound && !rewoundTaskIds.includes(turn.task_id));
   if (missing.length) {
     messages = [...messages, ...missing.flatMap(draw)];
     changed = true;
@@ -819,8 +822,15 @@ export async function hydrateDurableChatSessions(opts: { full?: boolean } = {}):
           const repaired = needsDurableHydration(token.localSession)
             ? repairHydratedMessages(localMessages, messagesFromDurableTurns(turns, live_task_id))
             : null;
-          const messages = reconcileServerTurns(repaired ?? localMessages, turns, live_task_id) ?? repaired;
-          if (messages !== "retry") {
+          const messages = reconcileServerTurns(
+            repaired ?? localMessages, turns, live_task_id, token.localSession.rewoundTaskIds,
+          ) ?? repaired;
+          if (messages === "retry" && repaired) {
+            // Repair settled messages via the guarded merge without advancing sync
+            // markers while a live turn prevents transcript reconciliation.
+            const session = sessionFromDurableTurns(summary, turns, live_task_id);
+            if (session) hydrated.push(session);
+          } else if (messages !== "retry") {
             reconciled.push({
               token,
               messages,

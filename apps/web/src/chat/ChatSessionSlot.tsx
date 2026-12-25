@@ -1042,7 +1042,7 @@ export function ChatSessionSlot({
     }
     // Keep the user message and its pickText for the next regeneration. The
     // hidden resend replaces only the assistant reply and consumes no draft picks.
-    chatStore.updateMessages(session.id, snap.messages.slice(0, i));
+    chatStore.updateMessages(session.id, snap.messages.slice(0, i), snap.messages.slice(i));
     void runTurn(user.content, {
       hidden: true, sendAs: user.pickText,
       continuationContext: user.pickText ? undefined : user.continuationContext,
@@ -1148,7 +1148,8 @@ export function ChatSessionSlot({
     const snap = chatStore.getSnapshot().sessions.find((s) => s.id === session.id);
     const base = snap?.messages ?? session.messages;
     const at = base.findIndex((m) => m.id === message.id);
-    chatStore.updateMessages(session.id, base.slice(0, (at < 0 ? i : at) + 1));
+    const cut = (at < 0 ? i : at) + 1;
+    chatStore.updateMessages(session.id, base.slice(0, cut), base.slice(cut));
   }
 
   async function runTurn(

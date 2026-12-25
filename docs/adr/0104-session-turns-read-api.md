@@ -54,7 +54,7 @@ already exposes (`STATE.a2a_task_engine`), ordered by `last_updated`, and
 returns each turn's raw wire pieces plus conveniences:
 
 ```json
-{"turns": [{"task_id", "state", "last_updated", "text", "status", "artifacts", "history"}]}
+{"turns": [{"task_id", "rewound", "state", "last_updated", "text", "status", "artifacts", "history"}]}
 ```
 
 `status`/`artifacts`/`history` are the SDK's stored JSON, untransformed — the

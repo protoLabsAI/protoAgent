@@ -1929,6 +1929,43 @@ describe("a cached chat behind the server reconciles on reload (another client's
     expect(update.messages?.map((message) => message.content)).toEqual(["first", "one", "second", "two"]);
   });
 
+  it("repairs text flushed during Stop without advancing sync past a live turn", async () => {
+    const session = chatStore.createSession();
+    chatStore.updateMessages(session.id, [
+      liveFirst[0],
+      { ...liveFirst[1], stopped: true, content: "", parts: [{ kind: "tools", ids: ["call"] }],
+        toolCalls: [{ id: "call", name: "tool", input: "", status: "done" }] },
+      { id: "live", taskId: second.task_id, role: "assistant", content: "", paused: true, status: "streaming" },
+    ]);
+    const paused = turn({ ...second, state: "TASK_STATE_INPUT_REQUIRED" });
+    vi.spyOn(api, "chatSessions").mockResolvedValue({ sessions: [{ ...indexed(3), session_id: session.id }] });
+    vi.spyOn(api, "chatSessionTurns").mockResolvedValue({ turns: [first, paused, stopped], live_task_id: second.task_id });
+    try {
+      await hydrateDurableChatSessions();
+      const current = chatStore.getSnapshot().sessions.find(s => s.id === session.id)!;
+      expect(current.messages[1].content).toBe("one");
+      expect(current.messages[2].paused).toBe(true);
+      expect(current.serverTurnCount).toBeUndefined();
+    } finally {
+      chatStore.deleteSession(session.id);
+    }
+  });
+
+  it("places missed replies before the next prompt and its early steer, unless rewound locally", () => {
+    const local: ChatMessage[] = [
+      ...liveFirst,
+      { id: "u3", role: "user", status: "done", content: "third" },
+      { id: "steer", role: "user", status: "done", content: "also" },
+      { id: "a3", role: "assistant", status: "done", taskId: "task-c", content: "three" },
+    ];
+    const server = [first, { ...second, rewound: false }, stopped];
+    const restored = reconcileServerTurns(local, server, null);
+    expect(Array.isArray(restored) && restored.map(m => m.content)).toEqual([
+      "first", "one", "second", "two", "third", "also", "three",
+    ]);
+    expect(reconcileServerTurns(local, server, null, [second.task_id])).toBeNull();
+  });
+
   it("keeps rewound turns out after a new visible send and a phone reply", () => {
     const local: ChatMessage[] = [
       ...liveFirst,
@@ -1963,7 +2000,7 @@ describe("a cached chat behind the server reconciles on reload (another client's
       await hydrateDurableChatSessions();
       const current = chatStore.getSnapshot().sessions.find((s) => s.id === session.id)!;
       expect(current.messages.map((m) => m.content)).toEqual(["first", "one", "second", "two", "third", "", "phone", "answer"]);
-      expect(current.messages[5]).toEqual(local[3]);
+      expect(current.messages[5]).toEqual({ ...local[3], confirmedEmptyStop: true });
       expect(needsDurableHydration(current)).toBe(false);
     } finally {
       chatStore.deleteSession(session.id);
