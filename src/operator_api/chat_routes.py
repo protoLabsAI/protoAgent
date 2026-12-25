@@ -2042,7 +2042,11 @@ def register_chat_routes(app, ui: str) -> None:
                 tombstones = await _ensure_chat_tombstones(conn)
                 rows = (
                     await conn.execute(
-                        select(*(await task_read_columns(conn, context=context)))
+                        select(
+                            *(await task_read_columns(conn, context=context)),
+                            # Rewind is recorded on the task row, outside the private SDK payload.
+                            TaskModel.task_metadata["protoagent_rewound"].as_boolean().label("rewound"),
+                        )
                         .where(TaskModel.context_id == session_id).where(await task_public_filter(conn, context=context))
                         .where(~exists(select(1).where(tombstones.c.context_id == TaskModel.context_id)))
                         # Read the NEWEST bounded tail so catch-up always includes
@@ -2083,7 +2087,7 @@ def register_chat_routes(app, ui: str) -> None:
             {
                 "task_id": r.id,
                 # Keep the full transcript, but distinguish local rewinds from missed turns.
-                "rewound": isinstance(r.metadata, dict) and r.metadata.get("protoagent_rewound") is True,
+                "rewound": r.rewound is True,
                 "state": ((r.status or {}).get("state") or "") if isinstance(r.status, dict) else "",
                 "last_updated": _utc_iso(r.last_updated),
                 "text": _text(r.artifacts),
