@@ -1929,6 +1929,31 @@ describe("a cached chat behind the server reconciles on reload (another client's
     expect(update.messages?.map((message) => message.content)).toEqual(["first", "one", "second", "two"]);
   });
 
+  it("syncs missed turns before and after a stopped tool call in an open chat", async () => {
+    const session = chatStore.createSession();
+    const call = { id: "lookup", name: "lookup", input: "", status: "done" as const, stopped: true };
+    const local: ChatMessage[] = [
+      ...liveFirst,
+      { id: "local-question", role: "user", status: "done", content: "third" },
+      { id: "local-stop", role: "assistant", status: "done", taskId: "task-c", stopped: true, content: "",
+        parts: [{ kind: "tools", ids: [call.id] }], toolCalls: [call] },
+    ];
+    chatStore.updateMessages(session.id, local);
+    const phone = turn({ task_id: "task-d", history: [{ role: "ROLE_USER", parts: [{ text: "phone" }] }] });
+    vi.spyOn(api, "chatSessions").mockResolvedValue({ sessions: [{ ...indexed(4), session_id: session.id, last_task_id: phone.task_id }] });
+    vi.spyOn(api, "chatSessionTurns").mockResolvedValue({ turns: [first, second, stopped, phone], live_task_id: null });
+    try {
+      await hydrateDurableChatSessions();
+      await hydrateDurableChatSessions();
+      const current = chatStore.getSnapshot().sessions.find((s) => s.id === session.id)!;
+      expect(current.messages.map((m) => m.content)).toEqual(["first", "one", "second", "two", "third", "", "phone", "answer"]);
+      expect(current.messages[5]).toEqual(local[3]);
+      expect(needsDurableHydration(current)).toBe(false);
+    } finally {
+      chatStore.deleteSession(session.id);
+    }
+  });
+
   it("the store adopts the reconcile only while the session is the copy that was read", () => {
     const session = chatStore.createSession();
     chatStore.updateMessages(session.id, liveFirst);

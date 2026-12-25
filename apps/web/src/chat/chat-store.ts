@@ -230,6 +230,8 @@ function messageNeedsDurableHydration(message: ChatMessage): boolean {
   // refuses it too (via `applyCanonicalTurnText`); this stops the session being re-fetched
   // and rewritten for nothing.
   if (message.answeredByParticipants) return false;
+  // A stop during the first tool can leave a card and no answer to recover.
+  if (message.stopped && !message.content.trim()) return false;
   const runs = textRuns(message.parts);
   if (!runs.some((run) => run.trim())) return true;
   return Boolean(message.content.trim()) && !rendersText(runs, message.content);
@@ -265,7 +267,7 @@ function lastTurnOfTask(messages: ChatMessage[]): Map<string, string | undefined
   return last;
 }
 
-function repairHydratedMessages(local: ChatMessage[], recovered: ChatMessage[]): ChatMessage[] | null {
+export function repairHydratedMessages(local: ChatMessage[], recovered: ChatMessage[]): ChatMessage[] | null {
   const recoveredByTask = new Map<string, ChatMessage>();
   for (const message of recovered) {
     if (message.role === "assistant" && message.status !== "streaming" && message.taskId && message.content.trim()) {
