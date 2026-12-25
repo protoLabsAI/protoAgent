@@ -69,6 +69,8 @@ export type ChatSession = {
   // reconciled against — means another client ran a turn here; unlike the count, it
   // still says so once this copy remembers turns the store has swept (24h retention).
   serverLastTaskId?: string;
+  // Rewind is authoritative locally even when the server cannot mark its task rows.
+  rewoundTaskIds?: string[];
 };
 
 // Reasoning is ON by default in the console (auto-enable) — a fresh tab thinks at
@@ -230,6 +232,8 @@ function messageNeedsDurableHydration(message: ChatMessage): boolean {
   // refuses it too (via `applyCanonicalTurnText`); this stops the session being re-fetched
   // and rewritten for nothing.
   if (message.answeredByParticipants) return false;
+  // A stop during the first tool can leave a card and no answer to recover.
+  if (message.confirmedEmptyStop && message.stopped && !message.content.trim()) return false;
   const runs = textRuns(message.parts);
   if (!runs.some((run) => run.trim())) return true;
   return Boolean(message.content.trim()) && !rendersText(runs, message.content);
@@ -265,14 +269,18 @@ function lastTurnOfTask(messages: ChatMessage[]): Map<string, string | undefined
   return last;
 }
 
-function repairHydratedMessages(local: ChatMessage[], recovered: ChatMessage[]): ChatMessage[] | null {
+export function repairHydratedMessages(local: ChatMessage[], recovered: ChatMessage[]): ChatMessage[] | null {
   const recoveredByTask = new Map<string, ChatMessage>();
   for (const message of recovered) {
     if (message.role === "assistant" && message.status !== "streaming" && message.taskId && message.content.trim()) {
       recoveredByTask.set(message.taskId, message);
     }
   }
-  if (!recoveredByTask.size) return null;
+  // Stop can race the last answer frame. Only stop looking for prose after
+  // seeing the canceled task itself with no text in the durable transcript.
+  const emptyStops = new Set(recovered.filter(m => m.role === "assistant" && m.stopped &&
+    m.taskId && !m.content.trim() && !recoveredByTask.has(m.taskId)).map(m => m.taskId));
+  if (!recoveredByTask.size && !emptyStops.size) return null;
   // A recovered turn is the WHOLE answer, and one local turn can render as SEVERAL
   // bubbles sharing its taskId once a consumed steer / delegation split it. Anchor
   // the repair on each turn's trailing bubble and DISTRIBUTE the recovered text
@@ -289,8 +297,12 @@ function repairHydratedMessages(local: ChatMessage[], recovered: ChatMessage[]):
     seen.add(anchorId);
     turns.push({ anchorId, taskId: message.taskId });
   }
-  let messages = local;
   let changed = false;
+  let messages = emptyStops.size ? local.map(m => {
+    if (!m.stopped || !emptyStops.has(m.taskId) || !messageNeedsDurableHydration(m)) return m;
+    changed = true;
+    return { ...m, confirmedEmptyStop: true };
+  }) : local;
   for (const { anchorId, taskId } of turns) {
     if (lastTurn.get(taskId) !== anchorId) continue;
     const recoveredMessage = recoveredByTask.get(taskId);
@@ -1996,7 +2008,8 @@ export const chatStore = {
     }));
   },
 
-  updateMessages(sessionId: string, messages: ChatMessage[]) {
+  updateMessages(sessionId: string, messages: ChatMessage[], discarded?: ChatMessage[]) {
+    const removed = discarded?.flatMap(m => m.taskId ? [m.taskId] : []);
     // Fires per streamed SSE frame (~24 chars) and per reveal-queue tick
     // (~word-sized, #2993) — debounce the localStorage write. The stream-done
     // path flushes via setSessionStatus right after the final updateMessages,
@@ -2009,6 +2022,9 @@ export const chatStore = {
           session.id === sessionId
             ? {
                 ...session,
+                ...(removed?.length ? {
+                  rewoundTaskIds: [...new Set([...(session.rewoundTaskIds ?? []), ...removed])].slice(-200),
+                } : {}),
                 title: session.title === DEFAULT_SESSION_TITLE ? titleFromMessages(deduped) : session.title,
                 messages: deduped,
                 updatedAt: Date.now(),

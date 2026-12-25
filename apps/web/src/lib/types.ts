@@ -1360,6 +1360,8 @@ export type ChatMessage = {
   /** The turn was STOPPED before it finished (operator Stop / a `canceled` task, #4076) —
    *  the footer carries a quiet "Stopped" marker so a reload still says why it ends early. */
   stopped?: boolean;
+  /** A durable read confirmed a stopped tool turn has no answer to repair. */
+  confirmedEmptyStop?: boolean;
   /** A2A task id for this turn — persisted so a stuck `streaming` message can be
    *  reconciled against the server's task state on reload (self-heal). */
   taskId?: string;

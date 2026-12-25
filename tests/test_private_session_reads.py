@@ -220,3 +220,20 @@ async def test_checkpoint_recovery_and_rewind_read_the_partition(rig, session, m
     assert [m.content for m in await recovered_messages(config, sid)] == ["ordinary", "ok"]
     flagged = [row.id for row in await rig.rows() if "protoagent_rewound" in str(row.metadata)]
     assert flagged == [task_id]
+
+
+@pytest.mark.parametrize("session", [(True, True)], indirect=True)
+async def test_rewind_marker_survives_private_turn_projection(rig, session):
+    from sqlalchemy import text
+
+    from server.chat_rehydrate import mark_turns_rewound
+
+    sid, public, private, _ = session
+    # A non-null private SDK metadata object wins over the plain column on read.
+    async with STATE.a2a_task_engine.begin() as conn:
+        await conn.execute(text(
+            "UPDATE tasks SET private_payload=json_set(private_payload, '$.sdk_task.metadata', json('{}')) WHERE id=:id"
+        ), {"id": private})
+    assert await mark_turns_rewound(sid, content="ordinary") == 1
+    response = await rig.clients["shared-bearer"].get(f"/api/chat/sessions/{sid}/turns")
+    assert {t["task_id"]: t["rewound"] for t in response.json()["turns"]} == {public: False, private: True}

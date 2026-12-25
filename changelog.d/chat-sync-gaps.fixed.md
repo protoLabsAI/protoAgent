@@ -1,0 +1,1 @@
+- **Open chats catch up across devices after a stopped tool call.** New messages and photos sync even when an earlier reply has no text, including turns missed before another local send.

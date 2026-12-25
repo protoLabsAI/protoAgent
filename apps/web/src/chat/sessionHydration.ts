@@ -16,6 +16,7 @@ import {
   dedupeMessages,
   DEFAULT_SESSION_TITLE,
   needsDurableHydration,
+  repairHydratedMessages,
   type ChatSession,
   type HydrationEligibility,
   type SessionReconcile,
@@ -504,8 +505,8 @@ function finalizeStrandedBubble(message: ChatMessage, state: string | undefined)
  *
  *  - Every server turn AFTER the newest turn the local copy holds is added, in the
  *    server's drawing order (planDurableTurns; a queued turn as its prompt alone). An
- *    older server turn the local copy lacks is left out — it was there when this copy was
- *    written, so its absence is local intent (a regenerate), not staleness.
+ *    interior gap can also be another device’s send followed by a local send or server
+ *    resume. Keep the local prefix and respect hidden regenerations.
  *  - A local turn that is only a durable SNAPSHOT (`durableSnapshotFallback`, written by an
  *    earlier hydration while the turn was still running) is redrawn from the server's
  *    current copy; it never held anything richer than the server's own.
@@ -526,6 +527,7 @@ export function reconcileServerTurns(
   local: ChatMessage[],
   rows: DurableChatTurn[],
   liveTaskId?: string | null,
+  rewoundTaskIds: readonly string[] = [],
 ): ChatMessage[] | null | "retry" {
   const { turns, queued } = planDurableTurns(rows, liveTaskId);
   const known = localTurnIds(local);
@@ -577,7 +579,32 @@ export function reconcileServerTurns(
     messages = [...before, ...fresh, ...after];
     changed = true;
   }
-  const missing = turns.slice(anchor + 1).filter((turn) => !known.has(turn.task_id));
+  // A later local send or server resume can arrive before we fetch a phone's
+  // intervening turns. Restore each bounded gap ahead of the next local prompt.
+  // Leave older history outside the overlap alone, as well as a hidden resend
+  // replacing an old answer (regenerate keeps the old prompt on this client).
+  let previous = -1;
+  for (let i = 0; i <= anchor; i++) {
+    const turn = turns[i];
+    if (!known.has(turn.task_id)) continue;
+    if (previous >= 0 && i > previous + 1) {
+      const user = turn.history?.find(isOperatorMessage);
+      let at = messages.findIndex((m) => isOwnTurnBubble(m) && m.taskId === turn.task_id);
+      if (at > 0 && (!user || operatorPrompt(turn))) {
+        // One or more steers may follow the opening prompt before the first reply.
+        if (user) while (at > 0 && messages[at - 1].role === "user") at--;
+        // Older hosts do not distinguish a deliberate rewind from a missed turn.
+        const gap = turns.slice(previous + 1, i).filter(t => t.rewound === false && !rewoundTaskIds.includes(t.task_id)).flatMap(draw);
+        if (gap.length) {
+          messages = [...messages.slice(0, at), ...gap, ...messages.slice(at)];
+          changed = true;
+        }
+      }
+    }
+    previous = i;
+  }
+  const missing = turns.slice(anchor + 1).filter((turn) =>
+    !known.has(turn.task_id) && !turn.rewound && !rewoundTaskIds.includes(turn.task_id));
   if (missing.length) {
     messages = [...messages, ...missing.flatMap(draw)];
     changed = true;
@@ -765,7 +792,6 @@ export async function hydrateDurableChatSessions(opts: { full?: boolean } = {}):
     // status flip — and `full` re-reads every held session (resync_required).
     const behind = Boolean(
       session?.messages.length &&
-        !needsDurableHydration(session) &&
         (opts.full ||
           isBehindServer(session, summary) ||
           (!localTurnInFlight(summary.session_id) && hasStaleStreamingTurn(session, summary)) ||
@@ -790,8 +816,21 @@ export async function hydrateDurableChatSessions(opts: { full?: boolean } = {}):
         const { turns, live_task_id } = await api.chatSessionTurns(summary.session_id, SESSION_TURN_LIMIT);
         const token = eligibility.get(summary.session_id);
         if (token?.behind && token.localSession) {
-          const messages = reconcileServerTurns(token.localSession.messages, turns, live_task_id);
-          if (messages !== "retry") {
+          // An older tool-only reply may need prose repair forever. It must never
+          // divert a behind session into the repair-only path, dropping new turns.
+          const localMessages = token.localSession.messages;
+          const repaired = needsDurableHydration(token.localSession)
+            ? repairHydratedMessages(localMessages, messagesFromDurableTurns(turns, live_task_id))
+            : null;
+          const messages = reconcileServerTurns(
+            repaired ?? localMessages, turns, live_task_id, token.localSession.rewoundTaskIds,
+          ) ?? repaired;
+          if (messages === "retry" && repaired) {
+            // Repair settled messages via the guarded merge without advancing sync
+            // markers while a live turn prevents transcript reconciliation.
+            const session = sessionFromDurableTurns(summary, turns, live_task_id);
+            if (session) hydrated.push(session);
+          } else if (messages !== "retry") {
             reconciled.push({
               token,
               messages,

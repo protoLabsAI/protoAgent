@@ -108,6 +108,8 @@ export type DurableChatSession = {
 };
 
 export type DurableChatTurn = {
+  /** An older host may omit this, so only false confirms a gap can be restored. */
+  rewound?: boolean;
   task_id: string;
   state: string;
   last_updated: string | null;
