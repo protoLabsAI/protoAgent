@@ -99,11 +99,12 @@ def register(registry) -> None:
     # Browser tools (subprocess wrappers over the agent-browser CLI).
     try:
         from .tools import get_browser_tools
-        browser_tools = get_browser_tools(cfg, refresh_gaps=_refresh_gaps, start_gap=start_gap)
+        browser_tools = get_browser_tools(cfg, refresh_gaps=_refresh_gaps, start_gap=start_gap,
+                                          navigate=getattr(registry, "navigate", None))
         for t in browser_tools:
             registry.register_tool(t)
         # The worker the bundled workflows/ steps run on (a recipe step names a subagent).
-        registry.register_subagent(_browser_worker([t.name for t in browser_tools]))
+        registry.register_subagent(_browser_worker([t.name for t in browser_tools if t.name != "browser_show"]))
     except Exception:  # noqa: BLE001 — tools are the foundation; log loudly if they fail
         log.exception("[agent_browser] registering browser tools failed")
 

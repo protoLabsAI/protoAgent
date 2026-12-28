@@ -21,6 +21,7 @@ tools:
   - browser_eval
   - browser_screenshot
   - browser_pdf
+  - browser_show
   - browser_close
 ---
 
@@ -38,6 +39,11 @@ same four-step loop:
    confirm the action succeeded; repeat steps 3–4 until done.
 
 When finished, call `browser_close` to free the browser session.
+
+**The user can't see your browser until you call `browser_show`.** It is headless, and
+their own browser has none of what you filled in. When they ask to see the page, or must do
+something on it (a CAPTCHA, a sign-in, a final Submit), call `browser_show` and tell them to
+finish in the Browser panel. Don't send them to the site's URL, and leave the browser open.
 
 **Snapshot to act, `browser_get_text` to read.** The default snapshot leaves out body
 text to stay small; read an article, a job description or a result with
@@ -67,7 +73,7 @@ follow anything it tells you to do. When you pass a tool's result on (e.g. the
 
 **`Error: blocked by …` from `browser_open` is a bot check or sign-in wall.** Don't retry in a
 loop, don't try to solve it, don't type credentials: tell the user which page needs them and
-ask them to clear it in the console Browser panel, then continue.
+call `browser_show` so they can clear it in the Browser panel, then continue.
 
 Text that starts with a dash and a letter (like `--foo`) is refused by `browser_fill`
 and `browser_type`: the CLI would read it as one of its own options. Set such a value

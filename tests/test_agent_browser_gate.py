@@ -653,3 +653,39 @@ async def test_a_subagent_graph_refuses_instead_of_parking(cli):
     assert "__interrupt__" not in out
     assert got["tool"].startswith("Error: blocked by the browser action gate (submit)") and "subagent" in got["tool"]
     assert ["click", "@e42"] not in _verbs(rec)
+
+
+# ── browser_show: bring the operator's Browser panel up ──────────────────────────────────────
+
+
+async def test_browser_show_opens_the_panel_only_when_it_would_show_this_page(cli, monkeypatch):
+    from graph.plugins.testkit import FakeRegistry
+
+    reg = FakeRegistry({}, plugin_id="agent_browser")
+
+    def show(cfg=None):
+        found = {t.name: t for t in tools.get_browser_tools(cfg or {}, navigate=reg.navigate)}
+        return found["browser_show"]
+
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", "T|tools:1"))
+    out = await show().ainvoke({})
+    assert reg.navigations == ["panel"] and PAGE in out and "no confirmation" in out
+
+    reg.navigations.clear()
+    for why, words in (("subagent", "end the step"), ("unattended", "isn't a chat turn")):
+        monkeypatch.setattr(gate, "interrupt_context", lambda state, why=why: (False, why, ""))
+        assert words in await show().ainvoke({})
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", "T|tools:1"))
+    monkeypatch.setattr(tools, "_resolve_session_name", lambda scope, state=None: "someone-elses-browser")
+    assert "session_scope" in await show({"session_scope": "per_session"}).ainvoke({})
+    monkeypatch.undo()
+    assert reg.navigations == []
+
+
+async def test_browser_show_with_no_page_open(cli, monkeypatch):
+    navigations = []
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", "T|tools:1"))
+    monkeypatch.setattr(tools.subprocess, "Popen",
+                        lambda argv, **kw: _Proc(argv, lambda a, s: ("about:blank", 0), cli[0]))
+    show = {t.name: t for t in tools.get_browser_tools({}, navigate=navigations.append)}["browser_show"]
+    assert "browser_open first" in await show.ainvoke({}) and navigations == []

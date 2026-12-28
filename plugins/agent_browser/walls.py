@@ -258,10 +258,11 @@ def message(wall: Wall) -> str:
                 "the same URL.")
     if wall.kind == "signin":
         return (f"Error: blocked by {wall.label}{where} ({wall.detail}). Do not type credentials. "
-                "Ask the user to sign in in the console Browser panel, then continue.")
+                "Call browser_show and ask the user to sign in in the console Browser panel, then continue.")
     if wall.kind in ("http_403", "http_429", "cloudflare_block", "akamai"):
         return (f"Error: blocked by {wall.label}{where} — the site refused this browser. Don't retry in "
-                "a loop. Ask the user to open it in the console Browser panel (and clear any check "
-                "there), then continue.")
+                "a loop. Call browser_show and ask the user to open it in the console Browser panel (and clear "
+                "any check there), then continue.")
     return (f"Error: blocked by {wall.label}{where} — a human check is showing instead of the page. "
-            "Do not try to solve it. Ask the user to clear it in the console Browser panel, then continue.")
+            "Do not try to solve it. Call browser_show and ask the user to clear it in the console Browser "
+            "panel, then continue.")

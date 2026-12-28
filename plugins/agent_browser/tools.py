@@ -243,7 +243,7 @@ def _screenshot_result(text: str, target: Path) -> str:
     return multimodal_tool_result(text, images=[attachment])
 
 
-def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = False):
+def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = False, navigate=None):
     """Build the browser toolset.
 
     ``refresh_gaps`` (optional) re-probes the setup and re-reports the banner. It should
@@ -1363,6 +1363,36 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
 
     @tool
     @_serialized
+    async def browser_show(*, state: Annotated[Any, InjectedState] = None) -> str:
+        """Open the console's Browser panel for the user, showing your current page live so they
+        can click and type in it. The user can't see your browser until you do this. Use it when
+        they ask to see the browser, or must act in it (a CAPTCHA, a sign-in, a final Submit).
+        Keep the browser open while they work."""
+        # The panel follows the instance's MAIN session only (browser_panel.py).
+        if _session_key() != _shared_session_name():
+            return ("Error: the Browser panel can't show this chat's browser, because the plugin's "
+                    "session_scope is per_session. Send a browser_screenshot instead, and tell the user "
+                    "that session_scope: shared lets the panel follow you.")
+        can, why, _key = gate.interrupt_context(state)
+        if not can:
+            return ("Error: the Browser panel was not opened — " +
+                    ("a delegated subagent can't open it; end the step and report that the user needs to see "
+                     "this page." if why == "subagent" else
+                     "this isn't a chat turn the user is on. Tell them to open the Browser view in the console."))
+        current = await _ab("get", "url")
+        if current.startswith("Error:"):
+            return current
+        page = (current.splitlines() or [""])[0].strip()
+        if page in ("", "about:blank"):
+            return "Error: no page is open in your browser. Use browser_open first, then browser_show."
+        if navigate is None:
+            return "Error: this host can't open console views. Tell the user to open the Browser view in the console."
+        navigate("panel")
+        return (f"Asked the console to open the Browser panel, live on {page[:300]}. There is no confirmation "
+                "that it appeared: tell the user it's the Browser view if they don't see it.")
+
+    @tool
+    @_serialized
     async def browser_close(*, state: Annotated[Any, InjectedState] = None) -> str:
         """Close the browser session when the task is done."""
         return await _ab("close")
@@ -1373,5 +1403,5 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
         browser_form_read, browser_wait,
         browser_click, browser_fill, browser_type, browser_select, browser_upload,
         browser_press, browser_hover,
-        browser_eval, browser_screenshot, browser_pdf, browser_close,
+        browser_eval, browser_screenshot, browser_pdf, browser_show, browser_close,
     ]

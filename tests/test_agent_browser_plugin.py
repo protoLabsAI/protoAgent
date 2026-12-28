@@ -84,6 +84,7 @@ EXPECTED_TOOLS = {
     "browser_eval",
     "browser_screenshot",
     "browser_pdf",
+    "browser_show",
     "browser_close",
 }
 
@@ -432,12 +433,12 @@ async def test_action_tools_pass_refs(monkeypatch):
     assert rec[-1] == ["ab", "--content-boundaries", "snapshot", "-i", "-c"]  # page data → marked
 
 
-def test_all_21_tools_present():
+def test_all_22_tools_present():
     names = set(_toolmap())
     assert names == EXPECTED_TOOLS
     # 16 standalone + browser_pdf (#3451) + browser_form_read (#4032 A1) + browser_select (#4032 A2)
-    #   + browser_upload (#4032 A3) + browser_wait
-    assert len(names) == 21
+    #   + browser_upload (#4032 A3) + browser_wait + browser_show
+    assert len(names) == 22
     assert "browser_dashboard" not in names  # the dashboard tool is gone (full switchover)
 
 
