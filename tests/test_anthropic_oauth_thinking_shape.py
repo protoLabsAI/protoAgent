@@ -68,10 +68,26 @@ def test_opus_55_thinking_enabled_without_effort_is_adaptive():
     assert "effort" not in (body.get("output_config") or {})
 
 
-def test_opus_55_nothing_set_sends_neither():
-    body = _payload("claude-opus-5-5")
-    assert "thinking" not in body
+@pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-fable-5-1"])
+def test_5x_with_nothing_set_asks_for_visible_thinking(model):
+    """5.x thinks anyway, hidden: nothing streams and the stall guard aborts the call (#6017)."""
+    body = _payload(model)
+    assert body["thinking"] == ADAPTIVE
     assert "effort" not in (body.get("output_config") or {})
+
+
+def test_visible_default_thinking_keeps_a_forced_tool_choice():
+    cfg = LangGraphConfig(model_provider="anthropic-oauth", model_name="claude-sonnet-5", max_tokens=32000)
+    tool = {"name": "emit", "description": "d", "input_schema": {"type": "object", "properties": {}}}
+    bound = build_anthropic_oauth_llm(cfg).bind_tools([tool], tool_choice="emit")
+    body = bound.bound._get_request_payload([HumanMessage("hi")], **bound.kwargs)
+    assert body["tool_choice"] == {"type": "tool", "name": "emit"}
+    assert body["thinking"] == ADAPTIVE
+
+
+@pytest.mark.parametrize("model", ["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"])
+def test_4x_with_nothing_set_still_does_not_think(model):
+    assert "thinking" not in _payload(model)
 
 
 def test_thinking_disabled_sends_effort_only():

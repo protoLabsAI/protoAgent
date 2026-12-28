@@ -314,6 +314,9 @@ try:
         _stream_args_tool_names: set[str] = PrivateAttr(default_factory=set)
         # model.strip_prior_turn_thinking (#4415) — set by build_anthropic_oauth_llm.
         _strip_prior_thinking: bool = PrivateAttr(default=False)
+        # Ask for thinking text on a model that thinks with no ``thinking`` field (#6017) —
+        # set by build_anthropic_oauth_llm.
+        _show_default_thinking: bool = PrivateAttr(default=False)
 
         def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
             """Record which bound tools declare ``stream_args`` before binding.
@@ -424,6 +427,11 @@ try:
                 payload = clamp_request_images(payload)
             except Exception:  # noqa: BLE001 — clamping must never be what fails a turn
                 log.warning("[anthropic-oauth] image clamping skipped", exc_info=True)
+            # Hidden thinking streams nothing, so a long think looked like a stall and was
+            # aborted (#6017). Set on the body, not the client's ``thinking`` field: that
+            # makes langchain drop a forced ``tool_choice``, which this shape accepts.
+            if self._show_default_thinking and "thinking" not in payload:
+                payload["thinking"] = {"type": "adaptive", "display": "summarized"}
             # Completed prior turns' thinking blocks are replayed as billed input on the 5.5
             # models; dropping that leading run is accepted by preserved thinking (#4415).
             if self._strip_prior_thinking:
@@ -682,4 +690,8 @@ def build_anthropic_oauth_llm(
 
     llm = _OAuthChatAnthropic(**kwargs)
     llm._strip_prior_thinking = bool(getattr(config, "strip_prior_turn_thinking", False))
+    # 5.x thinks by default with ``display: "omitted"``; sending adaptive there changes only
+    # what we see. 4.x doesn't think unless asked, so it is left alone. ``disabled`` asked for
+    # no thinking field and keeps that.
+    llm._show_default_thinking = config.thinking != "disabled" and (_claude_version(name) or (0, 0)) >= (5, 0)
     return llm
