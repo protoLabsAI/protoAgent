@@ -75,7 +75,8 @@ async def test_glob_cannot_reintroduce_tools_excluded_by_lead_seam(restriction):
 
     try:
         graph = create_agent_graph(
-            LangGraphConfig(**{restriction: ["srv__b"]}),
+            # The approval gate (#6071) is covered in test_execute_code_approval.py.
+            LangGraphConfig(**{restriction: ["srv__b"]}, filesystem_run_requires_approval=False),
             extra_tools=_tools()[:3],
             late_tool_factories=[_factory({"tools": ["mcp:srv/*"]})],
         )

@@ -1022,6 +1022,65 @@ def _note_unrecorded_writer(state) -> None:
         log.warning("[execute_code] could not note run for undo", exc_info=True)
 
 
+_APPROVAL_DETAIL_CHARS = 4000
+
+
+def _gate_config(graph_config):
+    """The config the approval gate reads: the LIVE server config when the host exposes one
+    (a settings save applies to the next call without a rebuild), else the build-time
+    ``graph_config``. None only when the tool was built without a graph config (a bare
+    ``build_execute_code_tool`` outside the host) — there is no gate to read then."""
+    if graph_config is None:
+        return None
+    try:
+        from graph.plugins.host import HOST
+
+        if HOST.config is not None:
+            live = HOST.config()
+            if live is not None:
+                return live
+    except Exception:  # noqa: BLE001 — degrade to the build snapshot, never raise into a tool
+        log.warning("[execute_code] live config read failed — using the build-time config", exc_info=True)
+    return graph_config
+
+
+def _approval_gate(code: str, graph_config) -> str | None:
+    """#6071: execute_code runs Python as the server user, so it honours run_command's
+    approval gate (``filesystem.run_requires_approval``, the per-turn ``/bypass`` toggle
+    allowed by ``filesystem.bypass_allowed``). ``filesystem.run_auto_approve`` is a
+    shell-command allowlist and never approves a script.
+
+    Returns None when the code may run, else the tool result to return instead. Pauses via
+    ``interrupt()``, which re-runs the tool body on resume — so the caller must do nothing
+    with side effects before this returns."""
+    from tools.fs_tools import _approved, _bypass_requested
+
+    cfg = _gate_config(graph_config)
+    if cfg is None or not bool(getattr(cfg, "filesystem_run_requires_approval", True)):
+        return None
+    head = code if len(code) <= _APPROVAL_DETAIL_CHARS else code[:_APPROVAL_DETAIL_CHARS] + "\n… (truncated)"
+    if bool(getattr(cfg, "filesystem_bypass_allowed", True)) and _bypass_requested():
+        log.warning("[execute_code] ran under bypass-permissions (no approval): %s", head)
+        return None
+    from graph.middleware.request_context import caller_may_approve
+    from langgraph.types import interrupt
+
+    if not caller_may_approve():
+        log.warning("[execute_code] refused — caller can't approve: %s", head)
+        return (
+            "Not run: this execute_code script needs the operator's approval, and this caller can't give it. "
+            "Do not re-run it; say that the operator has to run or approve this."
+        )
+    decision = interrupt({"kind": "approval", "title": "Approve code execution?", "detail": head})
+    if not _approved(decision):
+        # A normal result, not an error — a decline is the operator's choice (as run_command).
+        return (
+            "Code declined by the operator — the execute_code script was not run. "
+            "Do not re-run it; wait for the operator's next instruction or ask how to proceed."
+        )
+    return None
+
+
 def build_execute_code_tool(
     all_tools: list,
     *,
@@ -1125,6 +1184,11 @@ def build_execute_code_tool(
         # Live view: each bridged call is re-emitted as a `ptc_call` custom event
         # under THIS run. The run config must be captured here, in the tool body —
         # the bridge serves calls on tasks that hold no LangChain run.
+        # Approval gate FIRST: interrupt() re-runs this body on resume, so nothing with a
+        # side effect (the undo note, the ptc:script audit row, the run) may precede it.
+        refused = _approval_gate(code, graph_config)
+        if refused is not None:
+            return refused
         ptc_sink = _ptc_event_sink()
         _note_unrecorded_writer(state)
         try:
