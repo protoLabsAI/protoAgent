@@ -29,6 +29,9 @@ So the gate lives here, in core, and decides on what the action will actually hi
   decline → an ``Error:`` telling the model not to retry. Where nobody could answer — a
   delegated subagent (a nested graph), or a turn that isn't an operator chat turn (scheduled,
   inbox, A2A, …) — the action is refused at once rather than parked on a card no one will see.
+* **Standing yes**: the card's "Allow for this chat" (:data:`ALLOW_CHAT`) skips the same category
+  for that chat until the server restarts or the plugin updates, and a ``/bypass`` turn skips the gate as it does
+  ``run_command``'s. Neither skips a card a plugin policy asked for.
 * **Plugin policies** (:func:`add_policy`, also offered as the ``agent_browser.add_gate_policy``
   service): a callback sees each resolved action + core's verdict and may allow, ask or deny it.
 
@@ -588,10 +591,12 @@ def decide(gated: frozenset[str], action: dict, verdict: Verdict) -> Decision:
 # _AUTONOMOUS_HITL_SENTINEL); matched by prefix, since a plugin can't import server/.
 _NO_OPERATOR_PREFIX = "[no interactive operator available]"
 _APPROVE_WORDS = frozenset({"approve", "approved", "allow", "allowed", "yes", "y", "true", "ok"})
+# The card's "Allow for this chat" value: approve, and don't ask again for this category here.
+ALLOW_CHAT = "approve_chat"
 
 
-def approved(answer) -> bool:
-    """Default-deny parse of an interrupt answer (bool, word, or ``{approved|decision|choice|value}``)."""
+def _answer_word(answer):
+    """The bool or lower-cased word an interrupt answer carries (``None`` when it carries none)."""
     if isinstance(answer, bool):
         return answer
     if isinstance(answer, dict):
@@ -602,10 +607,29 @@ def approved(answer) -> bool:
                 answer = answer[k]
                 break
         else:
-            return False
+            return None
         if isinstance(answer, bool):
             return answer
-    return str(answer or "").strip().lower() in _APPROVE_WORDS
+    return str(answer or "").strip().lower()
+
+
+def approved(answer) -> bool:
+    """Default-deny parse of an interrupt answer (bool, word, or ``{approved|decision|choice|value}``)."""
+    word = _answer_word(answer)
+    return word is True or word == ALLOW_CHAT or word in _APPROVE_WORDS
+
+
+def bypass_requested() -> bool:
+    """Whether the operator's ``/bypass`` toggle covers this turn — ``run_command``'s rule: a caller
+    that can't approve can't bypass, and ``filesystem.bypass_allowed: false`` forbids it."""
+    try:
+        from graph.middleware.request_context import caller_may_approve, current_request_metadata
+        from runtime.state import STATE
+    except ImportError:  # host-free: no turn to read
+        return False
+    if not getattr(STATE.graph_config, "filesystem_bypass_allowed", True):
+        return False
+    return caller_may_approve() and bool(current_request_metadata().get("bypass_permissions"))
 
 
 def interrupt_context(state) -> tuple[bool, str, str]:
@@ -663,7 +687,8 @@ def denied_by_policy(desc: str, reason: str) -> str:
     return f"Error: {text}" + (f" ({desc})" if desc and desc not in text else "")
 
 
-def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url: str = "") -> dict:
+def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url: str = "",
+                  chat_allow: bool = True) -> dict:
     titles = {SUBMIT: "Let the agent submit this?", EVAL: "Let the agent run JavaScript in the page?",
               UPLOAD: "Let the agent upload this file?", DOWNLOAD: "Let the agent download this file?"}
     lines = [f"Tool: {tool}" + (f" {selector}" if selector else "")]
@@ -672,14 +697,20 @@ def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url
     if decision.reason:
         lines.append(f"Why you're being asked: {decision.reason}"
                      + (f" (gate: {decision.category})" if decision.category else ""))
+    options = [{"label": "Allow", "value": "approve", "primary": True}]
+    if decision.by == "core" and chat_allow:  # a plugin policy's card has no standing yes
+        options.append({"label": "Allow for this chat", "value": ALLOW_CHAT})
+        lines.append("To stop being asked in every chat: Settings ▸ Plugins ▸ Agent Browser ▸ Confirm actions")
+    options.append({"label": "Don't allow", "value": "deny"})
     return {
         "kind": "approval",
         "type": "agent_browser_action_gate",
         "title": titles.get(decision.category, "Approve this browser action?"),
         "description": decision.description,
         "detail": "\n".join(lines),
-        "options": [{"label": "Allow", "value": "approve", "primary": True},
-                    {"label": "Don't allow", "value": "deny"}],
+        "options": options,
+        # The console's own "don't ask again" turns on /bypass, which also covers the shell;
+        # this card offers its narrower one above.
         "session_allow": False,
         "category": decision.category,
     }
@@ -691,23 +722,35 @@ def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url
 _PENDING: dict[str, tuple[str, float]] = {}
 _PENDING_LOCK = threading.Lock()
 _PENDING_TTL_S = 6 * 3600.0
+# Standing "Allow for this chat" answers: (chat session id, category). Never the checkpoint thread,
+# which a plugin's resolver may share between chats. In memory: a restart or plugin update asks again.
+_CHAT_ALLOWED: set[tuple[str, str]] = set()
 
 
 def ask(decision: Decision, state, *, tool: str, selector: str = "", page_url: str = "") -> str | None:
     """Raise the approval card (or refuse where none can be answered). ``None`` = approved, run
     the action; otherwise the ``Error:`` to return. ``GraphInterrupt`` propagates (it IS the pause)."""
+    if decision.by == "core" and bypass_requested():
+        log.warning("[agent_browser] gate: ran under bypass-permissions (no approval): %s", decision.description)
+        return None
     can, why, key = interrupt_context(state)
     if not can:
         log.info("[agent_browser] gate refused (%s): %s", why, decision.description)
         return refusal(decision.description, why, decision.category)
+    chat = str(state.get("session_id") or "") if isinstance(state, dict) else ""
+    grant = (chat, decision.category)
     now = time.monotonic()
     with _PENDING_LOCK:
+        if decision.by == "core" and chat and grant in _CHAT_ALLOWED:
+            _PENDING.pop(key, None)
+            log.warning("[agent_browser] gate: allowed for this chat (no card): %s", decision.description)
+            return None
         for k in [k for k, (_d, at) in _PENDING.items() if now - at > _PENDING_TTL_S]:
             _PENDING.pop(k, None)
         shown = _PENDING.setdefault(key, (decision.description, now))[0]
     from langgraph.types import interrupt
 
-    answer = interrupt(approval_card(decision, tool=tool, selector=selector, page_url=page_url))
+    answer = interrupt(approval_card(decision, tool=tool, selector=selector, page_url=page_url, chat_allow=bool(chat)))
     with _PENDING_LOCK:
         _PENDING.pop(key, None)
     if isinstance(answer, str) and answer.strip().startswith(_NO_OPERATOR_PREFIX):
@@ -719,5 +762,8 @@ def ask(decision: Decision, state, *, tool: str, selector: str = "", page_url: s
         return (f"Error: the page changed while the approval card was open — you approved “{shown}”, but the "
                 f"target is now “{decision.description}”. Nothing was done. Take a fresh browser_snapshot and "
                 f"try again; the operator will be asked again.")
+    if decision.by == "core" and chat and _answer_word(answer) == ALLOW_CHAT:
+        with _PENDING_LOCK:
+            _CHAT_ALLOWED.add(grant)
     log.warning("[agent_browser] gate: operator APPROVED: %s", decision.description)
     return None

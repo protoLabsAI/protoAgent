@@ -303,8 +303,9 @@ navigation or a query: a job board's *Apply* / *Apply now* (which opens the appl
 *Apply filters*, *Search*, *Sign in*, *Next*, a search form, or any GET form.
 
 When a gated action comes up, the chat shows an approval card in plain words — *Submit the form
-on boards.greenhouse.io — button “Submit application”* — with **Allow** / **Don't allow**.
-Allow runs the action once. Don't allow returns an error that tells the agent not to retry.
+on boards.greenhouse.io — button “Submit application”* — with **Allow** / **Allow for this
+chat** / **Don't allow**. Allow runs the action once. Allow for this chat also stops asking
+about that category (such as `submit`) in this chat until the server restarts or the plugin is updated. Don't allow returns an error that tells the agent not to retry.
 If the page changes while the card is open, so the target is no longer what you approved,
 nothing happens and the agent has to ask again.
 
@@ -312,7 +313,16 @@ A card can only be answered in an operator chat turn. A delegated subagent (incl
 workflow step), or a scheduled, inbox, background or remote (A2A) turn, gets an immediate
 refusal instead of parking on a card nobody will see. The agent is told to leave the page as it
 is and hand it to you; a subagent is told to end its step and report that the action is waiting
-for you, so the lead (on your chat turn) can take it and show you the card. A `/bypass` turn doesn't skip the gate either.
+for you, so the lead (on your chat turn) can take it and show you the card.
+
+To be asked less:
+
+- **This chat, browser only** — choose *Allow for this chat* on the card.
+- **This chat, browser and shell** — `/bypass on`, until `/bypass off`. It covers delegated
+  subagents too. `filesystem.bypass_allowed: false` forbids it.
+- **Every chat** — set *Confirm actions* to `none` in Settings ▸ Plugins ▸ Agent Browser.
+
+The first two don't skip a card that a plugin's own gate policy asked for.
 
 `confirm_actions` picks the categories:
 
