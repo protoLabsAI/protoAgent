@@ -28,6 +28,9 @@ config/archetype-contract.yaml
 # baked, as last applied. Per-deployment runtime state written 0600, and it may carry
 # whatever a deploy put in its seed; never commit it.
 config/.seed-applied.yaml
+# Shell approval baseline (#6071) — the last console-saved approval policy, written
+# next to each instance's langgraph-config.yaml. Per-deployment runtime state; never commit it.
+*.approval-baseline.json
 # Local UI theme overrides — a runtime artifact, not source. It was committed by
 # accident once (#2168) and should not be committable again.
 config/theme.json

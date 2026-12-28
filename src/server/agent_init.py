@@ -263,7 +263,7 @@ def _init_langgraph_agent(headless_setup: bool = False):
     # starter placeholder so a persona baked into the bundle actually takes effect
     # instead of being shadowed forever by "Replace this file". No-op once authored.
     ensure_live_soul()
-    STATE.graph_config = LangGraphConfig.from_yaml(config_yaml_path())
+    STATE.graph_config = LangGraphConfig.from_yaml(config_yaml_path(), seed_approval_baseline=True)
     seed_public_url(STATE.graph_config)
     # Fork tool denylist (config ``tools.disabled``) — applied before any
     # get_all_tools() call so dropped tools never reach the graph.
@@ -1441,7 +1441,7 @@ def _reload_langgraph_agent(*, reload_plugins: bool = True) -> tuple[bool, str]:
 
     ensure_live_config()
     try:
-        new_config = LangGraphConfig.from_yaml(config_yaml_path())
+        new_config = LangGraphConfig.from_yaml(config_yaml_path(), seed_approval_baseline=True)
     except Exception as e:
         log.exception("[reload] config load failed")
         return False, f"config load failed: {e}"

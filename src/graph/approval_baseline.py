@@ -86,8 +86,14 @@ def seed_if_missing(leaf: Path, config: LangGraphConfig) -> None:
         return
     if not leaf.is_file() and leaf != instance_paths().config_yaml:
         return
-    if not baseline_path(leaf).exists():
+    if baseline_path(leaf).exists():
+        return
+    try:
         _write(leaf, {key: getattr(config, f"filesystem_{key}") for key in _KEYS})
+    except OSError as exc:
+        # Seeding is best-effort: an unwritable config dir must not stop a load.
+        # The next console save records the baseline (and surfaces its own error).
+        log.warning("Could not create approval baseline %s: %s", baseline_path(leaf), exc)
 
 
 def record_save(leaf: Path, updates: dict) -> str | None:

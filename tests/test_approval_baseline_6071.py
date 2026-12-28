@@ -20,11 +20,16 @@ def leaf(monkeypatch):
 
     # Exercise the real config loader and Settings state without compiling a graph.
     def reload():
-        STATE.graph_config = LangGraphConfig.from_yaml(path)
+        STATE.graph_config = _load(path)
         return True, "reloaded"
 
     monkeypatch.setattr(agent_init, "_reload_langgraph_agent", reload)
     return path
+
+
+def _load(path):
+    """Load the way the server's startup and reload do."""
+    return LangGraphConfig.from_yaml(path, seed_approval_baseline=True)
 
 
 def _edit(path, **settings):
@@ -35,12 +40,12 @@ def _edit(path, **settings):
 
 def test_first_load_seeds_baseline_and_restart_refuses_weaker_values(leaf, caplog):
     _edit(leaf, run_requires_approval=True, bypass_allowed=False, run_auto_approve=["git status"])
-    first = LangGraphConfig.from_yaml(leaf)
+    first = _load(leaf)
     assert first.filesystem_bypass_allowed is False
     assert first.filesystem_run_auto_approve == ["git status"]
 
     _edit(leaf, run_requires_approval=False, bypass_allowed=True, run_auto_approve=["git status", "git diff"])
-    loaded = LangGraphConfig.from_yaml(leaf)
+    loaded = _load(leaf)
     assert loaded.filesystem_run_requires_approval is True
     assert loaded.filesystem_bypass_allowed is False
     assert loaded.filesystem_run_auto_approve == ["git status"]
@@ -67,18 +72,18 @@ def test_unrelated_save_keeps_approval_and_notifies_settings(leaf):
     fields = {f["key"]: f["value"] for g in build_schema(STATE.graph_config) for f in g["fields"]}
     assert fields["filesystem.run_requires_approval"] is True
     assert fields["model.temperature"] == 0.6
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is True
+    assert _load(leaf).filesystem_run_requires_approval is True
 
 
 def test_console_can_weaken_only_submitted_fields(leaf):
     _edit(leaf, run_requires_approval=True, bypass_allowed=False)
-    LangGraphConfig.from_yaml(leaf)
+    _load(leaf)
     _edit(leaf, bypass_allowed=True, run_auto_approve=["git diff"])
     ok, messages = agent_init._apply_settings_changes(config={"filesystem": {"run_requires_approval": False}})
     assert ok, messages
     assert any("outside the console" in m for m in messages)
     assert STATE.graph_config.filesystem_run_requires_approval is False
-    restarted = LangGraphConfig.from_yaml(leaf)
+    restarted = _load(leaf)
     assert restarted.filesystem_run_requires_approval is False
     assert restarted.filesystem_bypass_allowed is False
     assert restarted.filesystem_run_auto_approve == []
@@ -87,34 +92,34 @@ def test_console_can_weaken_only_submitted_fields(leaf):
 def test_stricter_edits_apply_but_only_a_save_changes_the_baseline(leaf):
     original = dict(run_requires_approval=False, bypass_allowed=True, run_auto_approve=["git diff", "git status"])
     _edit(leaf, **original)
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is False
+    assert _load(leaf).filesystem_run_requires_approval is False
 
     stricter = dict(run_requires_approval=True, bypass_allowed=False, run_auto_approve=["git status"])
     _edit(leaf, **stricter)
-    loaded = LangGraphConfig.from_yaml(leaf)
+    loaded = _load(leaf)
     assert loaded.filesystem_run_requires_approval is True
     assert loaded.filesystem_bypass_allowed is False
     assert loaded.filesystem_run_auto_approve == ["git status"]
 
     _edit(leaf, **original)
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is False
+    assert _load(leaf).filesystem_run_requires_approval is False
     _edit(leaf, **stricter)
     ok, messages = agent_init._apply_settings_changes(config={"model": {"temperature": 0.7}})
     assert ok and not any("outside the console" in m for m in messages)
     _edit(leaf, **original)
-    restarted = LangGraphConfig.from_yaml(leaf)
+    restarted = _load(leaf)
     assert restarted.filesystem_run_requires_approval is True
     assert restarted.filesystem_bypass_allowed is False
     assert restarted.filesystem_run_auto_approve == ["git status"]
 
 
 def test_rejected_save_does_not_authorize_a_later_edit(leaf, monkeypatch):
-    LangGraphConfig.from_yaml(leaf)
+    _load(leaf)
     monkeypatch.setattr(agent_init, "_reload_langgraph_agent", lambda: (False, "graph rebuild failed"))
     ok, _ = agent_init._apply_settings_changes(config={"filesystem": {"run_requires_approval": False}})
     assert not ok
     _edit(leaf, run_requires_approval=False)
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is True
+    assert _load(leaf).filesystem_run_requires_approval is True
 
 
 def test_corrupt_baseline_rejects_before_hydration(leaf, monkeypatch):
@@ -125,22 +130,22 @@ def test_corrupt_baseline_rejects_before_hydration(leaf, monkeypatch):
     leaf.write_text("filesystem: {run_requires_approval: false}\nsecrets_manager: {enabled: true}\n", encoding="utf-8")
     monkeypatch.setattr("graph.config._hydrate_external_secrets", lambda *_: pytest.fail("hydrated rejected config"))
     with pytest.raises(ConfigLoadError, match="approval baseline"):
-        LangGraphConfig.from_yaml(leaf)
+        _load(leaf)
 
 
 def test_only_console_reset_can_restore_permissive_bypass_default(leaf):
     assert agent_init._apply_settings_changes(config={"filesystem": {"bypass_allowed": False}})[0]
     leaf.write_text("{}\n", encoding="utf-8")
-    assert LangGraphConfig.from_yaml(leaf).filesystem_bypass_allowed is False
+    assert _load(leaf).filesystem_bypass_allowed is False
     ok, messages = agent_init._reset_settings_keys(["filesystem.bypass_allowed"])
     assert ok, messages
     assert STATE.graph_config.filesystem_bypass_allowed is True
-    assert LangGraphConfig.from_yaml(leaf).filesystem_bypass_allowed is True
+    assert _load(leaf).filesystem_bypass_allowed is True
 
 
 def test_host_save_cannot_authorize_agent_only_settings(leaf):
     _edit(leaf, bypass_allowed=False)
-    LangGraphConfig.from_yaml(leaf)
+    _load(leaf)
     _edit(leaf, bypass_allowed=True)
     ok, messages = agent_init._apply_settings_changes(config={"filesystem": {"bypass_allowed": True}}, layer="host")
     assert ok, messages
@@ -150,9 +155,9 @@ def test_host_save_cannot_authorize_agent_only_settings(leaf):
 
 def test_first_load_of_missing_instance_config_protects_app_defaults(leaf):
     leaf.unlink()
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is True
+    assert _load(leaf).filesystem_run_requires_approval is True
     leaf.write_text("filesystem: {run_requires_approval: false}\n", encoding="utf-8")
-    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is True
+    assert _load(leaf).filesystem_run_requires_approval is True
 
 
 def test_config_explain_remains_read_only_and_reports_effective_approval(leaf):
@@ -161,7 +166,23 @@ def test_config_explain_remains_read_only_and_reports_effective_approval(leaf):
 
     build_config_explain()
     assert not baseline_path(leaf).exists()
-    LangGraphConfig.from_yaml(leaf)
+    _load(leaf)
     _edit(leaf, run_requires_approval=False)
     cascade = {item["key"]: item["value"] for item in build_config_explain()["cascade"]}
     assert cascade["filesystem.run_requires_approval"] is True
+
+
+def test_plain_load_is_read_only_and_server_seed_failure_is_not_fatal(leaf, monkeypatch, caplog):
+    from graph import approval_baseline
+
+    _edit(leaf, run_requires_approval=True)
+    assert LangGraphConfig.from_yaml(leaf).filesystem_run_requires_approval is True
+    assert not approval_baseline.baseline_path(leaf).exists()
+
+    def unwritable(*_args, **_kwargs):
+        raise PermissionError("read-only config dir")
+
+    monkeypatch.setattr(approval_baseline, "atomic_write", unwritable)
+    assert _load(leaf).filesystem_run_requires_approval is True
+    assert not approval_baseline.baseline_path(leaf).exists()
+    assert any("Could not create approval baseline" in m for m in caplog.messages)

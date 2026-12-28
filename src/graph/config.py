@@ -2492,7 +2492,7 @@ class LangGraphConfig:
         return projects
 
     @classmethod
-    def from_yaml(cls, path: str | Path, *, seed_approval_baseline: bool = True) -> "LangGraphConfig":
+    def from_yaml(cls, path: str | Path, *, seed_approval_baseline: bool = False) -> "LangGraphConfig":
         """Load config via the App→Host→Agent cascade (ADR 0047).
 
         Reads the **agent** (leaf) YAML at ``path`` and overlays it on the box-shared
@@ -2501,8 +2501,9 @@ class LangGraphConfig:
         dataclass defaults filled in by :meth:`from_dict`. With NO host file the merge
         collapses to the agent doc alone — byte-identical to the pre-cascade parse
         (zero-migration). Secrets stay leaf-only (sibling ``secrets.yaml``).
-        Read-only diagnostics may skip creating a missing approval baseline.
-        Existing baselines are always enforced.
+        Loading is read-only by default. Only the server's own startup and reload
+        pass ``seed_approval_baseline=True`` to create a missing approval baseline
+        (#6071); an existing baseline is always enforced.
         """
         from graph.approval_baseline import seed_if_missing
 

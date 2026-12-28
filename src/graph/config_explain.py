@@ -54,7 +54,7 @@ def _build_cascade(config: Any = None) -> list[dict]:
 
     cfg_yaml = config_yaml_path()
     if config is None:
-        config = LangGraphConfig.from_yaml(cfg_yaml, seed_approval_baseline=False)
+        config = LangGraphConfig.from_yaml(cfg_yaml)
     # Per-layer provenance (ADR 0047), exactly as /api/settings/schema reads it: the
     # raw agent leaf doc + the host-key-filtered Host layer drive build_schema's
     # `source` stamp. No gateway probe (model_options=None) — explain stays offline.
