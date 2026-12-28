@@ -278,7 +278,7 @@ async def test_output_truncation(tmp_path, monkeypatch):
     # Overflow now spills the FULL stdout to a scratch file and returns the head
     # plus a marker naming it (#3701); redirect the store to tmp so the test is
     # self-contained. The spill-failure fallback path (legacy marker) and the full
-    # spill contract are covered in tests/test_execute_code_spill_3701.py.
+    # spill contract are covered in tests/test_execute_code_spill.py.
     def _fake_store(subdir="", *, plugin_id):
         d = tmp_path / plugin_id / subdir
         d.mkdir(parents=True, exist_ok=True)
