@@ -1,5 +1,15 @@
 [
   {
+    "version": "v0.275.0",
+    "date": "2026-12-28",
+    "changes": [
+      "Browser approval cards can be allowed for the whole chat (#6088).",
+      "The agent can open the Browser panel for you (#6089).",
+      "The agent can tell which model is serving a chat (#6091).",
+      "Claude 5 models are no longer cut off while they are still thinking (#6090)."
+    ]
+  },
+  {
     "version": "v0.274.3",
     "date": "2026-12-25",
     "changes": [
