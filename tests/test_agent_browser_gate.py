@@ -344,7 +344,7 @@ def test_allow_for_this_chat_is_scoped_to_chat_and_category(monkeypatch):
 
     import langgraph.types as lgt
     monkeypatch.setattr(gate, "_CHAT_ALLOWED", set())
-    where = {"key": "T|tools:1"}
+    where = {"key": "T|tools:1", "chat": "chat-a"}
     monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", where["key"]))
     cards = []
     answer = {"v": "approve"}
@@ -352,7 +352,8 @@ def test_allow_for_this_chat_is_scoped_to_chat_and_category(monkeypatch):
 
     def asked(decision=None):
         before = len(cards)
-        assert gate.ask(decision or _decision(), {}, tool="browser_click") is None
+        state = {"session_id": where["chat"]}
+        assert gate.ask(decision or _decision(), state, tool="browser_click") is None
         return len(cards) > before
 
     assert asked() and asked()  # a plain Allow is once
@@ -366,8 +367,10 @@ def test_allow_for_this_chat_is_scoped_to_chat_and_category(monkeypatch):
     assert asked(dataclasses.replace(_decision(), category="upload"))
     assert asked(dataclasses.replace(_decision(), by="careercoach"))  # a plugin policy's own card
     assert [o["value"] for o in cards[-1]["options"]] == ["approve", "deny"]
-    where["key"] = "OTHER|tools:3"
+    where["chat"] = "chat-b"  # another chat, even on a checkpoint thread the two share
     assert asked()
+    where["chat"] = ""  # no chat to scope to: no standing yes offered
+    assert asked() and [o["value"] for o in cards[-1]["options"]] == ["approve", "deny"]
 
 
 def test_allow_for_this_chat_on_a_changed_page_grants_nothing(monkeypatch):
@@ -376,7 +379,7 @@ def test_allow_for_this_chat_on_a_changed_page_grants_nothing(monkeypatch):
     monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", "T|tools:9"))
     monkeypatch.setattr(lgt, "interrupt", lambda card: gate.ALLOW_CHAT)
     monkeypatch.setitem(gate._PENDING, "T|tools:9", ("something else", 1e12))
-    assert "the page changed" in gate.ask(_decision(), {}, tool="browser_click")
+    assert "the page changed" in gate.ask(_decision(), {"session_id": "c"}, tool="browser_click")
     assert not gate._CHAT_ALLOWED
 
 

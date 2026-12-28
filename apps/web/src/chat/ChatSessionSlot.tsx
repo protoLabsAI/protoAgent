@@ -2347,7 +2347,7 @@ export function ChatSessionSlot({
                 <button
                   type="button"
                   className="composer-bypass-toggle"
-                  title="Bypass permissions is ON for this tab — run_command runs WITHOUT approval. Click to turn it off."
+                  title="Bypass permissions is ON for this tab — run_command and browser actions run WITHOUT approval. Click to turn it off."
                   onClick={() => chatStore.setSessionBypassPermissions(session.id, false)}
                 >
                   <Badge status="warning">bypass on</Badge>

@@ -610,7 +610,7 @@ registerSlashCommand({
 
 registerSlashCommand({
   name: "bypass",
-  description: "DANGER: auto-approve tool permissions (run_command) for this tab",
+  description: "DANGER: auto-approve tool permissions (run_command, browser actions) for this tab",
   usage: "/bypass on|off",
   run: (ctx) => {
     if (!ctx.sessionId) return false;
@@ -621,8 +621,8 @@ registerSlashCommand({
     chatStore.setSessionBypassPermissions(ctx.sessionId, next);
     ctx.noteToThread(
       next
-        ? "**Bypass permissions ON** for this tab — `run_command` and browser actions run **without approval** until you turn it off with `/bypass off`. (A host can forbid this entirely via `filesystem.bypass_allowed: false`.)"
-        : "Bypass permissions **off** — tool approvals will prompt again.",
+        ? "**Bypass permissions ON** for this tab — `run_command` and browser actions run **without approval** until you turn it off with `/bypass off`. A plugin's own approval rule can still ask. (A host can forbid this entirely via `filesystem.bypass_allowed: false`.)"
+        : "Bypass permissions **off** — tool approvals will prompt again. Browser actions you allowed for this chat stay allowed.",
       { tone: next ? "warning" : "info" },
     );
     ctx.focusComposer();

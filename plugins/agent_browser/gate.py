@@ -30,7 +30,7 @@ So the gate lives here, in core, and decides on what the action will actually hi
   delegated subagent (a nested graph), or a turn that isn't an operator chat turn (scheduled,
   inbox, A2A, …) — the action is refused at once rather than parked on a card no one will see.
 * **Standing yes**: the card's "Allow for this chat" (:data:`ALLOW_CHAT`) skips the same category
-  for that chat until the server restarts, and a ``/bypass`` turn skips the gate as it does
+  for that chat until the server restarts or the plugin updates, and a ``/bypass`` turn skips the gate as it does
   ``run_command``'s. Neither skips a card a plugin policy asked for.
 * **Plugin policies** (:func:`add_policy`, also offered as the ``agent_browser.add_gate_policy``
   service): a callback sees each resolved action + core's verdict and may allow, ask or deny it.
@@ -687,7 +687,8 @@ def denied_by_policy(desc: str, reason: str) -> str:
     return f"Error: {text}" + (f" ({desc})" if desc and desc not in text else "")
 
 
-def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url: str = "") -> dict:
+def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url: str = "",
+                  chat_allow: bool = True) -> dict:
     titles = {SUBMIT: "Let the agent submit this?", EVAL: "Let the agent run JavaScript in the page?",
               UPLOAD: "Let the agent upload this file?", DOWNLOAD: "Let the agent download this file?"}
     lines = [f"Tool: {tool}" + (f" {selector}" if selector else "")]
@@ -697,7 +698,7 @@ def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url
         lines.append(f"Why you're being asked: {decision.reason}"
                      + (f" (gate: {decision.category})" if decision.category else ""))
     options = [{"label": "Allow", "value": "approve", "primary": True}]
-    if decision.by == "core":  # a plugin policy's card has no standing yes
+    if decision.by == "core" and chat_allow:  # a plugin policy's card has no standing yes
         options.append({"label": "Allow for this chat", "value": ALLOW_CHAT})
         lines.append("To stop being asked in every chat: Settings ▸ Plugins ▸ Agent Browser ▸ Confirm actions")
     options.append({"label": "Don't allow", "value": "deny"})
@@ -721,7 +722,8 @@ def approval_card(decision: Decision, *, tool: str, selector: str = "", page_url
 _PENDING: dict[str, tuple[str, float]] = {}
 _PENDING_LOCK = threading.Lock()
 _PENDING_TTL_S = 6 * 3600.0
-# Standing "Allow for this chat" answers: (chat thread, category). In memory, so a restart asks again.
+# Standing "Allow for this chat" answers: (chat session id, category). Never the checkpoint thread,
+# which a plugin's resolver may share between chats. In memory: a restart or plugin update asks again.
 _CHAT_ALLOWED: set[tuple[str, str]] = set()
 
 
@@ -735,10 +737,11 @@ def ask(decision: Decision, state, *, tool: str, selector: str = "", page_url: s
     if not can:
         log.info("[agent_browser] gate refused (%s): %s", why, decision.description)
         return refusal(decision.description, why, decision.category)
-    grant = (key.rsplit("|", 1)[0], decision.category)
+    chat = str(state.get("session_id") or "") if isinstance(state, dict) else ""
+    grant = (chat, decision.category)
     now = time.monotonic()
     with _PENDING_LOCK:
-        if decision.by == "core" and grant in _CHAT_ALLOWED:
+        if decision.by == "core" and chat and grant in _CHAT_ALLOWED:
             _PENDING.pop(key, None)
             log.warning("[agent_browser] gate: allowed for this chat (no card): %s", decision.description)
             return None
@@ -747,7 +750,7 @@ def ask(decision: Decision, state, *, tool: str, selector: str = "", page_url: s
         shown = _PENDING.setdefault(key, (decision.description, now))[0]
     from langgraph.types import interrupt
 
-    answer = interrupt(approval_card(decision, tool=tool, selector=selector, page_url=page_url))
+    answer = interrupt(approval_card(decision, tool=tool, selector=selector, page_url=page_url, chat_allow=bool(chat)))
     with _PENDING_LOCK:
         _PENDING.pop(key, None)
     if isinstance(answer, str) and answer.strip().startswith(_NO_OPERATOR_PREFIX):
@@ -759,7 +762,7 @@ def ask(decision: Decision, state, *, tool: str, selector: str = "", page_url: s
         return (f"Error: the page changed while the approval card was open — you approved “{shown}”, but the "
                 f"target is now “{decision.description}”. Nothing was done. Take a fresh browser_snapshot and "
                 f"try again; the operator will be asked again.")
-    if decision.by == "core" and _answer_word(answer) == ALLOW_CHAT:
+    if decision.by == "core" and chat and _answer_word(answer) == ALLOW_CHAT:
         with _PENDING_LOCK:
             _CHAT_ALLOWED.add(grant)
     log.warning("[agent_browser] gate: operator APPROVED: %s", decision.description)

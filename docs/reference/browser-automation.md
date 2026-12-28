@@ -305,7 +305,7 @@ navigation or a query: a job board's *Apply* / *Apply now* (which opens the appl
 When a gated action comes up, the chat shows an approval card in plain words — *Submit the form
 on boards.greenhouse.io — button “Submit application”* — with **Allow** / **Allow for this
 chat** / **Don't allow**. Allow runs the action once. Allow for this chat also stops asking
-about that category (such as `submit`) in this chat until the server restarts. Don't allow returns an error that tells the agent not to retry.
+about that category (such as `submit`) in this chat until the server restarts or the plugin is updated. Don't allow returns an error that tells the agent not to retry.
 If the page changes while the card is open, so the target is no longer what you approved,
 nothing happens and the agent has to ask again.
 
