@@ -15,6 +15,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.275.0] - 2026-12-28
+
+### Added
+- **Browser approval cards can be allowed for the whole chat (#6088).** The card now offers
+  *Allow for this chat*, which stops asking about that kind of action (such as submitting a
+  form) in that chat until the server restarts or the plugin is updated. `/bypass on` now covers browser actions as well
+  as `run_command`, and the card names the setting that turns approvals off everywhere. A card
+  that a plugin's own policy asked for is still always shown.
+
+- **The agent can open the Browser panel for you (#6089).** Its browser runs out of sight, so when it
+  said "finish this in the open browser" there was nothing on screen. A new `browser_show` tool
+  brings the console's Browser panel up on the agent's live page, with everything it filled in
+  still there. The agent is told to use it when you ask to see the browser, or when a CAPTCHA,
+  sign-in or final Submit needs you.
+
+- **The agent can tell which model is serving a chat (#6091).** Asked "which model are you?" in a chat
+  with its own model pick, the agent read the instance default and answered wrongly.
+  `show_config(section="model.effective")` now returns the default, this chat's pick and
+  effort, the model serving the turn, and the name the provider reported. (#5985)
+
+### Fixed
+- **Claude 5 models are no longer cut off while they are still thinking (#6090).** With no thinking or
+  effort setting, these models think without sending anything, so a long think looked like a
+  stalled connection and was aborted after `model.request_timeout` (120 seconds by default).
+  protoAgent now asks for the thinking summary, which keeps the stream active and shows the
+  reasoning in chat. It doesn't change how much Claude thinks or what it costs. (#6017)
+
 ## [0.274.3] - 2026-12-25
 
 ### Fixed
