@@ -1129,9 +1129,11 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
     ),
     (
         "filesystem.run_requires_approval", "Require approval per command",
-        "Ask for your approval before running each shell command. Turn this off only in a hardened container "
-        "or a trusted autonomous deployment.",
-        "Applies to run_command; approval is human-in-the-loop (HITL).",
+        "Ask for your approval before running each shell command or Python script. Scripts run as the server "
+        "user and can do anything a shell command can, so turning this off removes the check for both. Turn "
+        "this off only in a hardened container or a trusted autonomous deployment.",
+        "Applies to run_command and execute_code. Without it, execute_code can get around shell approval. "
+        "Approval is human-in-the-loop (HITL).",
     ),
     (
         "filesystem.write_requires_approval", "Ask before changing existing files",

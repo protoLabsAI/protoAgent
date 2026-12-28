@@ -1382,9 +1382,11 @@ FIELDS: list[Field] = [
         "Require approval per command",
         "bool",
         "Filesystem",
-        "Ask for your approval before running each shell command. Turn this off only in a hardened container or "
-        "a trusted autonomous deployment.",
-        info="Applies to run_command; approval is human-in-the-loop (HITL).",
+        "Ask for your approval before running each shell command or Python script. Scripts run as the server "
+        "user and can do anything a shell command can, so turning this off removes the check for both. Turn "
+        "this off only in a hardened container or a trusted autonomous deployment.",
+        info="Applies to run_command and execute_code. Without it, execute_code can get around shell approval. "
+        "Approval is human-in-the-loop (HITL).",
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
