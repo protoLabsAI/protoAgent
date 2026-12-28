@@ -1020,3 +1020,51 @@ def test_plugin_values_never_leak_when_schema_discovery_fails(monkeypatch):
     assert json.loads(out)["careercoach"] == {"api_key": _REDACTED, "passphrase": _REDACTED, "unset": ""}
     assert "SEEKRIT" not in out
     assert "SEEKRIT" not in show.invoke({})
+
+
+# ── model.effective: which model serves this conversation (#5985) ─────────────
+
+
+def _effective(state):
+    cfg = LangGraphConfig(model_name="default-model")
+    # What ToolNode does: the state goes in beside the model's own arguments.
+    out = build_config_tools(cfg)[0].invoke({"section": "model.effective", "state": state})
+    return json.loads(out)["model.effective"]
+
+
+def test_effective_model_reports_the_chats_override_not_the_default():
+    from langchain_core.messages import AIMessage
+
+    reply = AIMessage(content="", response_metadata={"model_name": "qwen-4"})
+    got = _effective({"model": "protolabs/smart", "reasoning_effort": "high", "messages": [reply]})
+    assert got == {
+        "default": "default-model",
+        "thread_override": "protolabs/smart",
+        "reasoning_effort": "high",
+        "serving": "protolabs/smart",
+        "provider_reported": "qwen-4",
+    }
+
+
+def test_effective_model_without_an_override_is_the_default():
+    got = _effective({"model": "", "messages": []})
+    assert got["thread_override"] is None and got["serving"] == got["default"] == "default-model"
+
+
+def test_effective_model_when_an_inherited_pick_fell_back():
+    from graph.subagent_model import inherited_pick_scope
+
+    with inherited_pick_scope("picked") as pick:
+        assert _effective({"model": "picked"})["serving"] == "picked"
+        pick.fell_back = True
+        assert _effective({"model": "picked"})["serving"] == "default-model"
+
+
+def test_effective_model_in_a_subagent_does_not_claim_the_default():
+    got = _effective({"subagent_fence": ["x"]})
+    assert got["serving"] is None and "subagent" in got["note"]
+
+
+def test_injected_state_is_not_an_argument_the_model_sees():
+    tool = build_config_tools(LangGraphConfig())[0]
+    assert set(tool.tool_call_schema.model_json_schema()["properties"]) == {"section", "offset", "limit"}

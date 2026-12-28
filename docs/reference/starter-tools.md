@@ -1062,6 +1062,10 @@ addressable. An unknown top-level section returns the available names plus a nea
 suggestion; an unknown dotted path names the missing segment and the keys available at the
 last resolved object.
 
+`section="model.effective"` answers "which model are you?" for the current chat: the instance
+`default`, this chat's own pick (`thread_override`) and `reasoning_effort`, the model `serving`
+the turn, and the name the provider gave for its last reply (`provider_reported`).
+
 Selected dicts, lists, and oversized strings can be paged with `offset` and `limit`. Dict
 pages use sorted keys, so repeated calls reconstruct the same value deterministically. Paged
 responses are JSON envelopes with `section`, `pagination` (`offset`, actual `limit`,
