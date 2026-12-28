@@ -689,3 +689,20 @@ async def test_browser_show_with_no_page_open(cli, monkeypatch):
                         lambda argv, **kw: _Proc(argv, lambda a, s: ("about:blank", 0), cli[0]))
     show = {t.name: t for t in tools.get_browser_tools({}, navigate=navigations.append)}["browser_show"]
     assert "browser_open first" in await show.ainvoke({}) and navigations == []
+
+
+async def test_a_wall_names_browser_show_only_to_a_caller_that_can_use_it(cli, monkeypatch):
+    wall = tools.walls.Wall("captcha", PAGE)
+    monkeypatch.setattr(tools.walls, "check", lambda *a, **k: wall)
+    monkeypatch.setattr(tools, "_WALL_RECHECKS", 0)
+
+    async def opened(can, **kw):
+        monkeypatch.setattr(gate, "interrupt_context", lambda state: (can, "" if can else "subagent", ""))
+        found = {t.name: t for t in tools.get_browser_tools({}, **kw)}
+        out = await found["browser_open"].ainvoke({"url": PAGE})
+        assert out.startswith("Error: blocked by") and "console Browser panel" in out
+        return "browser_show" in out
+
+    assert await opened(True, navigate=lambda view: None)
+    assert not await opened(False, navigate=lambda view: None)
+    assert not await opened(True)

@@ -498,6 +498,15 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             return await _ab(boundaries.FLAG, *args, stdin=stdin, truncate=truncate)
         return await _ab(*args, stdin=stdin, truncate=truncate)
 
+    def _wall_message(wall) -> str:
+        """The wall's handoff, plus how to open the panel for a caller that can (browser_show's
+        own conditions); a subagent, an unattended turn or a per-chat browser isn't told to."""
+        text = walls.message(wall)
+        if (navigate is not None and "Browser panel" in text and _session_key() == _shared_session_name()
+                and gate.interrupt_context(_CALL_STATE.get())[0]):
+            text += " Call browser_show to open that panel for them."
+        return text
+
     async def _wall_check(opened: str, url: str) -> str:
         """Post-process a ``browser_open`` result: a bot check / block page / sign-in wall that
         answered instead of the site becomes an ``Error: blocked by …`` handoff (walls.py). A
@@ -507,7 +516,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             return opened
         if opened.startswith("Error:"):
             wall = walls.classify_failure(opened, url)
-            return walls.message(wall) if wall else opened
+            return _wall_message(wall) if wall else opened
         for attempt in range(_WALL_RECHECKS + 1):
             probe = walls.parse_probe(await _ab("eval", "--stdin", stdin=walls.PROBE_JS))
             if probe is None:
@@ -516,7 +525,7 @@ def get_browser_tools(cfg: dict | None, refresh_gaps=None, *, start_gap: bool = 
             if wall is None:
                 return opened if attempt == 0 else f"✓ {probe.get('title') or ''}\n  {probe.get('url') or url}"
             if not wall.transient or attempt == _WALL_RECHECKS:
-                return walls.message(wall)
+                return _wall_message(wall)
             await asyncio.sleep(_WALL_RECHECK_S)
         return opened  # unreachable: the loop always returns
 
