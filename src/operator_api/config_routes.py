@@ -1029,9 +1029,8 @@ def register_config_routes(app) -> None:
                 slot_models = await asyncio.to_thread(qualified_model_options, STATE.graph_config)
             except Exception:  # noqa: BLE001 — the settings surface must still render
                 log.debug("[settings] cross-provider model options unavailable", exc_info=True)
-        # Per-layer provenance (ADR 0047): the raw agent leaf doc + the filtered Host
-        # layer let build_schema report each field's `source` (agent/host/default) so
-        # the UI can badge inherited-vs-overridden.
+        # build_schema uses these layers for provenance (ADR 0047) unless the
+        # running config records that the approval baseline supplied the value.
         _cfg_yaml = config_yaml_path()
         agent_doc = load_yaml_doc(_cfg_yaml) if _cfg_yaml.exists() else {}
         host_doc = _load_host_layer()
