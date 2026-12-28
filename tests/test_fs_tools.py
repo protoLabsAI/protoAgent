@@ -28,6 +28,7 @@ class _Cfg:
     filesystem_allow_run: bool = False
     filesystem_run_requires_approval: bool = True
     filesystem_bypass_allowed: bool = True
+    filesystem_write_requires_approval: bool = False
     filesystem_projects: list = field(default_factory=list)
     tools_memoize_reads_enabled: bool = False
     filesystem_run_command_env_passthrough: list = field(default_factory=list)
@@ -2482,3 +2483,169 @@ def test_run_command_compaction_tolerates_old_config_objects(workspace, spill_di
     t = _tools(_OldCfg(filesystem_projects=[{"name": "a", "path": str(a)}]))
     out = asyncio.run(t["run_command"].ainvoke({"project": "a", "command": cmd}))
     assert "starting" in out and "\x1b[" in out  # short output: unchanged
+
+
+# ── write_requires_approval (#6070) ───────────────────────────────────────────
+
+
+def _write_gated_tools(a, gated=True):
+    return _tools(
+        _Cfg(
+            filesystem_write_requires_approval=gated,
+            filesystem_projects=[{"name": "a", "path": str(a), "write": True}],
+        )
+    )
+
+
+def _record_interrupt(monkeypatch, answer):
+    import langgraph.types
+
+    seen: list[dict] = []
+
+    def fake(payload):
+        seen.append(payload)
+        return answer
+
+    monkeypatch.setattr(langgraph.types, "interrupt", fake)
+    return seen
+
+
+def _no_interrupt(monkeypatch):
+    import langgraph.types
+
+    def fake(payload):
+        raise AssertionError(f"unexpected approval card: {payload}")
+
+    monkeypatch.setattr(langgraph.types, "interrupt", fake)
+
+
+def test_write_file_overwrite_asks_and_decline_keeps_content(workspace, monkeypatch):
+    _, a, _ = workspace
+    seen = _record_interrupt(monkeypatch, "denied")
+    t = _write_gated_tools(a)
+    out = t["write_file"].invoke({"project": "a", "path": "README.md", "content": ""})
+    assert len(seen) == 1
+    assert seen[0]["kind"] == "approval"
+    assert seen[0]["detail"] == "README.md" and seen[0]["project"] == "a"
+    assert "declined by the operator" in out and "Do not retry" in out
+    assert (a / "README.md").read_text() == "# A"
+
+
+def test_write_file_overwrite_approved_writes(workspace, monkeypatch):
+    _, a, _ = workspace
+    seen = _record_interrupt(monkeypatch, "approve")
+    out = _write_gated_tools(a)["write_file"].invoke({"project": "a", "path": "README.md", "content": "new"})
+    assert len(seen) == 1
+    assert out.startswith("Overwrote README.md")
+    assert (a / "README.md").read_text() == "new"
+
+
+def test_write_file_new_path_never_asks(workspace, monkeypatch):
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    out = _write_gated_tools(a)["write_file"].invoke({"project": "a", "path": "sub/new.txt", "content": "hi"})
+    assert out.startswith("Created sub/new.txt")
+    assert (a / "sub" / "new.txt").read_text() == "hi"
+
+
+def test_edit_file_asks_decline_keeps_file(workspace, monkeypatch):
+    _, a, _ = workspace
+    seen = _record_interrupt(monkeypatch, "denied")
+    out = _write_gated_tools(a)["edit_file"].invoke({"project": "a", "path": "README.md", "old": "# A", "new": "# B"})
+    assert len(seen) == 1 and seen[0]["kind"] == "approval"
+    assert "declined by the operator" in out
+    assert (a / "README.md").read_text() == "# A"
+
+
+def test_edit_file_approved_applies(workspace, monkeypatch):
+    _, a, _ = workspace
+    seen = _record_interrupt(monkeypatch, {"approved": True})
+    out = _write_gated_tools(a)["edit_file"].invoke({"project": "a", "path": "README.md", "old": "# A", "new": "# B"})
+    assert len(seen) == 1
+    assert out == "Edited README.md."
+    assert (a / "README.md").read_text() == "# B"
+
+
+def test_edit_file_reapplies_on_text_changed_during_pause(workspace, monkeypatch):
+    """A change made while the card is open is kept: the edit re-reads under the lock after
+    approval, and an `old` that no longer matches returns the normal error."""
+    import langgraph.types
+
+    _, a, _ = workspace
+    readme = a / "README.md"
+    readme.write_text("# A\n# Z")
+
+    def fake(payload):
+        readme.write_text("# A changed\n# Z")
+        return "approve"
+
+    monkeypatch.setattr(langgraph.types, "interrupt", fake)
+    t = _write_gated_tools(a)
+    out = t["edit_file"].invoke({"project": "a", "path": "README.md", "old": "# Z", "new": "# Y"})
+    assert out == "Edited README.md."
+    assert readme.read_text() == "# A changed\n# Y"
+
+    def fake_gone(payload):
+        readme.write_text("rewritten")
+        return "approve"
+
+    monkeypatch.setattr(langgraph.types, "interrupt", fake_gone)
+    out = t["edit_file"].invoke({"project": "a", "path": "README.md", "old": "# Y", "new": "# X"})
+    assert out == "Error: `old` not found in README.md."
+    assert readme.read_text() == "rewritten"
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ({"old": "nope", "new": "x"}, "Error: `old` not found in README.md."),
+        ({"old": "# A", "new": "# A"}, "Error: `old` and `new` are identical — nothing to change."),
+        ({"old": "", "new": ""}, "Error: pass old/new or a non-empty edits list."),
+        ({"edits": [{"old": "nope", "new": "x"}]}, "Error: edit 1 of 1: old=nope… not found"),
+    ],
+)
+def test_edit_file_errors_never_ask(workspace, monkeypatch, args, expected):
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    out = _write_gated_tools(a)["edit_file"].invoke({"project": "a", "path": "README.md", **args})
+    assert out == expected
+    assert (a / "README.md").read_text() == "# A"
+
+
+def test_edit_file_missing_file_never_asks(workspace, monkeypatch):
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    out = _write_gated_tools(a)["edit_file"].invoke({"project": "a", "path": "gone.md", "old": "a", "new": "b"})
+    assert out == "Error: no such file: gone.md"
+
+
+def test_write_and_edit_do_not_ask_when_setting_off(workspace, monkeypatch):
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    t = _write_gated_tools(a, gated=False)
+    assert t["write_file"].invoke({"project": "a", "path": "README.md", "content": "x"}).startswith("Overwrote")
+    assert t["edit_file"].invoke({"project": "a", "path": "README.md", "old": "x", "new": "y"}) == "Edited README.md."
+    assert (a / "README.md").read_text() == "y"
+
+
+def test_write_gate_skipped_under_bypass(workspace, monkeypatch):
+    from graph.middleware.request_context import request_metadata_scope
+
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    t = _write_gated_tools(a)
+    with request_metadata_scope({"bypass_permissions": True}):
+        out = t["edit_file"].invoke({"project": "a", "path": "README.md", "old": "# A", "new": "# B"})
+    assert out == "Edited README.md."
+
+
+def test_write_gate_refuses_a_caller_that_cannot_approve(workspace, monkeypatch):
+    from graph.middleware.request_context import request_metadata_scope
+
+    _, a, _ = workspace
+    _no_interrupt(monkeypatch)
+    t = _write_gated_tools(a)
+    with request_metadata_scope({"bypass_permissions": True}, may_approve=False):
+        out = t["write_file"].invoke({"project": "a", "path": "README.md", "content": ""})
+    assert "this caller can't give it" in out
+    assert (a / "README.md").read_text() == "# A"
