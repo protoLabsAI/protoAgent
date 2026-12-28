@@ -363,22 +363,24 @@ def test_filesystem_and_tools_sections_surfaced_under_capabilities():
     assert section_cat["Filesystem"] == "Capabilities"
     assert section_cat["Tools"] == "Capabilities"
 
-    for key in (
-        "filesystem.enabled",
-        "filesystem.allow_run",
-        "filesystem.run_requires_approval",
-        "filesystem.bypass_allowed",
+    for key, default in (
+        ("filesystem.enabled", True),
+        ("filesystem.allow_run", True),
+        ("filesystem.run_requires_approval", True),
+        ("filesystem.write_requires_approval", False),
+        ("filesystem.bypass_allowed", True),
     ):
         f = by_key[key]
         assert f["type"] == "bool" and f["section"] == "Filesystem"
         assert f["restart"] is False  # a settings save rebuilds the graph
         assert f["scope"] == "agent"  # per-agent kill switch, not box-wide
-        assert f["default"] is True  # matches the shipped LangGraphConfig defaults
+        assert f["default"] is default
 
     # The gates cascade in the UI: allow_run hides under enabled, approval under
     # allow_run, bypass under approval (truthy depends_on, #963).
     assert by_key["filesystem.allow_run"]["depends_on"] == {"key": "filesystem.enabled"}
     assert by_key["filesystem.run_requires_approval"]["depends_on"] == {"key": "filesystem.allow_run"}
+    assert by_key["filesystem.write_requires_approval"]["depends_on"] == {"key": "filesystem.enabled"}
     assert by_key["filesystem.bypass_allowed"]["depends_on"] == {"key": "filesystem.run_requires_approval"}
 
     dis = by_key["tools.disabled"]
@@ -1132,6 +1134,12 @@ def test_plugin_spec_info_emitted_only_when_set(monkeypatch):
         "Applies to run_command; approval is human-in-the-loop (HITL).",
     ),
     (
+        "filesystem.write_requires_approval", "Ask before changing existing files",
+        "Ask for your approval before the agent replaces or edits an existing file. "
+        "The agent never asks for approval when creating a new file.",
+        "",
+    ),
+    (
         "filesystem.compact_command_output", "Compact command output",
         "Shorten long output from successful shell commands. Remove formatting codes, collapse repeated lines, "
         "and keep the beginning and end. Failed commands are never shortened. Full output is saved to a "
@@ -1480,7 +1488,8 @@ def test_slice_6b_visible_text_has_no_jargon(key):
 
 _SLICE_4A_KEYS = [
     "commons.path", "mcp.scope", "filesystem.enabled", "filesystem.allow_run",
-    "filesystem.run_requires_approval", "filesystem.compact_command_output", "filesystem.editor_command",
+    "filesystem.run_requires_approval", "filesystem.write_requires_approval",
+    "filesystem.compact_command_output", "filesystem.editor_command",
     "filesystem.shell_first", "filesystem.code_pane", "filesystem.editor_handoff",
     "tools.fleet_diagnostics.enabled", "tools.fleet_demo.enabled", "tools.fleet_demo.max_live",
     "tools.fleet_demo.ttl_hours", "onboarding.allow", "tools.disabled", "tools.subagent_only",
@@ -1493,7 +1502,7 @@ def test_tools_and_file_access_visible_text_has_no_tool_names(key):
     """Settings readability 4a — tool names stay in Info, never in the visible label or description."""
     fields = {f["key"]: f for group in build_schema(LangGraphConfig()) for f in group["fields"]}
     shown = f'{fields[key]["label"]} {fields[key]["description"]}'
-    for banned in ("run_command", "fleet_", "open_in_editor", "show_code", "this machine"):
+    for banned in ("run_command", "write_file", "edit_file", "fleet_", "open_in_editor", "show_code", "this machine"):
         assert banned not in shown, (key, banned)
 
 
