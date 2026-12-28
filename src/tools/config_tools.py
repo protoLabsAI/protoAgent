@@ -453,8 +453,10 @@ def _effective_model(config, state: Any) -> dict:
     and effort, and ``serving``, the one the turn was sent to. ``provider_reported`` is the name
     the provider put on the reply that made this call, so a gateway alias or a fallback that
     answered instead shows up there."""
+    from graph.config import model_field_primary
+
     state = state if isinstance(state, dict) else {}
-    default = str(getattr(config, "model_name", "") or "")
+    default = model_field_primary(getattr(config, "model_name", ""))  # a role chain is a list
     pick = str(state.get("model") or "").strip() or None
     effort = str(state.get("reasoning_effort") or "").strip() or None
     serving = pick or default

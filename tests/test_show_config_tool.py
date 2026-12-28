@@ -1051,6 +1051,12 @@ def test_effective_model_without_an_override_is_the_default():
     assert got["thread_override"] is None and got["serving"] == got["default"] == "default-model"
 
 
+def test_effective_model_names_the_first_model_of_a_chain():
+    out = build_config_tools(LangGraphConfig(model_name=["first", "second"]))[0].invoke({"section": "model.effective"})
+    got = json.loads(out)["model.effective"]
+    assert got["default"] == got["serving"] == "first"
+
+
 def test_effective_model_when_an_inherited_pick_fell_back():
     from graph.subagent_model import inherited_pick_scope
 
