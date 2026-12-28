@@ -339,6 +339,71 @@ def test_ask_approve_deny_no_operator_and_changed_page(monkeypatch):
     assert out.startswith("Error: the page changed while the approval card was open")
 
 
+def test_allow_for_this_chat_is_scoped_to_chat_and_category(monkeypatch):
+    import dataclasses
+
+    import langgraph.types as lgt
+    monkeypatch.setattr(gate, "_CHAT_ALLOWED", set())
+    where = {"key": "T|tools:1"}
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", where["key"]))
+    cards = []
+    answer = {"v": "approve"}
+    monkeypatch.setattr(lgt, "interrupt", lambda card: cards.append(card) or answer["v"])
+
+    def asked(decision=None):
+        before = len(cards)
+        assert gate.ask(decision or _decision(), {}, tool="browser_click") is None
+        return len(cards) > before
+
+    assert asked() and asked()  # a plain Allow is once
+    assert [o["value"] for o in cards[-1]["options"]] == ["approve", gate.ALLOW_CHAT, "deny"]
+    assert "Confirm actions" in cards[-1]["detail"]
+    answer["v"] = gate.ALLOW_CHAT
+    assert asked()
+    answer["v"] = "approve"
+    where["key"] = "T|tools:2"
+    assert not asked()  # a later call in the same chat
+    assert asked(dataclasses.replace(_decision(), category="upload"))
+    assert asked(dataclasses.replace(_decision(), by="careercoach"))  # a plugin policy's own card
+    assert [o["value"] for o in cards[-1]["options"]] == ["approve", "deny"]
+    where["key"] = "OTHER|tools:3"
+    assert asked()
+
+
+def test_allow_for_this_chat_on_a_changed_page_grants_nothing(monkeypatch):
+    import langgraph.types as lgt
+    monkeypatch.setattr(gate, "_CHAT_ALLOWED", set())
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (True, "", "T|tools:9"))
+    monkeypatch.setattr(lgt, "interrupt", lambda card: gate.ALLOW_CHAT)
+    monkeypatch.setitem(gate._PENDING, "T|tools:9", ("something else", 1e12))
+    assert "the page changed" in gate.ask(_decision(), {}, tool="browser_click")
+    assert not gate._CHAT_ALLOWED
+
+
+def test_bypass_turn_skips_the_gate_like_run_command(monkeypatch):
+    import dataclasses
+    from types import SimpleNamespace
+
+    from graph.middleware.request_context import request_metadata_scope
+    from runtime.state import STATE
+
+    monkeypatch.setattr(STATE, "graph_config", SimpleNamespace(filesystem_bypass_allowed=True))
+    monkeypatch.setattr(gate, "interrupt_context", lambda state: (False, "unattended", ""))
+
+    def ask(decision=None):
+        return gate.ask(decision or _decision(), {}, tool="browser_click")
+
+    assert ask().startswith("Error: blocked")
+    with request_metadata_scope({"bypass_permissions": True}):
+        assert ask() is None
+        assert ask(dataclasses.replace(_decision(), by="careercoach")).startswith("Error: blocked")
+        STATE.graph_config.filesystem_bypass_allowed = False
+        assert ask().startswith("Error: blocked")
+        STATE.graph_config.filesystem_bypass_allowed = True
+    with request_metadata_scope({"bypass_permissions": True}, may_approve=False):
+        assert ask().startswith("Error: blocked")
+
+
 def test_ask_refuses_where_nobody_can_answer(monkeypatch):
     import langgraph.types as lgt
     monkeypatch.setattr(lgt, "interrupt", lambda card: pytest.fail("must not park a card nobody can answer"))
