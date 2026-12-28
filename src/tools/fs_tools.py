@@ -1257,6 +1257,10 @@ def build_fs_tools(config) -> list:
     # Whether this HOST permits bypass-permissions mode at all (default True). When False, the
     # approval gate is enforced regardless of any caller-supplied bypass metadata.
     bypass_allowed = bool(getattr(config, "filesystem_bypass_allowed", True))
+    # Opt-in write gate (#6070, default off): write_file asks before replacing an existing
+    # file and edit_file asks before it writes. A friction gate like run_command's — the
+    # per-turn /bypass toggle skips it — not the delete floor.
+    write_requires_approval = bool(getattr(config, "filesystem_write_requires_approval", False))
     # Safe-command allowlist (``filesystem.run_auto_approve``): argv-prefix entries whose
     # matching commands skip the approval prompt. Validated HERE — at every graph build,
     # so a settings save (hot reload) re-validates — with unusable entries dropped + warned.
@@ -1685,6 +1689,32 @@ def build_fs_tools(config) -> list:
             + f"\n… (output cap reached after query {shown} of {len(queries)}; narrow the queries or split the call)"
         )
 
+    def _write_gate(project: str, path: str, title: str) -> str | None:
+        """Ask the operator before a gated write (#6070). Returns a decline message for the
+        tool to RETURN, or None to go ahead. Callers must not hold ``_edit_lock`` here, and
+        nothing before this call may have side effects: interrupt() re-runs the tool body
+        on resume."""
+        if not write_requires_approval or (bypass_allowed and _bypass_requested()):
+            return None
+        from graph.middleware.request_context import caller_may_approve
+        from langgraph.types import interrupt
+
+        if not caller_may_approve():
+            log.warning("[fs] %s refused — caller can't approve: %s/%s", title, project, path)
+            return (
+                f"Not written: {path!r} needs the operator's approval, and this caller can't give it. "
+                "Do not retry; say that the operator has to make or approve this change."
+            )
+        decision = interrupt({"kind": "approval", "title": title, "detail": path, "project": project})
+        if not _approved(decision):
+            # RETURN (not raise), same as run_command/delete_file: a decline is the
+            # operator's choice, not a tool error.
+            return (
+                f"Write declined by the operator — not changed: {path!r}. "
+                "Do not retry; wait for the operator's next instruction or ask how to proceed."
+            )
+        return None
+
     @tool
     def write_file(
         project: str, path: str, content: str, state: Annotated[Any, InjectedState] = None,
@@ -1698,6 +1728,12 @@ def build_fs_tools(config) -> list:
         proj = registry.get(project)
         if not proj.write:
             return f"Error: project {project!r} is read-only (write:false)."
+        # Only replacing an existing file asks (#6070); creating a new one never does. Asked
+        # before the mkdir/lock below, so a decline (or the interrupt's re-run) touches nothing.
+        if target.is_file():
+            declined = _write_gate(project, path, "Approve overwriting an existing file?")
+            if declined is not None:
+                return declined
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Same per-path lock as edit_file: unlocked, an edit_file that read the old
@@ -1756,11 +1792,9 @@ def build_fs_tools(config) -> list:
             return f"Error: project {project!r} is read-only (write:false)."
         if not target.is_file():
             return f"Error: no such file: {path}"
-        # Read→check→write is ONE critical section (#3400): a concurrent edit that lands
-        # between the read and the write would be silently overwritten, and both calls
-        # would report success.
-        with _edit_lock(target):
-            text = _read_text_verbatim(target)
+
+        def _apply(text: str) -> tuple[str | None, str | None]:
+            """Apply the edit(s) to ``text`` in memory → (new_text, None) or (None, error)."""
             if pairs is not None:
                 # List form (#5098): every pair is matched against the text as the earlier
                 # pairs left it, all in memory — the file is written once, only if all apply.
@@ -1773,20 +1807,42 @@ def build_fs_tools(config) -> list:
                     if matches != 1:
                         shown = pair_old[:60].replace("\r\n", "⏎").replace("\n", "⏎").replace("\r", "⏎")
                         problem = "not found" if matches == 0 else f"not unique ({matches} matches) — add context"
-                        return f"Error: edit {n} of {total}: old={shown}… {problem}"
+                        return None, f"Error: edit {n} of {total}: old={shown}… {problem}"
                     text = text.replace(needle, replacement, 1)
-            else:
-                needle, replacement = old, new
-                if needle not in text and "\r\n" in text:
-                    # A CRLF file and an LF needle (what a model almost always sends). Match in the
-                    # file's own convention rather than normalizing the file, so a one-line edit
-                    # doesn't rewrite every line ending in it.
-                    needle, replacement = _to_crlf(old), _to_crlf(new)
-                if needle not in text:
-                    return f"Error: `old` not found in {path}."
-                if text.count(needle) > 1:
-                    return f"Error: `old` is not unique in {path} ({text.count(needle)} matches) — add context."
-                text = text.replace(needle, replacement, 1)
+                return text, None
+            needle, replacement = old, new
+            if needle not in text and "\r\n" in text:
+                # A CRLF file and an LF needle (what a model almost always sends). Match in the
+                # file's own convention rather than normalizing the file, so a one-line edit
+                # doesn't rewrite every line ending in it.
+                needle, replacement = _to_crlf(old), _to_crlf(new)
+            if needle not in text:
+                return None, f"Error: `old` not found in {path}."
+            if text.count(needle) > 1:
+                return None, f"Error: `old` is not unique in {path} ({text.count(needle)} matches) — add context."
+            return text.replace(needle, replacement, 1), None
+
+        if write_requires_approval:
+            # #6070: a malformed or non-matching call returns its error with no question, so
+            # match first (read-only, under the lock just for the read), then ask with NO lock
+            # held. The write below re-reads and re-applies inside the lock, so a change made
+            # during the pause is not clobbered.
+            with _edit_lock(target):
+                _, error = _apply(_read_text_verbatim(target))
+            if error is not None:
+                return error
+            declined = _write_gate(project, path, "Approve file edit?")
+            if declined is not None:
+                return declined
+            if not target.is_file():
+                return f"Error: no such file: {path}"
+        # Read→check→write is ONE critical section (#3400): a concurrent edit that lands
+        # between the read and the write would be silently overwritten, and both calls
+        # would report success.
+        with _edit_lock(target):
+            text, error = _apply(_read_text_verbatim(target))
+            if error is not None:
+                return error
             try:
                 with turn_undo.record_write(state, registry, project, path, target, text):
                     _write_text_verbatim(target, text)
