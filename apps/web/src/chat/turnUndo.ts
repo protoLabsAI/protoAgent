@@ -272,7 +272,8 @@ export function mapUndoTurns(
 }
 
 /** Owns the journal query for one session and mirrors it into the store. Renders nothing.
- *  Mounted by the transcript only while the code pane is on (the routes 404 otherwise).
+ *  Mounted by every non-Home transcript; the routes need only the filesystem tools (a 404
+ *  "disabled" when those are off leaves the rows empty, so no block renders).
  *  `settleKey` changes when a turn starts or settles, which refetches the journal (a new
  *  turn's files, and a new message expiring Redo). */
 export function TurnUndoFeed({ sessionId, settleKey }: { sessionId: string; settleKey: string }) {

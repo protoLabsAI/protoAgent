@@ -57,6 +57,11 @@ vi.mock("@tanstack/react-query", async (original) => ({
   useQuery: () => ({ data: { identity: { name: "Gina" } } }),
 }));
 vi.mock("../chat/ComposerModelSelect", () => ({ ComposerModelSelect: () => null }));
+// The transcript's per-turn undo feed (#6070) needs a real QueryClient; this suite stubs useQuery.
+vi.mock("../chat/turnUndo", async (original) => ({
+  ...await original<typeof import("../chat/turnUndo")>(),
+  TurnUndoFeed: () => null,
+}));
 vi.mock("../chat/ChatStatusRail", () => ({ ChatStatusRail: () => null }));
 vi.mock("../chat/LocalTurnControls", () => ({ LocalTurnControls: () => null }));
 vi.mock("../chat/GoalRunStrip", () => ({ GoalRunStrip: () => null }));

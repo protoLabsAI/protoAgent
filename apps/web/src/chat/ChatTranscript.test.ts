@@ -37,6 +37,14 @@ vi.mock("@protolabsai/ui/overlays", () => ({
     ),
 }));
 
+// The per-turn undo journal feed mounts in every non-Home transcript (#6070) and owns a
+// react-query read; these isolation suites render without a QueryClient and assert nothing
+// about undo (TurnResult.test.tsx covers it), so it renders nothing here.
+vi.mock("./turnUndo", async (importActual) => ({
+  ...(await importActual<typeof import("./turnUndo")>()),
+  TurnUndoFeed: () => null,
+}));
+
 vi.mock("./ChatMessageView", () => ({
   ChatMessageView: ({ message }: { message: ChatMessage }) => {
     messageRender(message.id);

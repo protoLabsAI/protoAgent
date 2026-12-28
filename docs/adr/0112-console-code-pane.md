@@ -470,8 +470,9 @@ Journal: `tools/turn_undo.py`; restore: `tools/turn_restore.py`; routes:
   before the write.
 - **Conflicts never name a writer.** The journal can't know who changed a file, so a reason
   says it "changed after the turn" (or "during the turn"), never that the operator did it.
-- **Routes** (behind the code pane toolset, 404 `disabled` when it is off; errors are
-  `{code, reason}`):
+- **Routes** (behind the code pane toolset, 404 `disabled` when it is off — except the
+  journal list, undo and redo, which need only the filesystem tools (`filesystem.enabled`)
+  so per-turn undo works with the pane off (#6070); errors are `{code, reason}`):
   - `GET /api/fs/undo?session=<id>` → `{session, turns}`, newest first, each
     `{turn, at, project, paths, not_undoable, changed_during_turn, captured_during_command, unrecorded, undone_paths, redoable}`.
     `redoable` is true while an unexpired redo record covers the turn.

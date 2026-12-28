@@ -202,13 +202,48 @@ def test_partial_failure_reports_per_file_state(ws, root, monkeypatch):
     assert a.read_bytes() == b"a agent\n" and b.read_bytes() == b"b agent\n"
 
 
-def test_both_routes_404_when_code_pane_is_off(ws, root, monkeypatch):
+def test_undo_list_undo_and_redo_work_with_the_code_pane_off(ws, root, monkeypatch):
+    """#6070: per-turn undo needs only the filesystem tools, not ``filesystem.code_pane``."""
+    a = root / "a"
+    a.write_bytes(b"original\n")
     ws.call("write_file", "a", content="agent\n")
     monkeypatch.setattr(STATE, "graph_config", _cfg(root, pane=False), raising=False)
+
+    listed = ws.get("/api/fs/undo", params={"session": "s"})
+    assert listed.status_code == 200, listed.text
+    assert [(r["turn"], r["paths"]) for r in listed.json()["turns"]] == [("t", ["a"])]
+    done = _undo(ws, turns=["t"])
+    assert done.status_code == 200, done.text
+    assert done.json()["restored"] == ["a"]
+    assert a.read_bytes() == b"original\n"
+    redone = ws.post("/api/fs/undo/redo", json={"session": "s", "turns": ["t"]})
+    assert redone.status_code == 200, redone.text
+    assert redone.json()["restored"] == ["a"]
+    assert a.read_bytes() == b"agent\n"
+
+
+def test_code_pane_routes_still_404_with_the_pane_off(ws, root, monkeypatch):
+    ws.call("write_file", "a", content="agent\n")
+    monkeypatch.setattr(STATE, "graph_config", _cfg(root, pane=False), raising=False)
+    params = {"session": "s", "turn": "t"}
+    for r in (
+        ws.get("/api/fs/undo/preview", params=params),
+        ws.get("/api/fs/undo/variants", params=params),
+        ws.post("/api/fs/undo/variants", json=params),
+    ):
+        assert r.status_code == 404 and r.json()["detail"]["code"] == "disabled", r.text
+
+
+def test_undo_routes_404_when_the_filesystem_tools_are_off(ws, root, monkeypatch):
+    ws.call("write_file", "a", content="agent\n")
+    cfg = _cfg(root)
+    cfg.filesystem_enabled = False
+    monkeypatch.setattr(STATE, "graph_config", cfg, raising=False)
     got = ws.get("/api/fs/undo", params={"session": "s"})
     posted = _undo(ws, turns=["t"])
-    assert got.status_code == posted.status_code == 404
-    assert got.json()["detail"]["code"] == posted.json()["detail"]["code"] == "disabled"
+    redo = ws.post("/api/fs/undo/redo", json={"session": "s", "turns": ["t"]})
+    assert got.status_code == posted.status_code == redo.status_code == 404
+    assert {r.json()["detail"]["code"] for r in (got, posted, redo)} == {"disabled"}
     assert (root / "a").read_text() == "agent\n"
 
 

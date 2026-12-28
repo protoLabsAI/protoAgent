@@ -191,6 +191,16 @@ def register_browse_routes(app) -> None:
         if not code_pane_enabled(getattr(STATE, "graph_config", None)):
             raise _fs_error(404, "disabled", "the code pane is off (filesystem.code_pane)")
 
+    def _require_filesystem() -> None:
+        """404 ``disabled`` unless the filesystem toolset is on (``filesystem.enabled``) — the
+        per-turn undo list/undo/redo routes need only the tools that journal the writes, not
+        the code pane (#6070). Read LIVE per request, like ``_require_code_pane``."""
+        from runtime.state import STATE
+
+        cfg = getattr(STATE, "graph_config", None)
+        if cfg is None or not getattr(cfg, "filesystem_enabled", False):
+            raise _fs_error(404, "disabled", "the filesystem tools are off (filesystem.enabled)")
+
     def _resolve(project: str, path: str):
         """(registry project, resolved target) or raise ValueError — the fs-tool fence."""
         from runtime.state import STATE
@@ -599,7 +609,7 @@ def register_browse_routes(app) -> None:
         changed, which it couldn't record, and what is already undone. Never file content."""
         import asyncio
 
-        _require_code_pane()
+        _require_filesystem()
         if not session.strip():
             raise _fs_error(400, "bad_request", "session is required.")
         return await asyncio.to_thread(_undo_list, session)
@@ -607,7 +617,7 @@ def register_browse_routes(app) -> None:
     async def _restore_request(request: Request, *, redo: bool) -> dict:
         import asyncio
 
-        _require_code_pane()
+        _require_filesystem()
         session, turns, paths = await _undo_body(request)
         _refuse_if_turn_running(session)
         try:

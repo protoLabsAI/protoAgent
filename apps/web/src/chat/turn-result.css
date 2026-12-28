@@ -58,6 +58,12 @@
   white-space: nowrap;
 }
 
+/* Code pane off (#6070): the path is plain text, not a Diff link. */
+.turn-result__files li > .turn-result__path {
+  display: block;
+  font-family: var(--pl-font-mono);
+}
+
 .turn-result__note,
 .turn-result__alert-text {
   margin: 0;
