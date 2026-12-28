@@ -1,0 +1,1 @@
+- **Shell approval settings resist changes outside the console.** Startup and reload keep the last console-approved values when a config edit disables approval, enables bypass, or adds commands that skip approval. Settings warns about the edit on save. Stricter edits still take effect. Refs #6071.

@@ -2492,7 +2492,7 @@ class LangGraphConfig:
         return projects
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> "LangGraphConfig":
+    def from_yaml(cls, path: str | Path, *, seed_approval_baseline: bool = True) -> "LangGraphConfig":
         """Load config via the App→Host→Agent cascade (ADR 0047).
 
         Reads the **agent** (leaf) YAML at ``path`` and overlays it on the box-shared
@@ -2501,14 +2501,23 @@ class LangGraphConfig:
         dataclass defaults filled in by :meth:`from_dict`. With NO host file the merge
         collapses to the agent doc alone — byte-identical to the pre-cascade parse
         (zero-migration). Secrets stay leaf-only (sibling ``secrets.yaml``).
+        Read-only diagnostics may skip creating a missing approval baseline.
+        Existing baselines are always enforced.
         """
+        from graph.approval_baseline import seed_if_missing
+
         p = Path(path)
         merged, secrets, present = _read_config_docs(p)
         if not present:
             # Not a bare `cls()`: that has an EMPTY registry, which every model-routing
             # reader then answers from the legacy floor (#3128). No file and no host
             # layer still means "App defaults", and App defaults imply a registry.
-            return cls.app_defaults()
+            defaults = cls.app_defaults()
+            for key, value in merged.get("filesystem", {}).items():
+                setattr(defaults, f"filesystem_{key}", value)
+            if seed_approval_baseline:
+                seed_if_missing(p, defaults)
+            return defaults
 
         # Parse the candidate BEFORE hydration can mutate the process environment.
         # A rejected plugin/policy document must leave live credentials untouched.
@@ -2520,6 +2529,8 @@ class LangGraphConfig:
             candidate = cls.from_dict(merged, secrets=secrets, config_dir=p.parent)
         except ConfigLoadError as exc:
             raise ConfigLoadError(f"{p}: {exc}") from None
+        if seed_approval_baseline:
+            seed_if_missing(p, candidate)
         _hydrate_external_secrets(merged, secrets)
         # No manager means no changed env defaults and no reason to parse twice.
         if not candidate.secrets_manager_enabled:
@@ -2569,7 +2580,7 @@ class LangGraphConfig:
         locates plugin config (ADR 0019). Both optional so callers/tests can parse a
         bare dict. Behavior is identical to the old inline ``from_yaml`` parse.
         """
-        from graph.config_load import _mapping
+        from graph.config_load import _mapping, shell_approval_settings
 
         data = _mapping(data, "configuration")
         secrets = _mapping(secrets, "secrets.yaml")
@@ -2618,6 +2629,7 @@ class LangGraphConfig:
         runtime = data.get("runtime", {})
         operator = data.get("operator", {})
         filesystem = data.get("filesystem", {}) or {}
+        approvals = shell_approval_settings(filesystem)
         compact_command_output_threshold = filesystem.get(
             "compact_command_output_threshold", cls.filesystem_compact_command_output_threshold
         )
@@ -3089,16 +3101,12 @@ class LangGraphConfig:
             operator_project_dir=str(operator.get("project_dir", "") or ""),
             filesystem_enabled=data.get("filesystem", {}).get("enabled", cls.filesystem_enabled),
             filesystem_allow_run=data.get("filesystem", {}).get("allow_run", _default_filesystem_allow_run()),
-            filesystem_run_requires_approval=data.get("filesystem", {}).get(
-                "run_requires_approval", cls.filesystem_run_requires_approval
-            ),
+            filesystem_run_requires_approval=approvals["run_requires_approval"],
             filesystem_write_requires_approval=filesystem.get(
                 "write_requires_approval", cls.filesystem_write_requires_approval
             ),
-            filesystem_bypass_allowed=data.get("filesystem", {}).get("bypass_allowed", cls.filesystem_bypass_allowed),
-            filesystem_run_auto_approve=[
-                str(x) for x in ((data.get("filesystem", {}) or {}).get("run_auto_approve") or []) if x is not None
-            ],
+            filesystem_bypass_allowed=approvals["bypass_allowed"],
+            filesystem_run_auto_approve=approvals["run_auto_approve"],
             filesystem_run_command_env_passthrough=[
                 str(x).strip()
                 for x in ((data.get("filesystem", {}) or {}).get("run_command_env_passthrough") or [])

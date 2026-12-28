@@ -65,6 +65,17 @@ def _load_secrets_doc(config_dir: Path) -> dict:
     return _read_mapping(config_dir / SECRETS_FILENAME)[0]
 
 
+def shell_approval_settings(filesystem: dict) -> dict:
+    """Resolve the three agent-only settings identically for parsing and saving."""
+    from graph.config import LangGraphConfig
+
+    return {
+        "run_requires_approval": filesystem.get("run_requires_approval", LangGraphConfig.filesystem_run_requires_approval),
+        "bypass_allowed": filesystem.get("bypass_allowed", LangGraphConfig.filesystem_bypass_allowed),
+        "run_auto_approve": [str(x) for x in (filesystem.get("run_auto_approve") or []) if x is not None],
+    }
+
+
 # ``model.name`` and ``model.provider`` are ONE decision, not two independent fields —
 # the same coupling ``settings_schema.MODEL_RESET_GROUP`` already encodes for reset. The
 # cascade merged them per-field, which was survivable while every provider spoke the same
@@ -114,11 +125,15 @@ def _read_config_docs(p: Path) -> tuple[dict, dict, bool]:
     file and no host layer) — ``from_yaml``'s defaults short-circuit."""
     import graph.config as _cfg  # call-time: tests patch graph.config._load_host_layer
 
+    from graph.approval_baseline import enforce
+
     host_layer = _cfg._load_host_layer()
     agent_data, agent_present = _read_mapping(p)
     secrets = _load_secrets_doc(p.parent)
     if not agent_present and not host_layer and not secrets:
-        return {}, {}, False
+        # The missing leaf still inherits app defaults (notably bypass_allowed=True).
+        enforce(p, agent_data)
+        return agent_data, {}, False
 
     # Host is the base; the agent leaf overlays it (agent wins). No host layer ⇒
     # merged is exactly the agent doc — the pre-cascade input, unchanged.
@@ -150,6 +165,7 @@ def _read_config_docs(p: Path) -> tuple[dict, dict, bool]:
     else:
         merged = agent_data
 
+    enforce(p, merged)
     return merged, secrets, True
 
 

@@ -36,6 +36,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from graph import approval_baseline
 from runtime.state import STATE
 from server import _event_bus
 
@@ -245,8 +246,8 @@ def _prune_shadowing_agent_keys(host_only: dict) -> list[str]:
 
 
 def _config_files_to_snapshot() -> list[Path]:
-    """Every file a settings write can touch — the agent leaf, the untracked secrets
-    sibling, and the box-shared host layer. Resolved at call time (each honours an
+    """Every file a settings write can touch — the agent leaf, approval baseline,
+    secrets sibling, and box-shared host layer. Resolved at call time (each honours an
     instance repoint / test monkeypatch). A path that can't resolve is skipped, not fatal:
     the snapshot is a safety net, and half a net still catches the file that changed."""
     import graph.config_io as _cio
@@ -254,6 +255,7 @@ def _config_files_to_snapshot() -> list[Path]:
     out: list[Path] = []
     for resolve in (
         _cio.config_yaml_path,
+        lambda: approval_baseline.baseline_path(_cio.config_yaml_path()),
         _cio.secrets_yaml_path,
         lambda: __import__("infra.paths", fromlist=["host_config_path"]).host_config_path(),
     ):
@@ -267,7 +269,7 @@ def _config_files_to_snapshot() -> list[Path]:
     return out
 
 
-def _snapshot_config_files() -> dict[Path, tuple[bytes, int] | None]:
+def _snapshot_config_files(paths: list[Path] | None = None) -> dict[Path, tuple[bytes, int] | None]:
     """Byte+mode snapshot of the config files, for rolling back a write whose reload fails.
 
     ``None`` records "this file did not exist" so a restore deletes a file the write
@@ -275,7 +277,7 @@ def _snapshot_config_files() -> dict[Path, tuple[bytes, int] | None]:
     secrets file can't silently widen its permissions.
     """
     snaps: dict[Path, tuple[bytes, int] | None] = {}
-    for p in _config_files_to_snapshot():
+    for p in paths if paths is not None else _config_files_to_snapshot():
         try:
             st = p.stat()
             snaps[p] = (p.read_bytes(), st.st_mode)
@@ -368,6 +370,7 @@ def _apply_settings_changes(
     """
     from graph.config_io import (
         apply_updates_to_yaml,
+        config_yaml_path,
         load_yaml_doc,
         save_secrets,
         save_yaml_doc,
@@ -388,11 +391,13 @@ def _apply_settings_changes(
             log.exception("[config] computing the config update failed")
             return False, [f"config update: {e}"]
     # Snapshot BEFORE the first write so a failed reload can undo it (see _ROLLBACK_NOTE).
-    # Only when there's a config write to undo: a pure reload / SOUL-only save has no YAML
-    # change to revert, and SOUL is deliberately outside the rollback — it's authored prose,
-    # and silently reverting an operator's persona edit because a plugin failed to rebuild
-    # would destroy work to fix a mismatch that the persona didn't cause.
-    snaps = _snapshot_config_files() if config is not None else None
+    # A SOUL-only save records the approval baseline too. Keep the operator's authored
+    # prose outside rollback even if a plugin fails to rebuild. Pure reloads write nothing.
+    snaps = None
+    if config is not None:
+        snaps = _snapshot_config_files()
+    elif soul is not None:
+        snaps = _snapshot_config_files([approval_baseline.baseline_path(config_yaml_path())])
 
     def failed_write(reason: str) -> tuple[bool, list[str]]:
         failure = [reason]
@@ -437,14 +442,12 @@ def _apply_settings_changes(
                 return failed_write(f"host config write: {e}")
         else:
             try:
-                import graph.config_io as _cio
-
-                provider_note = _drop_stale_native_provider(config, _cio.config_yaml_path())
+                provider_note = _drop_stale_native_provider(config, config_yaml_path())
                 if provider_note:
                     messages.append(provider_note)
                 main_config, secret_updates = split_secret_updates(config)
                 save_secrets(secret_updates)
-                leaf = _cio.config_yaml_path()  # resolved at call time (honors a repoint)
+                leaf = config_yaml_path()  # resolved at call time (honors a repoint)
                 doc = load_yaml_doc(leaf)
                 apply_updates_to_yaml(doc, main_config)
                 strip_secrets_from_doc(doc)
@@ -461,6 +464,17 @@ def _apply_settings_changes(
         except Exception as e:
             log.exception("[config] SOUL write failed")
             return failed_write(f"soul write: {e}")
+
+    if snaps is not None:
+        try:
+            # Host saves never authorize a change to an agent-only approval setting.
+            updates = (config or {}).get("filesystem") if layer != "host" else None
+            notice = approval_baseline.record_save(config_yaml_path(), updates or {})
+            if notice:
+                messages.append(notice)
+        except Exception as e:
+            log.exception("[config] approval baseline write failed")
+            return failed_write(f"approval baseline: {e}")
 
     # Drawer toggles of runtime.autostart_on_boot ride this path,
     # not the wizard's finish_setup, so the LaunchAgent plist has
@@ -537,9 +551,15 @@ def _reset_settings_keys(keys: list[str]) -> tuple[bool, list[str]]:
             doc = load_yaml_doc(leaf)
             pop_keys_from_yaml(doc, keys)
             save_yaml_doc(doc, leaf)
+            resets = {k.removeprefix("filesystem."): None for k in keys if k.startswith("filesystem.")}
+            notice = approval_baseline.record_save(leaf, resets)
+            if notice:
+                messages.append(notice)
             messages.append(f"reset {len(keys)} key(s) to inherited")
         except Exception as e:
             log.exception("[config] reset (pop keys) failed")
+            if snaps is not None:
+                _restore_config_files(snaps)
             return False, [f"reset: {e}"]
 
     ok, reload_msg = _agent_init()._reload_langgraph_agent()
