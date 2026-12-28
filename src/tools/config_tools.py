@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 from langchain_core.tools import tool
+from langgraph.prebuilt import InjectedState
 
 from infra.build_info import build_info
 
@@ -447,6 +448,44 @@ def _self_url(config) -> dict:
     return out
 
 
+def _effective_model(config, state: Any) -> dict:
+    """Which model serves THIS conversation (#5985): the instance default, this chat's own pick
+    and effort, and ``serving``, the one the turn was sent to. ``provider_reported`` is the name
+    the provider put on the reply that made this call, so a gateway alias or a fallback that
+    answered instead shows up there."""
+    from graph.config import model_field_primary
+
+    state = state if isinstance(state, dict) else {}
+    default = model_field_primary(getattr(config, "model_name", ""))  # a role chain is a list
+    pick = str(state.get("model") or "").strip() or None
+    effort = str(state.get("reasoning_effort") or "").strip() or None
+    serving = pick or default
+    if pick:
+        from graph.subagent_model import current_inherited_pick
+
+        inherited = current_inherited_pick()
+        if inherited is not None and inherited.model == pick and inherited.fell_back:
+            serving = default
+    reported = None
+    for message in reversed(state.get("messages") or []):
+        if getattr(message, "type", "") == "ai":
+            meta = getattr(message, "response_metadata", None) or {}
+            reported = meta.get("model_name") or meta.get("model") or None
+            break
+    out = {
+        "default": default,
+        "thread_override": pick,
+        "reasoning_effort": effort,
+        "serving": serving,
+        "provider_reported": reported,
+    }
+    if state.get("subagent_fence"):
+        # A subagent can be compiled on its own model, which its state doesn't carry.
+        out["serving"] = pick
+        out["note"] = "This is a delegated subagent, which may run on its own model; see provider_reported."
+    return out
+
+
 def build_config_tools(config) -> list:
     """Bind ``show_config`` against the LIVE config object.
 
@@ -455,7 +494,9 @@ def build_config_tools(config) -> list:
     trusted to answer "how am I actually wired right now"."""
 
     @tool
-    def show_config(section: str = "", offset: int = 0, limit: int = 0) -> str:
+    def show_config(
+        section: str = "", offset: int = 0, limit: int = 0, state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Read your own effective configuration — the merged, live settings this agent
         is actually running with, including plugin sections.
 
@@ -479,6 +520,10 @@ def build_config_tools(config) -> list:
           ``install_kind``/``install_path``, ``started_at`` and ``uptime_s``. A local
           checkout's ``git describe`` is a tree on disk, NOT the process that is serving,
           so don't answer from it. Also appears in the whole-config view and section list.
+        - ``section="model.effective"``: the model serving THIS conversation — answer "which
+          model are you?" from THIS. ``serving`` is this chat's own pick
+          (``thread_override``) or else the ``default``; ``provider_reported`` is the name
+          the provider gave for your last reply. ``model.name`` is only the default.
         - ``offset`` / ``limit``: page a selected dict, list, or oversized string.
           Dict keys are sorted deterministically. Large selected values return an
           explicit page envelope instead of being silently cut off; ``next_offset``
@@ -510,6 +555,10 @@ def build_config_tools(config) -> list:
         # "which version are you on?" with — a checkout's `git describe` isn't the process
         # that is serving. `version` matches what `/healthz` reports.
         doc["version"] = build_info()
+
+        # The model serving this conversation (#5985) — per-turn state, so computed too.
+        if isinstance(doc.get("model"), dict):
+            doc["model"]["effective"] = _effective_model(config, state)
 
         wanted = (section or "").strip()
         if wanted:
