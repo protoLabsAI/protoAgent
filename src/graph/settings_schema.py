@@ -1388,6 +1388,16 @@ FIELDS: list[Field] = [
         depends_on={"key": "filesystem.allow_run"},
     ),
     Field(
+        "filesystem.write_requires_approval",
+        "filesystem_write_requires_approval",
+        "Ask before changing existing files",
+        "bool",
+        "Filesystem",
+        "Ask for your approval before the agent replaces or edits an existing file. "
+        "The agent never asks for approval when creating a new file.",
+        depends_on={"key": "filesystem.enabled"},
+    ),
+    Field(
         "filesystem.bypass_allowed",
         "filesystem_bypass_allowed",
         "Allow /bypass",

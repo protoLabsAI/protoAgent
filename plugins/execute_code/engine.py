@@ -1044,7 +1044,7 @@ def _gate_config(graph_config):
     return graph_config
 
 
-def _approval_gate(code: str, graph_config) -> str | None:
+def _approval_gate(code: str, script_sha256: str, graph_config) -> str | None:
     """#6071: execute_code runs Python as the server user, so it honours run_command's
     approval gate (``filesystem.run_requires_approval``, the per-turn ``/bypass`` toggle
     allowed by ``filesystem.bypass_allowed``). ``filesystem.run_auto_approve`` is a
@@ -1053,24 +1053,25 @@ def _approval_gate(code: str, graph_config) -> str | None:
     Returns None when the code may run, else the tool result to return instead. Pauses via
     ``interrupt()``, which re-runs the tool body on resume — so the caller must do nothing
     with side effects before this returns."""
-    from tools.fs_tools import _approved, _bypass_requested
-
     cfg = _gate_config(graph_config)
     if cfg is None or not bool(getattr(cfg, "filesystem_run_requires_approval", True)):
         return None
-    head = code if len(code) <= _APPROVAL_DETAIL_CHARS else code[:_APPROVAL_DETAIL_CHARS] + "\n… (truncated)"
-    if bool(getattr(cfg, "filesystem_bypass_allowed", True)) and _bypass_requested():
-        log.warning("[execute_code] ran under bypass-permissions (no approval): %s", head)
-        return None
+
     from graph.middleware.request_context import caller_may_approve
     from langgraph.types import interrupt
+    from tools.fs_tools import _approved, _bypass_requested
 
+    # Use the audit row's digest in server logs. The script itself may contain secrets.
+    if bool(getattr(cfg, "filesystem_bypass_allowed", True)) and _bypass_requested():
+        log.warning("[execute_code] ran under bypass-permissions (no approval): sha256=%s", script_sha256)
+        return None
     if not caller_may_approve():
-        log.warning("[execute_code] refused — caller can't approve: %s", head)
+        log.warning("[execute_code] refused — caller can't approve: sha256=%s", script_sha256)
         return (
             "Not run: this execute_code script needs the operator's approval, and this caller can't give it. "
             "Do not re-run it; say that the operator has to run or approve this."
         )
+    head = code if len(code) <= _APPROVAL_DETAIL_CHARS else code[:_APPROVAL_DETAIL_CHARS] + "\n… (truncated)"
     decision = interrupt({"kind": "approval", "title": "Approve code execution?", "detail": head})
     if not _approved(decision):
         # A normal result, not an error — a decline is the operator's choice (as run_command).
@@ -1175,6 +1176,11 @@ def build_execute_code_tool(
         # session are distinguishable. Empty when invoked without a tool-call id.
         # Digest the script once so the same value tags every row this run writes.
         script_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        # interrupt() re-runs this body on resume. Gate both runners before the
+        # undo note, script audit row or any change to the session's kernel.
+        refused = _approval_gate(code, script_sha256, graph_config)
+        if refused is not None:
+            return refused
         # S4 fence parity: a fenced background run that allowlists execute_code
         # must not bridge past the fence — read the turn's stamped allowlist from
         # the same state channel SubagentFenceMiddleware reads, and apply it to
@@ -1184,11 +1190,6 @@ def build_execute_code_tool(
         # Live view: each bridged call is re-emitted as a `ptc_call` custom event
         # under THIS run. The run config must be captured here, in the tool body —
         # the bridge serves calls on tasks that hold no LangChain run.
-        # Approval gate FIRST: interrupt() re-runs this body on resume, so nothing with a
-        # side effect (the undo note, the ptc:script audit row, the run) may precede it.
-        refused = _approval_gate(code, graph_config)
-        if refused is not None:
-            return refused
         ptc_sink = _ptc_event_sink()
         _note_unrecorded_writer(state)
         try:

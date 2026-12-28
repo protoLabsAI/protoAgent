@@ -2204,6 +2204,8 @@ class LangGraphConfig:
     filesystem_enabled: bool = True
     filesystem_allow_run: bool = True
     filesystem_run_requires_approval: bool = True
+    # Opt in to approval for replacing or editing existing files in writable projects.
+    filesystem_write_requires_approval: bool = False
     # Escape hatch (off by default per-turn): when True (default), an operator may toggle
     # bypass-permissions mode per-turn via A2A ``message.metadata.bypass_permissions`` to
     # auto-approve ``run_command`` — for trusted-autonomous / container runs. Set False to
@@ -3089,6 +3091,9 @@ class LangGraphConfig:
             filesystem_allow_run=data.get("filesystem", {}).get("allow_run", _default_filesystem_allow_run()),
             filesystem_run_requires_approval=data.get("filesystem", {}).get(
                 "run_requires_approval", cls.filesystem_run_requires_approval
+            ),
+            filesystem_write_requires_approval=filesystem.get(
+                "write_requires_approval", cls.filesystem_write_requires_approval
             ),
             filesystem_bypass_allowed=data.get("filesystem", {}).get("bypass_allowed", cls.filesystem_bypass_allowed),
             filesystem_run_auto_approve=[

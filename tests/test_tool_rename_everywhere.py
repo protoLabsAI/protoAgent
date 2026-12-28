@@ -150,8 +150,9 @@ def test_execute_code_unregistered_explicit_name_warns_once(caplog):
     assert msgs == ["[execute_code] tools: 'not_a_tool' is not a registered tool on this agent; scripts can't call it."]
 
 
+@pytest.mark.platform_sensitive
 @pytest.mark.asyncio
-async def test_execute_code_factory_bridges_memory_search_for_a_legacy_list():
+async def test_execute_code_factory_bridges_memory_search_for_a_legacy_list(monkeypatch):
     """The designSystem repro end to end: the plugin's own config names memory_recall."""
     from pathlib import Path
 
@@ -159,8 +160,11 @@ async def test_execute_code_factory_bridges_memory_search_for_a_legacy_list():
     from plugins.execute_code import register
 
     reg = PluginRegistry("execute_code", Path("."), config={"tools": ["read_file", "memory_recall"]})
+    # This direct tool invocation has no graph to handle an approval interrupt.
+    monkeypatch.setattr(reg.host, "config", None)
     register(reg)
-    ec = reg.late_tool_factories[0]([read_file, memory_search], LangGraphConfig())
+    cfg = LangGraphConfig(filesystem_run_requires_approval=False)
+    ec = reg.late_tool_factories[0]([read_file, memory_search], cfg)
     assert "tools.memory_search(query" in ec.description
     # execute_code declares an InjectedToolCallId, so it must be invoked via a full
     # ToolCall (not a plain {"code": ...} dict); the body is on the ToolMessage.

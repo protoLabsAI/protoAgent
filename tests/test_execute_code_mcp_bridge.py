@@ -68,14 +68,16 @@ def test_unknown_server_warned_once(caplog, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restriction", ["tools_disabled", "tools_subagent_only"])
-async def test_glob_cannot_reintroduce_tools_excluded_by_lead_seam(restriction):
+async def test_glob_cannot_reintroduce_tools_excluded_by_lead_seam(restriction, monkeypatch):
     from graph.agent import create_agent_graph
     from graph.config import LangGraphConfig
+    from graph.plugins.host import HOST
     from tools.lg_tools import set_disabled_tools
 
+    # Invoke the tool directly, with no live host overriding the graph's approval setting.
+    monkeypatch.setattr(HOST, "config", None)
     try:
         graph = create_agent_graph(
-            # The approval gate (#6071) is covered in test_execute_code_approval.py.
             LangGraphConfig(**{restriction: ["srv__b"]}, filesystem_run_requires_approval=False),
             extra_tools=_tools()[:3],
             late_tool_factories=[_factory({"tools": ["mcp:srv/*"]})],

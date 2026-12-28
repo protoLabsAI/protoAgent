@@ -159,6 +159,7 @@ FROM_YAML_EXAMPLE_FIELDS = {
     "filesystem_enabled": True,
     "filesystem_projects": [],
     "filesystem_run_requires_approval": True,
+    "filesystem_write_requires_approval": False,
     "filesystem_run_auto_approve": [],
     "filesystem_shell_first": False,
     "filesystem_run_command_env_passthrough": [],
@@ -1561,6 +1562,15 @@ def test_push_all_notices_setting_roundtrip(tmp_path):
     assert LangGraphConfig.from_yaml(str(path)).push_all_notices is True
     (field,) = [f for f in FIELDS if f.key.startswith("push.")]
     assert (field.label, field.type, field.section, field.ui_hidden) == ("Push every notification", "bool", "Notifications", False)
+
+
+def test_existing_file_approval_is_opt_in(tmp_path):
+    assert LangGraphConfig().filesystem_write_requires_approval is False
+    path = tmp_path / "langgraph-config.yaml"
+    save_yaml_doc({"filesystem": {"write_requires_approval": True}}, path)
+    cfg = LangGraphConfig.from_yaml(str(path))
+    assert cfg.filesystem_write_requires_approval is True
+    assert config_to_dict(cfg)["filesystem"]["write_requires_approval"] is True
 
 
 @pytest.mark.parametrize("filesystem,enabled,threshold", [

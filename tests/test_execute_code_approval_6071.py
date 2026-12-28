@@ -19,7 +19,9 @@ from typing_extensions import TypedDict
 
 from graph.middleware.request_context import request_metadata_scope
 from graph.plugins.host import HOST
-from plugins.execute_code import engine
+from plugins.execute_code import engine, kernel
+
+pytestmark = pytest.mark.platform_sensitive
 
 
 def _cfg(**over):
@@ -47,6 +49,7 @@ def noted(monkeypatch):
     calls = []
     monkeypatch.setattr(engine, "_note_unrecorded_writer", lambda state: calls.append("note"))
     monkeypatch.setattr(engine, "_record_script", lambda *a: calls.append("record"))
+    monkeypatch.setattr(kernel, "_record_script", engine._record_script)
     return calls
 
 
@@ -54,9 +57,9 @@ class _S(TypedDict, total=False):
     out: str
 
 
-def _graph(ec, code):
+def _graph(ec, code, session_id):
     async def node(_state):
-        return {"out": await ec.ainvoke({"code": code})}
+        return {"out": await ec.ainvoke({"code": code, "state": {"session_id": session_id}})}
 
     g = StateGraph(_S)
     g.add_node("run", node)
@@ -67,23 +70,30 @@ def _graph(ec, code):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("resume", "runs"),
-    [(False, False), ("denied", False), (True, True), ("approve", True)],
+    ("session_state", "resume", "runs"),
+    [(False, False, False), (False, True, True), (True, "denied", False), (True, "approve", True)],
 )
-async def test_real_graph_interrupts_before_running_then_resume_decides(tmp_path, noted, resume, runs):
+async def test_real_graph_interrupts_before_running_then_resume_decides(tmp_path, noted, session_state, resume, runs):
     marker = tmp_path / "marker.txt"
-    app = _graph(engine.build_execute_code_tool([], graph_config=_cfg()), _script(marker))
+    sid = "approval-test"
+    ec = engine.build_execute_code_tool([], graph_config=_cfg(), session_state=session_state)
+    app = _graph(ec, _script(marker), sid)
     cfg = {"configurable": {"thread_id": "t"}}
 
-    first = await app.ainvoke({}, cfg)
-    (intr,) = first["__interrupt__"]
-    assert intr.value["kind"] == "approval"
-    assert intr.value["title"] == "Approve code execution?"
-    assert str(marker) in intr.value["detail"]
-    assert not marker.exists()
-    assert noted == []  # no side effect before the interrupt (the body re-runs on resume)
+    try:
+        first = await app.ainvoke({}, cfg)
+        (intr,) = first["__interrupt__"]
+        assert intr.value["kind"] == "approval"
+        assert intr.value["title"] == "Approve code execution?"
+        assert intr.value["detail"] == _script(marker)
+        assert not marker.exists()
+        assert sid not in kernel._pool.kernels
+        assert noted == []  # the body re-runs on resume
 
-    out = (await app.ainvoke(Command(resume=resume), cfg))["out"]
+        out = (await app.ainvoke(Command(resume=resume), cfg))["out"]
+        assert (sid in kernel._pool.kernels) is (session_state and runs)
+    finally:
+        await kernel.stop_session(sid)
     assert marker.exists() is runs
     if runs:
         assert "done" in out
@@ -129,7 +139,9 @@ async def test_gate_matrix(monkeypatch, tmp_path, caplog, cfg, meta, asks, runs)
     assert bool(asked) is asks
     assert ran is runs
     if meta.get("bypass_permissions") and runs:
-        assert any("bypass-permissions" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("bypass-permissions" in msg and "sha256=" in msg for msg in warnings)
+        assert all("marker.txt" not in msg for msg in warnings)
     if not runs:
         assert "not run" in out
 
@@ -143,27 +155,16 @@ async def test_caller_that_cannot_approve_is_refused_without_a_card(monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_kernel_path_is_gated_too(monkeypatch, tmp_path):
-    called = []
-
-    async def _kernel(*a, **k):
-        called.append(1)
-        return "ran"
-
-    from plugins.execute_code import kernel
-
-    monkeypatch.setattr(kernel, "run_in_kernel", _kernel)
-    monkeypatch.setattr(langgraph.types, "interrupt", lambda payload: "denied")
-    ec = engine.build_execute_code_tool([], graph_config=_cfg(), session_state=True)
-    out = await ec.ainvoke({"code": "print(1)", "state": {"session_id": "s1"}})
-    assert called == [] and "not run" in out
-    monkeypatch.setattr(langgraph.types, "interrupt", lambda payload: "approve")
-    assert await ec.ainvoke({"code": "print(1)", "state": {"session_id": "s1"}}) == "ran"
-
-
-@pytest.mark.asyncio
 async def test_live_config_wins_over_the_build_snapshot(monkeypatch, tmp_path):
-    # A settings save that turns the gate on applies without rebuilding the tool.
-    monkeypatch.setattr(HOST, "config", lambda: _cfg())
-    out, asked, ran = await _run(monkeypatch, tmp_path, _cfg(filesystem_run_requires_approval=False))
-    assert asked and not ran
+    current = _cfg(filesystem_run_requires_approval=False)
+    monkeypatch.setattr(HOST, "config", lambda: current)
+    ec = engine.build_execute_code_tool([], graph_config=current)
+    marker = tmp_path / "marker.txt"
+    assert "done" in await ec.ainvoke({"code": "print('done')"})
+
+    # A settings save replaces the config while the same tool is still bound.
+    current = _cfg()
+    app = _graph(ec, _script(marker), "live-config")
+    first = await app.ainvoke({}, {"configurable": {"thread_id": "live"}})
+    assert first["__interrupt__"][0].value["kind"] == "approval"
+    assert not marker.exists()
