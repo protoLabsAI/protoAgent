@@ -564,10 +564,9 @@ export type SettingsField = {
   // per-agent leaf) or "host" (the box-shared host-config.yaml). Where the
   // Settings UI writes a "save to default" edit.
   scope: "agent" | "host";
-  // Which cascade layer the live value came from: set in the agent leaf, inherited
-  // from the host file, or the App (dataclass) default. Drives the
-  // inherited-vs-overridden badge + the "reset to inherited" affordance.
-  source: "agent" | "host" | "default";
+  // The approval baseline takes precedence when the loader rejects a weaker
+  // value. Otherwise the usual agent / host / App cascade supplies the value.
+  source: "agent" | "host" | "default" | "approval_baseline";
   // What an empty field shows in its input (#5812): the effect of leaving it blank.
   placeholder?: string;
   // The machine's value for this key, when the box-shared host file sets it (#5812) —

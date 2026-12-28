@@ -60,8 +60,13 @@ def test_first_load_seeds_baseline_and_restart_refuses_weaker_values(leaf, caplo
         )
 
 
-def test_unrelated_save_keeps_approval_and_notifies_settings(leaf):
-    from graph.settings_schema import build_schema
+def test_unrelated_save_keeps_approval_and_notifies_settings(leaf, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from operator_api.config_routes import register_config_routes
 
     assert agent_init._apply_settings_changes(config={"filesystem": {"run_requires_approval": True}})[0]
     _edit(leaf, run_requires_approval=False)
@@ -69,9 +74,14 @@ def test_unrelated_save_keeps_approval_and_notifies_settings(leaf):
     assert ok, messages
     assert STATE.graph_config.filesystem_run_requires_approval is True
     assert any("outside the console" in m and "approval" in m for m in messages)
-    fields = {f["key"]: f["value"] for g in build_schema(STATE.graph_config) for f in g["fields"]}
-    assert fields["filesystem.run_requires_approval"] is True
-    assert fields["model.temperature"] == 0.6
+    monkeypatch.setattr("graph.providers.discovery.cached_gateway_models", lambda *_: SimpleNamespace(models=[]))
+    monkeypatch.setattr("graph.providers.discovery.qualified_model_options", lambda *_: [])
+    app = FastAPI()
+    register_config_routes(app)
+    groups = TestClient(app).get("/api/settings/schema").json()["groups"]
+    fields = {f["key"]: (f["value"], f["source"]) for g in groups for f in g["fields"]}
+    assert fields["filesystem.run_requires_approval"] == (True, "approval_baseline")
+    assert fields["model.temperature"] == (0.6, "agent")
     assert _load(leaf).filesystem_run_requires_approval is True
 
 
@@ -111,6 +121,24 @@ def test_stricter_edits_apply_but_only_a_save_changes_the_baseline(leaf):
     assert restarted.filesystem_run_requires_approval is True
     assert restarted.filesystem_bypass_allowed is False
     assert restarted.filesystem_run_auto_approve == ["git status"]
+
+
+@pytest.mark.parametrize("config", [None, {"model": {"temperature": 0.6}}])
+def test_baseline_write_failure_reports_persisted_soul(leaf, monkeypatch, config):
+    from graph.config_io import read_soul
+
+    def unwritable(*_args, **_kwargs):
+        raise PermissionError("read-only baseline")
+
+    before = leaf.read_bytes()
+    monkeypatch.setattr("graph.approval_baseline.atomic_write", unwritable)
+    ok, messages = agent_init._apply_settings_changes(config=config, soul="# Updated persona")
+    assert not ok
+    assert read_soul() == "# Updated persona"
+    assert leaf.read_bytes() == before
+    assert any(m.startswith("SOUL saved") for m in messages)
+    assert any("approval baseline: read-only baseline" in m for m in messages)
+    assert "config saved" not in messages
 
 
 def test_rejected_save_does_not_authorize_a_later_edit(leaf, monkeypatch):
@@ -166,10 +194,21 @@ def test_config_explain_remains_read_only_and_reports_effective_approval(leaf):
 
     build_config_explain()
     assert not baseline_path(leaf).exists()
+    _edit(leaf, bypass_allowed=False, run_auto_approve=["git status"])
     _load(leaf)
-    _edit(leaf, run_requires_approval=False)
-    cascade = {item["key"]: item["value"] for item in build_config_explain()["cascade"]}
-    assert cascade["filesystem.run_requires_approval"] is True
+    leaf.write_text("filesystem: {run_requires_approval: false, run_auto_approve: [whoami]}\n", encoding="utf-8")
+    live = _load(leaf)
+    for config in (None, live):
+        cascade = {f["key"]: (f["value"], f["source"]) for f in build_config_explain(config)["cascade"]}
+        assert cascade["filesystem.run_requires_approval"] == (True, "approval_baseline")
+        assert cascade["filesystem.bypass_allowed"] == (False, "approval_baseline")
+        assert cascade["filesystem.run_auto_approve"] == (["git status"], "approval_baseline")
+
+    # Repairing the file changes the next load, not the running graph's provenance.
+    _edit(leaf, run_requires_approval=True, bypass_allowed=False, run_auto_approve=[])
+    for config, source in ((live, "approval_baseline"), (None, "agent")):
+        cascade = {f["key"]: f["source"] for f in build_config_explain(config)["cascade"]}
+        assert cascade["filesystem.run_auto_approve"] == source
 
 
 def test_plain_load_is_read_only_and_server_seed_failure_is_not_fatal(leaf, monkeypatch, caplog):

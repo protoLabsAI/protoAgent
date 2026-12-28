@@ -754,6 +754,13 @@ function setByAgentsNote(names: readonly string[] | undefined): string | undefin
 }
 
 export function fieldOrigin(field: SettingsField, onHost: boolean): FieldOrigin | null {
+  if (field.source === "approval_baseline")
+    return {
+      label: "Console approval baseline",
+      status: "warning",
+      overridden: false,
+      note: "The config file changed outside the console. Shell approval kept the stricter setting.",
+    };
   const builtIn = field.source === "default" && !isEmptySetting(field) ? { label: "Built-in", status: "neutral" as const, overridden: false } : null;
   if (onHost) {
     if (field.scope !== "host") return builtIn;

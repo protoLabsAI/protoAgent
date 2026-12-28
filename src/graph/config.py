@@ -2508,7 +2508,10 @@ class LangGraphConfig:
         from graph.approval_baseline import seed_if_missing
 
         p = Path(path)
-        merged, secrets, present = _read_config_docs(p)
+        # Keep provenance with this load. The file may change again before the
+        # operator asks which values the running graph actually accepted.
+        approval_overrides: set[str] = set()
+        merged, secrets, present = _read_config_docs(p, approval_overrides=approval_overrides)
         if not present:
             # Not a bare `cls()`: that has an EMPTY registry, which every model-routing
             # reader then answers from the legacy floor (#3128). No file and no host
@@ -2516,6 +2519,7 @@ class LangGraphConfig:
             defaults = cls.app_defaults()
             for key, value in merged.get("filesystem", {}).items():
                 setattr(defaults, f"filesystem_{key}", value)
+            defaults._approval_baseline_keys = frozenset(approval_overrides)
             if seed_approval_baseline:
                 seed_if_missing(p, defaults)
             return defaults
@@ -2534,14 +2538,15 @@ class LangGraphConfig:
             seed_if_missing(p, candidate)
         _hydrate_external_secrets(merged, secrets)
         # No manager means no changed env defaults and no reason to parse twice.
-        if not candidate.secrets_manager_enabled:
-            return candidate
-        return cls.from_dict(
-            merged,
-            secrets=secrets,
-            config_dir=p.parent,
-            _plugin_config=candidate.plugin_config,
-        )
+        if candidate.secrets_manager_enabled:
+            candidate = cls.from_dict(
+                merged,
+                secrets=secrets,
+                config_dir=p.parent,
+                _plugin_config=candidate.plugin_config,
+            )
+        candidate._approval_baseline_keys = frozenset(approval_overrides)
+        return candidate
 
     @classmethod
     def app_defaults(cls) -> "LangGraphConfig":

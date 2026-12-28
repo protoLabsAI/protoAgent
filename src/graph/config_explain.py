@@ -5,7 +5,7 @@ It prints this instance's **identity** (the env-derived id + the three roots),
 **every resolved on-disk path** (so you can see exactly which file a store lives
 in), and the **per-field cascade provenance** — for each settings key, the scope
 it homes at (agent leaf vs box-shared Host layer), the live value, and which
-cascade layer that value actually came from (agent / host / default).
+source supplied that value (agent / host / default / approval_baseline).
 
 This is the non-destructive replacement for the old self-heal: it never moves or
 rewrites anything, it just shows you the resolution. The same builder powers both
@@ -42,7 +42,7 @@ def _build_cascade(config: Any = None) -> list[dict]:
     """Per-field provenance, reusing the settings-schema source logic (one source
     of truth with the Settings UI). Loads the live config, the raw agent leaf doc,
     and the filtered Host layer, then asks ``build_schema`` to stamp each field's
-    ``source`` (agent / host / default). Returns ``[{key, scope, value, source}]``.
+    ``source``. Returns ``[{key, scope, value, source}]``.
 
     Secrets are never echoed: ``build_schema`` already redacts secret-typed fields
     to ``value: ""`` + ``is_set``; we surface that as a ``"<set>"`` / ``"<unset>"``
@@ -55,9 +55,8 @@ def _build_cascade(config: Any = None) -> list[dict]:
     cfg_yaml = config_yaml_path()
     if config is None:
         config = LangGraphConfig.from_yaml(cfg_yaml)
-    # Per-layer provenance (ADR 0047), exactly as /api/settings/schema reads it: the
-    # raw agent leaf doc + the host-key-filtered Host layer drive build_schema's
-    # `source` stamp. No gateway probe (model_options=None) — explain stays offline.
+    # As in /api/settings/schema, build_schema uses the loaded config's approval
+    # corrections before consulting the raw layers. No gateway probe here.
     agent_doc = load_yaml_doc(cfg_yaml) if cfg_yaml.exists() else {}
     if not isinstance(agent_doc, dict):
         agent_doc = {}

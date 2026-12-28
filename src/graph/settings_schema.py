@@ -3038,6 +3038,9 @@ def build_schema(
     # Operator hide list (#2172): dropped from the schema entirely — the write path
     # refuses these keys too (validate_flat / reset), so gone means gone.
     hidden = list(getattr(config, "settings_hidden", None) or [])
+    # A rejected YAML value (or deletion) didn't supply the live value, even
+    # when the raw leaf still contains the key. Only the loader knows which won.
+    baseline_keys = getattr(config, "_approval_baseline_keys", ())
     groups: dict[str, dict[str, Any]] = {}
     for f in FIELDS:
         if f.ui_hidden and not include_hidden:
@@ -3073,7 +3076,7 @@ def build_schema(
             ),
             "default": _jsonable(getattr(defaults, f.attr, None)),
             "scope": f.scope,  # ADR 0047: "agent" | "host"
-            "source": _source_for(f.key, agent_doc, host_doc),  # which layer set the live value
+            "source": "approval_baseline" if f.key in baseline_keys else _source_for(f.key, agent_doc, host_doc),
             "placeholder": f.placeholder,
             # Lets the console refresh a model-backed dropdown from a DIFFERENT gateway than the
             # saved one (#1386): a "Get models" action probes the form's api_base/key and merges

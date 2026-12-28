@@ -119,7 +119,7 @@ def _drop_host_model_identity(host_layer: dict, agent_data: dict) -> list[str]:
     return dropped
 
 
-def _read_config_docs(p: Path) -> tuple[dict, dict, bool]:
+def _read_config_docs(p: Path, *, approval_overrides: set[str] | None = None) -> tuple[dict, dict, bool]:
     """The file-reading half of ``from_yaml``: (host ⊕ agent) merged doc + secrets
     overlay. The third element is False when there is nothing to parse (no agent
     file and no host layer) — ``from_yaml``'s defaults short-circuit."""
@@ -132,7 +132,7 @@ def _read_config_docs(p: Path) -> tuple[dict, dict, bool]:
     secrets = _load_secrets_doc(p.parent)
     if not agent_present and not host_layer and not secrets:
         # The missing leaf still inherits app defaults (notably bypass_allowed=True).
-        enforce(p, agent_data)
+        enforce(p, agent_data, corrected_keys=approval_overrides)
         return agent_data, {}, False
 
     # Host is the base; the agent leaf overlays it (agent wins). No host layer ⇒
@@ -165,7 +165,7 @@ def _read_config_docs(p: Path) -> tuple[dict, dict, bool]:
     else:
         merged = agent_data
 
-    enforce(p, merged)
+    enforce(p, merged, corrected_keys=approval_overrides)
     return merged, secrets, True
 
 

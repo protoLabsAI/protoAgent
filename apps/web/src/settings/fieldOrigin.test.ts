@@ -9,6 +9,13 @@ function field(over: Partial<SettingsField>): SettingsField {
   return { key: "k", label: "K", type: "string", section: "S", restart: false, options: [], scope: "agent", source: "default", value: "", default: "", ...over };
 }
 
+it.each([false, true])("identifies a protected approval value even when false (onHost=%s)", (onHost) => {
+  const bypass = field({ key: "filesystem.bypass_allowed", type: "bool", source: "approval_baseline", value: false });
+  expect(fieldOrigin(bypass, onHost)).toMatchObject({
+    label: "Console approval baseline", status: "warning", overridden: false,
+  });
+});
+
 describe("fieldOrigin on a fleet member", () => {
   it("names this computer when the value comes from it", () => {
     expect(fieldOrigin(field({ scope: "host", source: "host", value: "Josh" }), false)?.label).toBe("From this computer");

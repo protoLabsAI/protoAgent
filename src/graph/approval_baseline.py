@@ -63,8 +63,8 @@ def _corrections(current: dict, baseline: dict) -> dict:
     return {key: baseline[key] for key, changed in weaker.items() if changed}
 
 
-def enforce(leaf: Path, doc: dict) -> None:
-    """Guard the merged document before either parse or secrets hydration."""
+def enforce(leaf: Path, doc: dict, *, corrected_keys: set[str] | None = None) -> None:
+    """Guard the merged document and optionally collect the keys supplied by the baseline."""
     baseline = _read(leaf)
     if baseline is None:
         return
@@ -78,6 +78,8 @@ def enforce(leaf: Path, doc: dict) -> None:
     if kept:
         # Copy rather than mutating another section sharing a YAML anchor.
         doc["filesystem"] = {**filesystem, **kept}
+        if corrected_keys is not None:
+            corrected_keys.update(f"filesystem.{key}" for key in kept)
 
 
 def seed_if_missing(leaf: Path, config: LangGraphConfig) -> None:

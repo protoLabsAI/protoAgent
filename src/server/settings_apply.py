@@ -399,8 +399,13 @@ def _apply_settings_changes(
     elif soul is not None:
         snaps = _snapshot_config_files([approval_baseline.baseline_path(config_yaml_path())])
 
+    soul_saved = None
+
     def failed_write(reason: str) -> tuple[bool, list[str]]:
         failure = [reason]
+        # Only the persona survives rollback if the subsequent baseline write fails.
+        if soul_saved:
+            failure.append(soul_saved)
         if snaps is not None:
             restored = _restore_config_files(snaps)
             if restored:
@@ -460,7 +465,8 @@ def _apply_settings_changes(
     if soul is not None:
         try:
             paths = write_soul(soul)
-            messages.append(f"SOUL saved ({len(paths)} path{'s' if len(paths) != 1 else ''})")
+            soul_saved = f"SOUL saved ({len(paths)} path{'s' if len(paths) != 1 else ''})"
+            messages.append(soul_saved)
         except Exception as e:
             log.exception("[config] SOUL write failed")
             return failed_write(f"soul write: {e}")
