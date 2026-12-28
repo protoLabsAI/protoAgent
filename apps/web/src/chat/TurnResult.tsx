@@ -4,6 +4,7 @@ import { Badge, Button } from "@protolabsai/ui/primitives";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
+import { useCodePaneEnabled } from "../codeviewer/enabled";
 import { invalidateCodePane, type ChangeBatch } from "../codeviewer/liveRefresh";
 import { openDiff } from "../codeviewer/open";
 import { api, ApiError } from "../lib/api";
@@ -33,6 +34,11 @@ import "./turn-result.css";
 // view (ChatMessageView); it adds no panel, transcript or message store. Undo never merges
 // or overwrites: a file that changed after the turn refuses the whole undo, names the file,
 // and offers to undo the other files (Josh's decision 3, §7).
+//
+// Undo / Redo need only the filesystem tools, not the code pane (#6070): with the pane off the
+// block still renders and undoes, but everything that would open the pane (the file links,
+// "Open in Diff") renders as plain text or not at all, and the Preview pair (a pane route) is
+// never asked for.
 
 /** "`a`" / "`a` and `b`" as code runs, for the command copy. */
 function CommandList({ commands }: { commands: string[] }) {
@@ -140,6 +146,7 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
   const undone = undoneAll && !partly;
   const ranCommand = row.unrecorded.some((u) => u.tool === "run_command");
   const firstProject = turnProjects(row)[0] ?? "";
+  const paneOn = useCodePaneEnabled();
 
   // §6: when an action removes the control that was used, focus moves to what replaces it.
   // The request lives in the store because the target may render on ANOTHER turn's block
@@ -165,7 +172,7 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
     }
   });
 
-  const previewEnabled = Boolean(row.project && row.preview) && !someUndone;
+  const previewEnabled = paneOn && Boolean(row.project && row.preview) && !someUndone;
   useLayoutEffect(() => {
     if (!previewEnabled) return;
     const queryKey = ["fs-undo-preview", sessionId, row.turn];
@@ -213,7 +220,7 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
         requestTurnFocus(sessionId, row.turn, "alert");
       } else if (result.incomplete) {
         setTurnOutcome(sessionId, row.turn, { kind: "partly", restored: result.restored.length, commands, left: [], at: Date.now() });
-        requestTurnFocus(sessionId, row.turn, "openDiff");
+        requestTurnFocus(sessionId, row.turn, paneOn ? "openDiff" : "alert");
       } else {
         setTurnOutcome(sessionId, row.turn, null);
         requestTurnFocus(sessionId, turns, "redo");
@@ -283,7 +290,7 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
         <Alert status="warning" title={`Can't undo: ${pathList(outcome.conflicts.map((c) => c.path))} changed ${during ? "during" : "after"} this turn.`}>
           <p className="turn-result__alert-text">Undo would overwrite that later change. Nothing was changed.</p>
           <div className="turn-result__alert-actions">
-            <Button size="sm" onClick={() => openDiffAt(outcome.conflicts[0]?.path)}>Open in Diff</Button>
+            {paneOn ? <Button size="sm" onClick={() => openDiffAt(outcome.conflicts[0]?.path)}>Open in Diff</Button> : null}
             {outcome.others.length && undoTurns ? (
               <Button size="sm" loading={pending === "others"} onClick={() => void runUndo(undoTurns, outcome.others)}>
                 Undo the other files
@@ -307,10 +314,12 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
             ) : (
               <>changes this turn made that weren't recorded.</>
             )}{" "}
-            Check Diff for anything left.
+            {paneOn ? "Check Diff for anything left." : "Check the files for anything left."}
           </p>
           <div className="turn-result__alert-actions">
-            <Button data-turn-focus="openDiff" size="sm" onClick={() => openDiffAt(outcome.left[0])}>Open in Diff</Button>
+            {paneOn ? (
+              <Button data-turn-focus="openDiff" size="sm" onClick={() => openDiffAt(outcome.left[0])}>Open in Diff</Button>
+            ) : null}
             {onDraft && outcome.commands.length ? (
               <Button
                 size="sm"
@@ -371,9 +380,13 @@ export function TurnResult({ model, onDraft }: { model: TurnUndoModel; onDraft?:
       <ul className="turn-result__files" aria-label="Changed files">
         {row.paths.map((p) => (
           <li key={p}>
-            <Button size="sm" variant="ghost" title={`Open ${p} in Diff`} onClick={() => openDiffAt(p)}>
+            {paneOn ? (
+              <Button size="sm" variant="ghost" title={`Open ${p} in Diff`} onClick={() => openDiffAt(p)}>
+                <span className="turn-result__path">{p}</span>
+              </Button>
+            ) : (
               <span className="turn-result__path">{p}</span>
-            </Button>
+            )}
           </li>
         ))}
       </ul>

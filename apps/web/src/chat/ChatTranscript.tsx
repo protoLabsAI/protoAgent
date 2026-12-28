@@ -12,7 +12,6 @@ import { hideDismissedToolCalls } from "./dismissedToolCalls";
 import { HomeAnnouncer, HomeDivider, homeDividers, useHomeNewAnchor, useHomeToday } from "./HomeDividers";
 import { useStreamFollow } from "./streamFollow";
 import { keepStableModels, mapUndoTurns, TurnUndoFeed, useTurnUndoStore, type TurnUndoModel } from "./turnUndo";
-import { useCodePaneEnabled } from "../codeviewer/enabled";
 import { useSessionFeedback } from "./useSessionFeedback";
 import { STARTER_PROMPTS } from "./starterPrompts";
 
@@ -154,8 +153,10 @@ export const ChatTranscript = memo(function ChatTranscript({
   const today = useHomeToday(home);
   const newAnchor = useHomeNewAnchor(home && homeOpen, homeLastReadAt);
   // Per-turn Undo (engineer-workspace §4.6): the undo journal paired with this transcript's
-  // turns. Only while the code pane is on (its routes 404 otherwise) and never in Home.
-  const undoOn = useCodePaneEnabled() && !home;
+  // turns. Never in Home. It does NOT need the code pane (#6070): the undo routes only need the
+  // filesystem tools, and TurnResult hides its pane links itself while the pane is off. With
+  // the filesystem tools off the journal read 404s and no block renders.
+  const undoOn = !home;
   const undoRows = useTurnUndoStore((s) => s.rows[sessionId]);
   const undoGroups = useTurnUndoStore((s) => s.groups);
   const stableResults = useRef<Map<string, TurnUndoModel> | null>(null);

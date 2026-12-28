@@ -1161,6 +1161,10 @@ function handleApiGet(
     // The background-job specs still drive `enabled: true` via their own `page.route`.
     case "/api/background":
       return { enabled: false, jobs: [] };
+    // Every non-Home chat transcript reads its per-turn undo journal now, code pane on or off
+    // (#6070). Serve it empty so a chat loads with no 404 in the browser console.
+    case "/api/fs/undo":
+      return { session: params.get("session") ?? "", turns: [] };
     case "/api/verifiers":
       return VERIFIERS;
     case "/api/notes/workspace":

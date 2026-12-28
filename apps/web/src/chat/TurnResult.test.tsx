@@ -498,11 +498,74 @@ describe("TurnResult in the existing message view", () => {
     await act(() => vi.waitFor(() => expect(block(1)!.querySelectorAll(".turn-result__shot")).toHaveLength(2)));
   });
 
-  it("renders nothing while the code pane is off", async () => {
+  it("renders Undo / Redo with the code pane off, with no Diff links and no Preview request (#6070)", async () => {
+    setCodePaneEnabled(false);
+    server = [{ ...T1(), preview: true }];
+    serveJournal();
+    const undo = vi.spyOn(api, "fsUndo").mockImplementation(async (body) => {
+      mark(body.turns, ["src/Hero.tsx", "src/hero.css"], true);
+      return { restored: ["src/Hero.tsx", "src/hero.css"], not_restored: [], message: "", incomplete: false, incomplete_reasons: [] };
+    });
+    await render(turn1);
+
+    const result = block(1);
+    expect(result).not.toBeNull();
+    expect(api.fsUndoList).toHaveBeenCalledWith(SESSION);
+    // The paths are plain text: nothing in the block opens the (off) code pane.
+    expect(result!.textContent).toContain("src/Hero.tsx");
+    expect(button(result, "src/Hero.tsx")).toBeNull();
+    expect(api.fsUndoPreview).not.toHaveBeenCalled();
+
+    await click(button(result, "Undo"));
+    expect(undo).toHaveBeenCalledWith({ session: SESSION, turns: ["t1"] });
+    expect(openDiff).not.toHaveBeenCalled();
+    const redo = button(block(1), "Redo");
+    expect(redo).not.toBeNull();
+    expect(document.activeElement).toBe(redo);
+  });
+
+  it("with the code pane off a 409 offers no 'Open in Diff'", async () => {
     setCodePaneEnabled(false);
     server = [T1()];
     serveJournal();
+    vi.spyOn(api, "fsUndo").mockRejectedValue(
+      new ApiError(409, "Nothing was restored.", "conflict", {
+        code: "conflict",
+        conflicts: [{ path: "src/Hero.tsx", reason: "src/Hero.tsx changed after the turn." }],
+      }),
+    );
     await render(turn1);
+    await click(button(block(1), "Undo"));
+    expect(block(1)!.textContent).toContain("Can't undo");
+    expect(button(block(1), "Open in Diff")).toBeNull();
+    expect(button(block(1), "Undo the other files")).not.toBeNull();
+  });
+
+  it("renders no block in Home even with the code pane on", async () => {
+    server = [T1()];
+    serveJournal();
+    await act(async () =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: qc },
+          h(ChatTranscript, {
+            sessionId: SESSION,
+            messages: turn1,
+            home: true,
+            dismissedToolCalls: new Set<string>(),
+            actions: {},
+            steerQueue: [],
+            serverTurnLabel: null,
+            status: "idle",
+            onCancelDelegation: () => {},
+            onDismissToolCall: () => {},
+            onCancelSteer: () => {},
+          }),
+        ),
+      ),
+    );
+    await flush();
     expect(block(1)).toBeNull();
     expect(api.fsUndoList).not.toHaveBeenCalled();
   });
