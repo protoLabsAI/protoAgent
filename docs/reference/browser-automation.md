@@ -368,6 +368,10 @@ each chat drives its own browser (see [Which browser](#which-browser-an-agent-dr
 agent's main browser, so it may remain empty while the agent browses; it cannot display or
 control those per-chat pages. Following a per-chat session is future work.
 
+The agent can open the panel for you with `browser_show`: ask to see the browser, or it does
+so itself when a page needs you (a CAPTCHA, a sign-in, a final Submit). It works only in a chat
+turn you're on, and only with `session_scope: shared`.
+
 It resizes Chrome's layout viewport to your dock (× device-pixel-ratio) so pages reflow to
 fill rather than sitting letterboxed, re-arms the screencast on every navigation so you see
 the agent move through pages, and keeps updating when the panel isn't focused. Sharpness is
@@ -656,7 +660,7 @@ What it handles for you:
 
 | File | What |
 |---|---|
-| `tools.py` | the 21 tools — subprocess wrappers, the byte cap, the fenced captures, the gate's hooks |
+| `tools.py` | the 22 tools — subprocess wrappers, the byte cap, the fenced captures, the gate's hooks |
 | `runner.py` | the one way a CLI command runs (byte cap, process-group kill, bounded joins) and the per-session guard, shared by the tools and the client |
 | `client.py` | the browser client for other plugins (the `agent_browser.client` service) |
 | `storage.py` | the capture write fence |
