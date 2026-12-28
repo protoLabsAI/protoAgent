@@ -693,7 +693,8 @@ async def test_browser_show_with_no_page_open(cli, monkeypatch):
 
 async def test_a_wall_names_browser_show_only_to_a_caller_that_can_use_it(cli, monkeypatch):
     wall = tools.walls.Wall("captcha", PAGE)
-    monkeypatch.setattr(tools.walls, "check", lambda *a, **k: wall)
+    monkeypatch.setattr(tools.walls, "parse_probe", lambda out: {"url": PAGE})
+    monkeypatch.setattr(tools.walls, "classify", lambda probe, url: wall)
     monkeypatch.setattr(tools, "_WALL_RECHECKS", 0)
 
     async def opened(can, **kw):
