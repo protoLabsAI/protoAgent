@@ -15,7 +15,11 @@ NVIDIA OpenShell. This guide covers both layers.
 These are useful defense-in-depth, but they do **not** replace OS isolation for
 untrusted-model output. Treat `execute_code`/`run_command`/write-enabled
 `fs_tools` as powerful — enable them only for trusted models **or under
-OpenShell**.
+OpenShell**. `execute_code` scripts run as the server user and can do anything a
+shell command can, so `filesystem.run_requires_approval` gates them too; with it
+off, `execute_code` can get around shell approval (set `plugins.disabled:
+[execute_code]` for no code execution — see the
+[configuration reference](../reference/configuration.md#filesystem)).
 
 ## Reducing approval prompts: `run_auto_approve` {#run-auto-approve}
 
