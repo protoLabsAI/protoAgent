@@ -86,7 +86,7 @@ The handshake, theming, and authed-fetch helpers (`initPluginView`, `apiFetch`, 
 | `protoagent:contextmenu:register` | page → host | `{ items: MenuItem[] }` |
 | `protoagent:contextmenu:open` | page → host | `{ x: number, y: number, items?: MenuItem[] }` |
 | `protoagent:contextmenu:action` | host → page | `{ itemId: string }` |
-| `protoagent:code:open` | page → host | `{ project: string, path: string, line?: number, end_line?: number, note?: string, open_in?: "pane" \| "editor" }` |
+| `protoagent:code:open` | page → host | `{ project: string, path: string, line?: number, end_line?: number, note?: string, open_in?: "pane" \| "editor", tab?: "preview" }` |
 | `protoagent:chat:compose` | page → host | `{ text: string }` — plain text, ≤ 4 KB; **drafts**, never sends |
 | `protoagent:run:open` | page → host | `{ run_id: string }` — opens the run inspector drawer on that run |
 

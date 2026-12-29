@@ -32,7 +32,6 @@ from graph.room_rounds import plan_round
 from infra.paths import atomic_write
 from tools import project_files
 from tools.fs_tools import code_pane_enabled
-from tools.session import _session_id_from as session_of
 from tools.turn_undo import turn_key
 from tools.turn_variants import MAX_VARIANTS, VariantConflict, VariantError, save_variant
 
@@ -1131,6 +1130,7 @@ class Swarms:
                     known.setdefault(name, {None}).add(value)
         turn = f"save-{uuid.uuid4().hex[:12]}"
         journal = state if state is not None else project_files.journal_state(f"swarm-{run_id}", turn)
+        session, turn = turn_key(journal) or ("", turn)
 
         def write():
             written = {"created": set(), "changed": set(), "unchanged": set()}
@@ -1160,7 +1160,7 @@ class Swarms:
         latest = self.runs[run_id].model_copy(deep=True)
         last = list(editions.values())[-1]["files"]
         save = dict(at=time.time(), revision=revision, project=project, folder=folder, version=version, turn=turn,
-                    session=session_of(journal), chat=state is not None, versions=receipt["versions"],
+                    session=session, chat=state is not None, versions=receipt["versions"],
                     files={at + name: project_files.digest(text) for name, text in last.items()})
         latest.saves = [*latest.saves, save][-20:]
         latest.record("saved")

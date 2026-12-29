@@ -101,6 +101,8 @@ details[open] > summary { margin-bottom:var(--pl-space-3) }
 .back { display:none }
 textarea { resize:vertical }
 .pl-input { width:100% }
+.pl-segmented[aria-label=Version] { max-width:100%; overflow-x:auto }
+.pl-segmented[aria-label=Version] .pl-seg { flex:none }
 .pl-select { appearance:none; padding-right:32px; text-overflow:ellipsis; background-repeat:no-repeat; background-size:5px 5px; background-position:right 17px center,right 12px center;
   background-image:linear-gradient(45deg,transparent 50%,var(--pl-color-fg-muted) 50%),linear-gradient(135deg,var(--pl-color-fg-muted) 50%,transparent 50%) }
 .pl-select option { background:var(--pl-color-bg-raised); color:var(--pl-color-fg) }
@@ -302,9 +304,9 @@ function outputs() {
 const saveOf = () => { const s = run.saves.at(-1); return s && s.revision === run.revision && (!s.version || s.version === version) && !undone[s.turn]?.undone ? s : null; };
 function saved(s) {
   const at = places.projects.find(p => p.name === s.project), where = [at?.path, s.folder].filter(Boolean).join('/'), hosted = window.parent !== window;
-  if (s.versions?.length) return callout('success', `All ${s.versions.length} versions are in ${s.project}`, '<p>Flip between them in the chat, then press Use this on the one you want.</p>');
   const page = Object.keys(s.files).find(f => /(^|\/)index\.html$/i.test(f)), live = codePane && hosted && page && (!s.folder || s.project === run.project);
-  return callout('success', `Saved to ${s.project}`, `${where ? `<p class="small">${esc(where)}</p>` : ''}${hosted && !codePane ? '<p class="small">Turn on the Code pane in Tools ▸ Filesystem to preview and edit it here.</p>' : ''}${s.chat ? '<p class="small">Undo it from the chat that saved it.</p>' : ''}`,
+  return callout('success', s.versions.length ? `Your agent put all ${s.versions.length} versions in ${s.project}` : `Saved to ${s.project}`,
+    `${s.versions.length ? '<p>Flip between them in that chat, and press Use this on the one you want.</p>' : ''}${where ? `<p class="small">${esc(where)}</p>` : ''}${hosted && !codePane ? '<p class="small">Turn on the Code pane in Tools ▸ Filesystem to preview and edit it here.</p>' : ''}${s.chat && !s.versions.length ? '<p class="small">Your agent saved it, so undo it in that chat.</p>' : ''}`,
     (live ? btn('Open the preview', 'open-code', 'primary', 'data-tab="preview"') : '') + (hosted ? btn('Open the code', 'open-code', live ? '' : 'primary') : '') + (!s.chat && undone[s.turn] ? btn('Undo', 'undo-save', 'ghost') : ''));
 }
 function result() {
@@ -610,7 +612,9 @@ async function refresh(focus) {
 }
 /** Which saves can be undone, and which already were. The undo journal is the only source. */
 async function recall(of) {
-  const { turns } = await request('/api/fs/undo?session=' + encodeURIComponent('swarm-' + of.id));
+  const session = of.saves.at(-1).session;
+  if (!session) return;
+  const { turns } = await request('/api/fs/undo?session=' + encodeURIComponent(session));
   if (run === of) undone = Object.fromEntries(turns.map(t => [t.turn, { undone: t.paths.length > 0 && t.paths.every(p => t.undone_paths.includes(p)) }]));
 }
 const loadPlaces = () => request('/api/plugins/swarms/projects').then(got => { places = got; if (loaded) draw(); });

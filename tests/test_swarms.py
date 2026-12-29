@@ -1324,6 +1324,9 @@ async def test_versions_become_variations_of_one_turn(swarm, app_project, wakes)
     sdk.STATE.graph_config.filesystem_code_pane = True
     saved = json.loads(await h.tools["swarm_save"].ainvoke(dict(run_id=run["id"], state=state)))
     assert saved["versions"] == ["Bold", "Calm"] and saved["changed"] == ["index.html"]
+    # The view reads the chat's own undo state, so the record names that turn.
+    row = (await h.wait("done"))["saves"][-1]
+    assert (row["session"], row["turn"], row["chat"]) == ("chat-1", "t1", True)
     assert (app_project / "index.html").read_text() == "Create calm"
     rows = turn_variants.list_variants("chat-1", "t1", pictures=False)["variants"]
     first = next(r for r in rows if r["label"] == "Bold")
