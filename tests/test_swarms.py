@@ -1362,6 +1362,29 @@ async def test_an_agent_saves_a_new_build_into_its_own_folder(swarm, app_project
     assert "regular chat" in await save.ainvoke(dict(run_id=run["id"], project="app", state={"subagent_fence": "child"}))
 
 
+@pytest.mark.parametrize("answer, text", [("approve", "Create one"), ("deny", "start")])
+async def test_an_agent_save_waits_for_approval_when_writes_need_it(swarm, app_project, monkeypatch, answer, text):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import StateGraph
+    from langgraph.types import Command
+
+    h = swarm
+    await h.start(project="app", context=["index.html"], tasks=[task("one", files=["index.html"])])
+    run = await h.wait("done")
+    sdk.STATE.graph_config.filesystem_write_requires_approval = True
+    monkeypatch.setattr("graph.middleware.request_context.caller_may_approve", lambda: True)
+
+    async def node(state):
+        return {"out": await h.tools["swarm_save"].ainvoke(dict(run_id=run["id"], state={"session_id": "chat-1"}))}
+
+    graph = StateGraph(dict).add_node("save", node).set_entry_point("save").compile(checkpointer=InMemorySaver())
+    thread = {"configurable": {"thread_id": "t"}}
+    asked = (await graph.ainvoke({}, thread))["__interrupt__"][0].value
+    assert asked["detail"] == "index.html" and (app_project / "index.html").read_text() == "start"
+    out = (await graph.ainvoke(Command(resume=answer), thread))["out"]
+    assert (app_project / "index.html").read_text() == text, out
+
+
 async def test_project_requests_are_checked_before_any_work(swarm, app_project):
     for body in (dict(context=["index.html"]), dict(project="nope"), dict(project="app", context=["gone.txt"]), dict(project="app", context=["../x"])):
         assert (await swarm.client.post(RUNS, json=dict(goal="g", **body))).status_code == 422
