@@ -176,8 +176,9 @@ and the assignment errors before retrying.
 - A run can be `planning`, `running`, `reviewing`, `blocked`, `done` or
   `cancelled`. Inspect `rows` by assignment ID for `spec`, `state`, `attempt`,
   `error` and `result`. A successful result has `summary` and `files`, a map
-  from path to text. A run reaches `done` only after the lead accepts the
-  combined result in a static review.
+  from path to text. A run reaches `done` when the lead accepts the
+  combined result in a static review, or when the operator uses `accept`.
+  `accepted_by` is `operator` in the second case.
 - A `blocked` run has a `problem` with `kind`, `parts` and `message`.
   `temporary` can clear on its own, so an unchanged `retry` is allowed.
   `direction` needs a `prompt`, an edit or `accept`. `attempts` needs `extend`.
@@ -199,7 +200,7 @@ and the assignment errors before retrying.
   the run ID when investigating interrupted work.
 - HTTP 404 indicates an unknown run on an enabled instance. HTTP 409 indicates
   a conflict such as a stale revision, exhausted budget, unavailable capacity
-  or download before acceptance. Read `detail` and fetch the latest run
+  or download before acceptance without `unreviewed=true`. Read `detail` and fetch the latest run
   before retrying a stale edit. HTTP 422 indicates invalid input, including
   an invalid dependency graph or conflicting file paths.
 
@@ -278,8 +279,8 @@ The `delegates.assignment` service uses the existing adapter and ledger.
 It disables managed Git, requests a fresh read-only ACP session, and records
 A2A task and message handles in the reservation. Set `swarms.delegate_timeout_s`
 above zero and up to 3,600 seconds (default 240). After a timeout with a known
-handle, **Retry** spends a reservation collecting the existing result without
-sending a second prompt. If that collection fails, the next **Retry** asks you to
+handle, **Try again** spends a reservation collecting the existing result without
+sending a second prompt. If that collection fails, the next **Try again** asks you to
 confirm a resend. Explicit edits still require confirmation. After interruption, only a
 read of a known peer task is automatic. Missing handles and unconfirmed
 outcomes require operator attention. Inspect the prior invocation and any
