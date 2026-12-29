@@ -1,1 +1,1 @@
-- **Let a swarm worker ask a teammate.** Authorize one private question and reply with Rooms addressing and bounded catch-up.
+- **Let a swarm worker ask a teammate.** The lead can let one worker ask another a single question, with bounded, private replies.

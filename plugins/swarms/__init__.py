@@ -115,8 +115,9 @@ def _tools(service):
         Use retry with an optional target after a temporary failure. For any other failure put what to change in prompt.
         If it ran out of attempts, use extend with budget, the new total up to 64. Ask the operator before raising it.
         Steering reruns affected tasks. A swarm repairs rejected work itself before it stops.
-        Replacing a task preserves its room permission. Only the operator can change it.
-        For runs with external delegates, use chat to cancel and the Swarms view for edits or retries."""
+        A task may set ask to one other task's ID, so its worker can ask that worker one question, or delegate to
+        another configured agent such as "acp:reader", but not both in one swarm. Replacing a task keeps either unless you set it.
+        Repeating a part that went to another agent needs the operator to confirm it in the Swarms view."""
         if not _access(state):
             return denied
         try:
@@ -124,17 +125,13 @@ def _tools(service):
                              budget=budget or None)
             if command.task:
                 row = service.runs[run_id].rows.get(command.target)
-                allowed = row.spec.ask if row and command.action == "replace" else None
-                if "ask" in command.task.model_fields_set and command.task.ask != allowed:
-                    return "Authorize worker communication in the Swarms view."
-                command.task.ask = allowed
-            if command.action != "cancel" and (
-                (command.task and command.task.delegate) or any(row.spec.delegate for row in service.runs[run_id].rows.values())
-            ):
-                return "Manage delegates in the Swarms view."
+                for name in {"ask", "delegate"} - command.task.model_fields_set if row and action == "replace" else ():
+                    setattr(command.task, name, getattr(row.spec, name))
             return payload(**service.change(run_id, command, chat=origin_session_from(state)).brief())
         except KeyError:
             return "Unknown swarm"
+        except ConfirmRepeat as exc:
+            return f"{exc}. Ask the operator to check what it did and confirm in the Swarms view."
         except ValueError as exc:
             return error_message(exc)
 
@@ -228,7 +225,8 @@ def _api(service):
     @router.get("/projects")
     async def projects():
         config = sdk.config()
-        return {"projects": await asyncio.to_thread(project_files.projects, config), "root": project_files.suggested_root(config)}
+        return {"projects": await asyncio.to_thread(project_files.projects, config), "root": project_files.suggested_root(config),
+                "agents": service.agents()}
 
     @router.get("/projects/files")
     async def listing(project: str):

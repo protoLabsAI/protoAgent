@@ -193,7 +193,8 @@ difference to retries alone.
 save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
 
-Two opt-in experiments ship turned off. [Targeted questions](/reference/swarms#targeted-questions)
-use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
-run only on standalone work, and a remote peer controls its own permissions.
-Neither was measured here, so both stay off until a run asks for them.
+Two extensions are on by default, as the operator decided on 2026-12-29. [Targeted questions](/reference/swarms#targeted-questions)
+let the lead plan one bounded question between two workers. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
+let it hand a part to an agent the operator has connected, on standalone work only. A remote peer controls its own permissions.
+An external call whose outcome is unknown is still never repeated without the operator's confirmation.
+Neither was measured here.

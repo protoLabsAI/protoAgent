@@ -31,6 +31,9 @@ RUN_LIMIT = 288_000
 CONTEXT_LIMIT = 96_000
 
 
+DELEGATE = r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$"
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,7 +56,7 @@ class Assignment(Contract):
     title: Title = ""
     prompt: Text
     ask: Key | None = None
-    delegate: str | None = Field(default=None, pattern=r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$")
+    delegate: str | None = Field(default=None, pattern=DELEGATE)
     needs: list[Key] = Field(default_factory=list, max_length=11)
     files: list[str] = Field(default_factory=list, max_length=8)
     reads: list[Annotated[str, StringConstraints(max_length=400)]] = Field(default_factory=list, max_length=200)
@@ -267,6 +270,13 @@ together. Split a large screen or module by file across assignments. For prose a
 format or JSON wrapper. The host supplies it. requires lists optional exact case-sensitive
 substrings expected in that assignment's files or prose. Use [] unless the user explicitly
 requests verbatim text. Do not convert ordinary acceptance criteria to literal matches.
+A worker may ask one other worker a single question after both have drafted. Set "ask" to that assignment's
+ID only when a worker needs a detail that the other decides and that you cannot fix in the prompts, never to one
+already in its needs. Otherwise omit it. It costs time, so prefer clear prompts and needs.
+If given agents, you may hand an assignment to one by setting "delegate" to its id. Do it only when the goal
+asks for that agent, or for something only that agent can do. Say what to return in its prompt and use files: []
+unless the agent should write those files as text. It sees the goal, its assignment and its prerequisites' results.
+A plan with a delegate cannot use ask. Never invent an agent.
 No separate coordination, review or testing-only step. A reviewer will check the combined result.
 If given project_files, the work belongs in that existing project. Use its real paths and conventions.
 To change a file, list its exact path in files. The worker must then return all of it, so never assign

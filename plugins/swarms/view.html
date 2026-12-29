@@ -176,7 +176,7 @@ const EXAMPLES = [
 ];
 let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
 let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
-let version = '', places = { projects: [], root: '' }, codePane = false, undone = {}, pick = { project: '', files: null, chosen: new Set(), find: '', limit: 0 };
+let version = '', places = { projects: [], root: '', agents: [] }, codePane = false, undone = {}, pick = { project: '', files: null, chosen: new Set(), find: '', limit: 0 };
 
 /* ---------- words ---------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -441,7 +441,7 @@ function newPage() {
   const p = prefill || {};
   return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want made?</label></h1>
     <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: a welcome pack for our hiking club, with a greeting, a packing list and an index page.">${esc(p.goal || '')}</textarea>
-    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write text and files. They only see the project files you choose, and they can't run code.</p></div>
+    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write text and files. They only see the project files you choose, and they can't run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
     <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, make something new</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="versions">Versions</label><select class="pl-input pl-select" id="versions">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === (p.versions || 1) ? 'selected' : ''}>${n === 1 ? 'One' : n + ' to choose from'}</option>`).join('')}</select></div></div>
     ${pick.project ? picker() : ''}
@@ -517,7 +517,7 @@ function panel(key) {
     ${can ? `<section>${noteBox(`Tell ${nameOf(key)} what to change`, 'For example: Use metric units.', 'change')}<p class="small">${esc(impact(key))}</p><div class="actions wide">${btn(more([key], 'Send change'), 'steer', 'primary')}</div></section>` : ''}
     ${work ? section(row.result ? 'What it delivered' : 'Its draft', `<div>${markdown(work.summary)}</div><div class="actions">${Object.keys(work.files).map(f => `<button type="button" class="pl-chip" data-act="file" data-file="${esc(f)}">${esc(f)}</button>`).join('')}</div>`) : ''}
     ${row.error ? section('What went wrong', `<p class="prose">${esc(row.error)}</p>`) : ''}
-    ${s.delegate ? section('Handed off to', esc(s.delegate)) : ''}
+    ${s.delegate ? section('Handed off to', esc(agentName(s.delegate))) : ''}
     ${row.question ? section(`Question for ${esc(nameOf(s.ask))}`, `<p class="prose">“${esc(row.question)}”</p><p class="prose">${row.reply ? 'Reply: “' + esc(row.reply) + '”' : 'Waiting for a reply.'}</p>`) : ''}
     ${row.draft?.finding ? section('Finding it shared', `<p class="prose">${esc(row.draft.finding.claim)}</p><p class="prose muted">${esc(row.draft.finding.evidence)}</p>`) : ''}
     ${row.check_note ? section('What it checked', `<p class="prose">${esc(row.check_note)}</p>`) : ''}
@@ -525,6 +525,16 @@ function panel(key) {
     ${history.length ? section('What happened', `<ol class="history">${history.map(h => `<li>${h}</li>`).join('')}</ol>`) : ''}
     ${can ? `<div class="actions">${btn('Edit instructions', 'edit', '', `data-key="${key}"`)}${Object.keys(run.rows).length > 1 ? users.length ? `<span class="small">${esc(names(users))} need${users.length > 1 ? '' : 's'} this part, so it can't be removed.</span>` : btn('Remove from the plan', 'remove', 'ghost') : ''}</div>` : ''}</aside>`;
 }
+/** Every agent this swarm may use, plus the one already chosen if it has since gone away. */
+function handoff(chosen) {
+  const agents = places.agents.some(a => a.id === chosen) || !chosen ? places.agents : [...places.agents, { id: chosen }];
+  if (!agents.length) return '';
+  return `<div class="field"><label for="f-delegate">Who does it</label><select class="pl-input pl-select" id="f-delegate"><option value="">One of this swarm's workers</option>${agents.map(a =>
+      `<option value="${esc(a.id)}" ${a.id === chosen ? 'selected' : ''}>${esc(agentName(a.id))}${a.description ? ' · ' + esc(a.description.slice(0, 80)) : ''}</option>`).join('')}</select>
+    <p class="small">Another agent uses its own tools. It receives the goal, any project files you chose and the finished parts this one waits for.</p></div>`;
+}
+const agentName = id => id.replace(/^(acp|a2a):/, '');
+
 function form(key) {
   const s = key ? run.rows[key].spec : { prompt: '', needs: [], files: [], requires: [], title: '' };
   const blockedBy = key ? dependents(key) : [], others = Object.keys(run.rows).filter(k => k !== key);
@@ -535,7 +545,7 @@ function form(key) {
     <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
     <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
     ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-input pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
-    <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
+    ${handoff(s.delegate)}</div></details>
     ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${more(key ? [key] : [], key ? 'Save and redo' : 'Add part')}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
 }
 
@@ -788,7 +798,7 @@ $('sw').addEventListener('submit', e => {
   let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
   if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
   send({ action: old ? 'replace' : 'add', ...(old ? { target: old, ...allow([old]) } : allow([])), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'), reads: old ? run.rows[old].spec.reads : [],
-    needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
+    needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: $('f-delegate')?.value || null } });
 });
 addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'goal') return e.target.form.requestSubmit();

@@ -17,5 +17,5 @@ public_paths:
   # The view imports its code highlighter. A module import cannot send a token either.
   - "/plugins/swarms/highlight.js"
 config:
-  allowed_delegates: []
+  allowed_delegates: ["*"]  # every agent set up in Delegates. List names such as acp:reader to narrow it
   delegate_timeout_s: 240
