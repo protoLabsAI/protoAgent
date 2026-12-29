@@ -30,6 +30,23 @@ coordinator owns dependencies, evidence exchange, validity and integration.
 | Inspection | Org Chart owns fleet topology and live handoffs. Run Inspector owns execution details. Work owns the entry point. Scope run-specific controls to the operator. |
 | Output | Verify the current revision before release. Keep old downloads immutable. Migrate large outputs to versioned artifacts with the same access rules. |
 
+### Lifecycle and final delivery
+
+Settings reloads keep the same coordinator for the instance. A stop releases
+parent calls with a retryable result. Board owns requeueing. A process restart
+can consume another reservation for unfinished standalone generation.
+
+Keep inactive runs for 30 days from the last update, including blocked work,
+to bound storage of private submissions. Startup indexes closed receipts and
+loads file contents on demand. Active checkpoints survive the sweep. Board
+deliveries and separately saved artifacts follow their owners' retention rules.
+
+Workers own file contents. The reviewer owns the final prose, including any
+synthesis, and names assignments to revise on rejection. The host validates
+the response contract and file constraints. There is no independent factual
+check of the synthesis. Board sends the full files and prose to its verifier.
+Standalone operators review the final answer before using it.
+
 ## Options considered
 
 - Independent background tasks work well for separable requests. They leave
