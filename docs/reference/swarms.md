@@ -258,7 +258,7 @@ and the assignment errors before retrying.
 - Each instance permits eight active swarms. Each model call uses a
   [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
   (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
-  Each dispatch has a four-minute timeout once it acquires a slot.
+  Once it acquires a slot, a worker has seven minutes. The lead and the reviewer have four.
   `used` counts reserved dispatches, including retries and
   interrupted attempts. The budget does not cap tokens or spending.
 - Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
