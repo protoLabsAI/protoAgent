@@ -17,6 +17,11 @@ pytestmark = pytest.mark.platform_sensitive
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
+    # A Windows temp folder is inside the real ~/AppData, which new projects rightly refuse.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     path = tmp_path.resolve() / "app"
     path.mkdir()
     cfg = LangGraphConfig(filesystem_enabled=True, filesystem_projects=[{"name": "app", "path": str(path), "write": True}])
@@ -39,7 +44,13 @@ def test_a_snapshot_expands_folders_and_leaves_out_secrets(root):
     (root / "src/pic.png").write_bytes(b"\0\1")
     (root / "node_modules").mkdir()
     (root / "node_modules/x.js").write_text("x")
+    (root / "src/old.txt").write_bytes("caf\u00e9".encode("latin-1"))
     assert pf.read_files("app", ["src"], limit=100) == {"src/a.ts": "a"}
+    with pytest.raises(pf.ProjectFilesError, match="not a UTF-8"):
+        pf.read_files("app", ["src/old.txt"], limit=100)
+    (root / "src/old.txt").unlink()
+    with pytest.raises(pf.ProjectFilesError, match="Unknown project"):
+        pf.write_files(STATE, "gone", {})
     assert pf.list_files("app", limit=100) == [{"path": "src/a.ts", "size": 1}]
     for path, says in {"src/.env": "secret", "../x": "escapes", "gone.ts": "No such file", "src/pic.png": "not a text file"}.items():
         with pytest.raises(pf.ProjectFilesError, match=says):

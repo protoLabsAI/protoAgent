@@ -62,6 +62,9 @@ describe("openPreview", () => {
     setCodePaneEnabled(false);
     openPreview({ project: "app", path: "index.html", source: "link" });
     expect(useCodeViewer.getState().tab).toBe("file");
+    setCodePaneEnabled(true);
+    openPreview({ project: "app", path: " ", source: "link" });
+    expect(useCodeViewer.getState().tab).toBe("file");
   });
 });
 

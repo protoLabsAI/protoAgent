@@ -1385,6 +1385,34 @@ async def test_an_agent_save_waits_for_approval_when_writes_need_it(swarm, app_p
     assert (app_project / "index.html").read_text() == text, out
 
 
+async def test_a_finished_swarm_can_make_its_own_project(swarm, app_project, tmp_path, monkeypatch):
+    from graph.plugins.host import HOST
+
+    home = tmp_path / "home"  # a Windows temp folder is inside the real ~/AppData, which is refused
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    cfg = HOST.config()
+
+    def apply(patch):
+        patch = patch(cfg)
+        cfg.projects = patch["projects"]
+        cfg.filesystem_projects = patch.get("filesystem", {}).get("projects", cfg.filesystem_projects)
+        return True, []
+
+    monkeypatch.setattr(HOST, "apply_settings", apply)
+    h = swarm
+    await h.start(tasks=[task("one", files=["index.html"])])
+    await h.wait("done")
+    target = tmp_path.resolve() / "code/reader"
+    save = lambda **kw: h.client.post(h.url + "/save", json=dict(revision=1, project="Reader", path=str(target)) | kw)  # noqa: E731
+    assert (await save(revision=2)).status_code == 409 and not target.exists()
+    done = (await save()).json()
+    assert done["made"] == {"name": "Reader", "path": str(target)} and done["created"] == ["index.html"]
+    assert (target / "index.html").read_text() == "Create one"
+    assert (await save()).status_code in (409, 422)
+
+
 async def test_project_requests_are_checked_before_any_work(swarm, app_project):
     for body in (dict(context=["index.html"]), dict(project="nope"), dict(project="app", context=["gone.txt"]), dict(project="app", context=["../x"])):
         assert (await swarm.client.post(RUNS, json=dict(goal="g", **body))).status_code == 422

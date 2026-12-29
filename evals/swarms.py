@@ -107,7 +107,8 @@ def slots(case, mode, *, initial_only=False):
 
 
 def ceiling(case, mode):
-    # Every worker can correct once per assignment revision. Reviews cannot.
+    # Every worker can correct once per assignment revision. Further self-repair is
+    # not funded, so every strategy keeps a matched budget.
     rounds = 2 if case.update else 1
     if mode == "solo":
         return 2 * rounds

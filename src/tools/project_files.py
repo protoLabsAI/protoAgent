@@ -125,20 +125,30 @@ def read_files(project: str, paths: list[str], *, limit: int, config=None) -> di
         except ValueError as exc:
             raise ProjectFilesError(str(exc), [path]) from exc
         root = registry.get(project).root
-        names = [rel for rel, _ in _listed(root, whole, limit)] if whole.is_dir() else [path]
-        if not names:
-            raise ProjectFilesError(f"No text files in {path}", [path])
+        found = False
+        folder = whole.is_dir()
+        names = [rel for rel, _ in _listed(root, whole, limit)] if folder else [path]
         for name in names:
             target, rel = _target(registry, project, name)
             if rel in out:
+                found = True
                 continue
-            text = _read(target)
+            try:
+                text = _read(target)
+            except ProjectFilesError:
+                # A folder means the text it holds, so a file in another encoding is left out.
+                if folder:
+                    continue
+                raise
             if text is None:
                 raise ProjectFilesError(f"No such file: {name}", [name])
+            found = True
             total += len(text)
             if total > limit:
                 raise ProjectFilesError(f"The chosen files come to more than {limit:,} characters. Choose fewer or smaller files.")
             out[rel] = text
+        if not found:
+            raise ProjectFilesError(f"No text files in {path}", [path])
     return out
 
 
@@ -155,6 +165,8 @@ def write_files(
     """
     registry = live_project_registry(config)
     proj = registry.get(project)
+    if proj is None:
+        raise ProjectFilesError(f"Unknown project: {project}")
     targets: dict[str, tuple[Path, str]] = {}
     for path, text in files.items():
         target, rel = _target(registry, project, path)

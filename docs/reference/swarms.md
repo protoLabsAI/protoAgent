@@ -50,7 +50,7 @@ on startup.
 | `POST /api/plugins/swarms/runs/{id}/save` | Writes the accepted files to a project. See [Save to a project](#save-to-a-project). |
 | `GET /api/plugins/swarms/projects` | The projects a swarm can use, and the suggested folder for new ones. |
 | `GET /api/plugins/swarms/projects/files?project=app` | That project's text files with their sizes, up to 3,000, and the size `limit`. |
-| `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available only in `done`. |
+| `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available in `done`. With `?unreviewed=true`, a stopped run returns the files it finished. |
 
 The agent tools are `swarm_start`, `swarm_status`, `swarm_change` and `swarm_save`.
 They work in regular chats and in scheduled, waiting and watch turns. Incognito

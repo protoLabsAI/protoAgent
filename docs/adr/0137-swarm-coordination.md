@@ -1,8 +1,8 @@
 # ADR 0137 — Coordinate one deliverable across background workers
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
-- Implementation: The pilot was an unmerged local prototype. The optional Swarms plugin in this stack is ready for review.
+- Implementation: The optional, bundled Swarms plugin. The pilot below ran on an earlier prototype.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)
@@ -193,9 +193,7 @@ difference to retries alone.
 save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
 
-Two opt-in experiments exist in the review branches. Their API references
-describe how to test those branches. [Targeted questions](/reference/swarms#targeted-questions)
+Two opt-in experiments ship turned off. [Targeted questions](/reference/swarms#targeted-questions)
 use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
 run only on standalone work, and a remote peer controls its own permissions.
-Neither experiment was measured here. The [epic rollout plan](https://github.com/protoLabsAI/protoAgent/issues/6100)
-holds both experiments out of the initial release pending evidence of a benefit.
+Neither was measured here, so both stay off until a run asks for them.
