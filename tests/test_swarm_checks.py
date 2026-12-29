@@ -75,14 +75,18 @@ async def test_edited_tests_are_named(run):
 
 async def test_a_hang_is_stopped_with_everything_it_started(run, project, tmp_path):
     mark = tmp_path / "alive"
-    child = f"import time, pathlib\nwhile True:\n    pathlib.Path({str(mark)!r}).write_text(str(time.time()))\n    time.sleep(0.05)\n"
+    # The child holds a lock, which the system releases only when the child is gone.
+    child = ("import time\nheld = open(%r, 'w')\ntry:\n    import fcntl\n    fcntl.flock(held, fcntl.LOCK_EX)\nexcept ImportError:\n    pass\n"
+             "held.write('x')\nheld.flush()\ntime.sleep(60)\n" % str(mark))
     slow = f"import subprocess, sys, time\n\ndef test_s():\n    subprocess.Popen([sys.executable, '-c', {child!r}])\n    time.sleep(60)\n"
     result = await run({"tests/test_slow.py": slow}, timeout=4)
     assert result["status"] == "failed" and "stopped after 4 seconds" in result["output"]
     if os.name != "nt":
-        last = mark.read_text()
-        await asyncio.sleep(0.3)
-        assert mark.read_text() == last
+        import fcntl
+
+        assert mark.read_text() == "x"
+        with mark.open() as held:
+            await asyncio.wait_for(asyncio.to_thread(fcntl.flock, held, fcntl.LOCK_EX), 5)
 
 
 async def test_cancelling_stops_the_command_and_removes_the_copy(project, tmp_path):
