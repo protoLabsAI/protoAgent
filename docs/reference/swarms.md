@@ -123,7 +123,9 @@ and their dependents run again. The same dispatch budget covers all rounds.
   cycles. A worker becomes eligible when all its prerequisites succeed.
 - `files` lists up to eight paths. Omit it for a prose assignment. File
   outputs must match the assigned paths exactly, with nonempty text totaling
-  at most 24,000 characters per assignment.
+  at most 64,000 characters per assignment and 288,000 per run. Aim for
+  under 24,000 per assignment. Smaller parts are faster and easier to correct.
+- `title` is an optional display name of up to 80 characters.
 - `requires` lists up to 12 literal, case-sensitive strings of 1–6,000
   characters each after trimming. Each must occur
   in at least one submitted file, or in the worker summary for a prose
@@ -151,7 +153,9 @@ this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
 | `steer` | `target` identifies the assignment. `prompt` adds instructions. The combined prompt, including the operator update label, must fit in 6,000 characters. |
 | `replace` | `target` and a complete `task` with that same ID replace the specification. |
 | `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
-| `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments` with reviewer feedback. |
+| `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments`. `prompt` adds your direction to each rerun assignment. It is required when the failure was in the content, because the same input would fail again. |
+| `accept` | Keep a complete draft that the reviewer sent back. The run becomes `done` with `accepted_by` set to `operator`. |
+| `extend` | `budget` raises the dispatch limit of a run that ran out, up to 64. The run continues and finished assignments stay. |
 | `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
 | `cancel` | Stop an active or blocked run. Cancellation is terminal. A finished run refuses it and keeps its result. |
 
@@ -174,13 +178,34 @@ and the assignment errors before retrying.
   `error` and `result`. A successful result has `summary` and `files`, a map
   from path to text. A run reaches `done` only after the lead accepts the
   combined result in a static review.
-- Worker and reviewer summaries allow 24,000 characters each. A local worker
-  with invalid output gets one corrective attempt with the validation error
-  if the budget still covers the remaining work and review. In a targeted exchange
-  the draft, answer and revision each get their own. Transport errors
-  and standalone review errors require an explicit retry. A parent run cannot
-  use **Review again**, so it can correct one malformed reviewer response
-  within budget. A rejected verdict always stops the parent call.
+- A `blocked` run has a `problem` with `kind`, `parts` and `message`.
+  `temporary` can clear on its own, so an unchanged `retry` is allowed.
+  `direction` needs a `prompt`, an edit or `accept`. `attempts` needs `extend`.
+  `planning` means there is no usable plan.
+- `GET /api/plugins/swarms/runs/{id}/files?unreviewed=true` returns the files
+  finished so far on a run that the reviewer has not accepted.
+- Worker and reviewer summaries allow 24,000 characters each.
+
+### Automatic repair
+
+Every step below uses dispatches and runs only while the budget still covers
+the remaining work and review.
+
+1. A local worker with invalid output gets one corrective attempt with the
+   validation error and its rejected reply. In a targeted exchange the
+   draft, answer and revision each get their own.
+2. If an independent draft fails its correction, the `swarm-repair` role
+   rewrites the assignment once. It can split one assignment into as many as
+   three, by file. New IDs add a numeric suffix, and dependents wait for all
+   of them. An assignment with `requires` or `ask` is rewritten but not split.
+3. A malformed plan or review gets one corrective attempt.
+4. The first rejected review returns to the assignments it names, with the
+   reviewer's notes. A second rejection stops the run.
+
+Transport errors and timeouts require an explicit retry. The host never
+repeats external work automatically, so runs with delegates skip the review
+redo. Runs owned by a parent repair themselves the same way and then return
+one result.
 - Each instance permits eight active swarms. Each model call uses a
   [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
   (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.

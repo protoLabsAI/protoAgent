@@ -22,21 +22,20 @@ first.
    > Once both are ready, have a third worker write README.md with a link
    > to each file. Use only these three files.
 
-3. Choose **Lead and reviewer** and **Workers**, or keep their defaults.
-   Use **Concurrent workers** to limit how many assignments run at once.
-   **Dispatch budget, including review** counts attempts. A plan with three
-   assignments uses five dispatches if everything succeeds on the first try.
-   Allow extra for edits and retries. Leave **Peer checks** off for this pack.
-4. Choose **Start swarm**. The plan appears as assignment cards. Open
-   **Instructions** to check what each worker owns. Look for **Needs** on the
-   index card. It should wait for the greeting and packing list.
+3. Open **Options** to choose models, how many workers run at the same time,
+   and **Attempts allowed**. A plan with three parts uses five attempts if
+   everything succeeds the first time. Leave **Let workers check each other's
+   findings** off for this pack.
+4. Choose **Start swarm**. The plan appears as steps, with one row for each
+   worker that says what it is doing. The index waits for the greeting and
+   the packing list. Select a row to read its instructions and history.
 
 The lead creates the plan from your goal. The assignments and IDs can vary.
 To reproduce this exact plan, use the [API example](/reference/swarms#create-a-run).
-When the run shows **done**, read **Review and result**, then choose
-**Download ZIP** above the review. Unzip the pack and check that both links
-in `README.md` open the intended files. A prose-only run gives you the
-reviewed answer in `answer.md`.
+When the run shows **ready**, the files open under **The result**. Choose
+**Download all files**, unzip the pack and check that both links in
+`README.md` open the intended files. A prose-only run shows the reviewed
+answer, and its download contains `answer.md`.
 
 By default, workers use the information you supply and their prerequisite results. They
 cannot inspect your checkout, run generated code or publish a pull request.
@@ -45,11 +44,12 @@ see [Delegate coding work](/guides/coding-agents).
 
 ## Cross-check evidence
 
-Use **Peer checks** when workers have different information that could change
+Let workers check each other when they have different information that could change
 one another's answers. Leave it off for unrelated tasks. The exchange can
 increase both time and token use.
 
-1. Choose **New swarm**, turn on **Peer checks** and try this goal.
+1. Choose **New swarm**, open **Options**, turn on
+   **Let workers check each other's findings** and try this goal.
 
    > Calculate the free seats on two buses. Give each bus its own independent
    > assignment. Red has 26 seats, 14 reservations and 3 cancellations. Blue
@@ -59,11 +59,12 @@ increase both time and token use.
 2. Start the run. Workers without prerequisites draft independently. Each can
    share a short finding with supporting evidence or pass. Workers that receive
    evidence get one more turn to check it against their own inputs.
-3. Open **Shared finding** and **Peer check** on the cards that have them.
+3. Open **How it was made** and select each worker. Read **Finding it shared**
+   and **What it checked**.
    Look for 15 seats on Red and 10 on Blue. Confirm the reviewer reports 25.
    The lead can block a run if a disagreement remains unresolved.
 
-Choose **View run** in the console to inspect attempts, durations, models and
+Choose **Run details** in the console to inspect attempts, durations, models and
 recorded costs. If **Org Chart** is enabled, look for `swarm-planner`,
 `swarm-worker` and `swarm-reviewer` in its activity feed. Multiple workers
 share the same role. The activity descriptions identify the assignment,
@@ -79,8 +80,8 @@ instance. You need a running Project Board loop with support for the
    For example, ask for the welcome pack above, with acceptance criteria that
    both links work and the packing list includes water. Keep project
    dependencies on the card. Use a coder for tasks that require a shell.
-2. When the board claims the card, open **Swarms**. In **Run history**,
-   choose the entry marked `project_board:<card ID>`. You can steer individual
+2. When the board claims the card, open **Swarms**. In **Runs**,
+   choose the entry marked with the board card. You can steer individual
    assignments during execution. The card uses one board slot.
 3. Look for the run ID and revision and full file contents in the card's delivery. Match the ID
    in **Swarms**, inspect the answer or ZIP, and approve or reject on the
@@ -93,41 +94,50 @@ board. After an interruption, the board can dispatch a fresh attempt.
 
 ## Change the plan
 
-On the packing list card, choose **Steer**, enter “Include a warm hat for the
-summit” and choose **Apply**. The packing list and any assignments that
-depend on it run again. The greeting stays intact. After review, download
-the revised pack and check for the warm hat in `kit.md`. A previous download
-still contains the old files.
+Open `kit.md` under **The result** and choose **Change this file**. Enter
+“Include a warm hat for the summit” and choose **Send change**. The packing
+list and any part that depends on it run again. The greeting stays. After
+review, download the revised pack and check for the warm hat in `kit.md`. A
+previous download still contains the old files.
 
 | What you want to do | Control |
 | --- | --- |
-| Give one worker a follow-up | **Steer** appends instructions. |
-| Change which inputs a worker waits for | **Edit** replaces the assignment. Enter the IDs under **Prerequisite IDs**. You can also change the files and required text. |
-| Give a new file to another worker | **Add assignment** with a unique ID and an unclaimed path. If the index must link to it, edit the index's prerequisites and instructions too. |
-| Drop an assignment | Remove its ID from dependent cards first, then choose **Remove** on its card. |
-| Stop the whole run | **Cancel swarm** ends the run. Start a new swarm to try again. |
+| Give one worker a follow-up | Select the worker and use **Send change**. |
+| Change its inputs, files or full instructions | Select the worker and choose **Edit instructions**. |
+| Give a new file to another worker | Choose **Add a worker**. If the index must link to the file, edit the index too. |
+| Drop a part | Select the worker and choose **Remove from the plan**. Another part must not be waiting for it. |
+| Stop the whole run | Choose **More → Stop swarm**. Use **Start a new one from this** to begin again with the same goal. |
 
 You can also ask in a regular operator chat to start a swarm. Keep the run ID
 from the reply. Ask for its status or name the run and assignment you want to
-change. The **Swarms** view keeps the full results and **Run history**.
+change. The **Swarms** view keeps the full results.
 Incognito and delegated chats cannot use these tools because runs persist.
 
-## Recover a blocked run
+## When a swarm stops
 
-For a standalone run, use the controls below. For a board task, use the
-[card's recovery flow](#use-one-board-task).
+A swarm repairs rejected work before it stops. The worker gets its own reply
+back with the exact problem. If the correction also fails, the lead changes
+the instructions or splits the part into smaller ones. If the reviewer
+rejects the result, the named workers redo it once with the reviewer's notes.
+Each repair uses attempts from the same limit.
 
-- **A worker failed.** Read the error on its card. Check the output paths
-  and any required text. Correct the assignment with **Edit**, or choose
-  **Retry** on that card. The worker gets the error back with its assignment.
-  To add your own direction, use **Steer** instead. Other independent work can
-  finish while its dependents wait.
-- **All assignments finished but the run is blocked.** Read **Needs attention**.
-  Choose **Retry** to send the feedback to the workers the reviewer named
-  and rerun their dependents. **Review again** checks the unchanged work.
-- **Planning failed.** Check the lead model connection and retry the run.
-  If the budget cannot cover the remaining work and review, start a new
-  swarm with a smaller goal or a larger budget.
+The run stops when it needs something from you. For a board task, use the
+[card's recovery flow](#use-one-board-task). Otherwise the message at the top
+of the run says what happened and offers the next step.
+
+| Message | What to do |
+| --- | --- |
+| **… needs your direction** | Read what was already tried. Say what to do differently and choose **Send and continue**. |
+| **The reviewer sent … back** | Say what should change, or choose **Accept it as it is** to keep the result with the reviewer's notes. |
+| **… couldn't finish** | The model or connection failed. Choose **Try again** once it is available. |
+| **This swarm ran out of attempts** | Choose **Allow more and continue**. Finished parts stay. |
+| **The lead couldn't make a plan** | Change the goal, or ask for a new plan. |
+
+You can read and download finished files at any time under **Finished so far**.
+The reviewer has not accepted them yet.
+
+Some other things to know:
+
 - **Saving settings.** Work continues with the same budget. If the service
   shuts down or is full, Board returns the card to Ready.
 - **Keeping results.** Download the ZIP within 30 days of the last activity.
@@ -148,16 +158,16 @@ see [Reusable workflows](/guides/workflows).
 In **Org Chart**, change **Fleet** to the run ID from **Swarms**. Lines
 between assignments show prerequisites. A moving handoff from the coordinator
 shows work in progress. Select a worker for its attempts, including interrupted
-or superseded work. **View run** opens Run Inspector for model calls and usage.
+or superseded work. **Run details** opens Run Inspector for model calls and usage.
 Switch back to **Fleet** to see other activity.
 
 ## Let one worker ask another
 
-For a run with peer checks off, choose **Edit** on the writer and put
-`source` in **May ask one question of**. Give the writer a reason to ask,
-such as checking a subtotal that only `source` knows. Apply the change.
-The writer can skip the question. If it asks, expand **Question for @source**
-to see the exchange. Other ready work continues in the meantime.
+For a run without cross-checking, select the writer and choose **Edit
+instructions → More options**. Choose the source under **May ask one question of**. Give the writer a reason to ask,
+such as checking a subtotal that only the source knows. Save the change.
+The writer can skip the question. If it asks, the exchange appears when you
+select the writer. Other ready work continues in the meantime.
 
 Use a prerequisite when the writer always needs the entire source result.
 A question shares only a short message and reply.
@@ -168,7 +178,7 @@ After acceptance choose **Save to Artifacts** for a versioned ZIP on this
 instance. The assignment files stay inert. For a prose result the ZIP
 contains `answer.md`. After a change, review the new result before saving
 another version. Artifact storage and retention limits apply. You can
-still use **Download ZIP** when Artifact is disabled.
+still use **Download all files** when Artifact is disabled.
 
 ## Ask a configured delegate to inspect something
 
@@ -181,8 +191,8 @@ swarms:
   allowed_delegates: ["acp:reader"]
 ```
 
-In **Swarms**, add an assignment or edit an existing one. Enter
-`acp:reader` in **Allowed delegate**. Describe the inspection and request
+In **Swarms**, add a worker or edit an existing one. Under **More options**,
+enter `acp:reader` in **Hand off to another agent**. Describe the inspection and request
 a text summary. Check what the worker will receive first. The goal,
 assignment, feedback and prerequisite results leave the coordinator.
 

@@ -11,356 +11,607 @@
   document.head.append(css);
 </script>
 <style>
-* { box-sizing: border-box }
-body { background:var(--pl-color-bg); color:var(--pl-color-fg); margin:0; font:14px/1.55 var(--pl-font-sans) }
-main { max-width:1080px; margin:auto; padding:clamp(14px,4vw,44px) }
-h1,h2,h3,p { margin:0; overflow-wrap:anywhere }
-h1 { font-size:23px; letter-spacing:-.7px }
-h2 { font-size:18px }
-#goal { font-size:16px }
-#goal:not(.expanded) { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden }
-#expand { padding:0; border:0; background:none; font:inherit; color:var(--pl-color-accent); justify-self:start }
-h3 { font-size:15px }
-small, .muted, label { color:var(--pl-color-fg-muted); font-size:13px }
-small { overflow-wrap:anywhere }
-header,.bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
-header { margin-bottom:28px }
-header select { margin-left:auto; width:min(360px,50%) }
-.push { margin-left:auto }
-.panel,dialog { border:1px solid var(--pl-color-border-strong); border-radius:12px; padding:20px;
-  background:var(--pl-color-bg-raised); color:inherit }
-dialog { width:min(480px,95%) }
+/* Layout only. Colour, type and controls come from the design system kit. Design: docs/design/swarms-view.md */
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; background:var(--pl-color-bg); color:var(--pl-color-fg); font:var(--pl-font-size-sm)/1.55 var(--pl-font-sans) }
+h1,h2,h3,p,ol,ul { margin:0; overflow-wrap:anywhere }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.muted { color:var(--pl-color-fg-muted) }
+.small { font-size:var(--pl-font-size-xs); color:var(--pl-color-fg-muted) }
+.actions { display:flex; flex-wrap:wrap; gap:var(--pl-space-2); align-items:center }
+.stack { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+button.pl-link { background:none; border:0; padding:0; font:inherit; cursor:pointer; justify-self:start }
+.pl-btn { white-space:normal }
+#sw { container:sw / inline-size; min-height:100vh }
+.top { position:sticky; top:0; z-index:5; display:flex; gap:var(--pl-space-2); align-items:center; padding:var(--pl-space-3) var(--pl-space-4);
+  background:var(--pl-color-bg); border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.runs { flex:1; min-width:0; max-width:460px; justify-content:space-between; text-align:left }
+.runs span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.top .actions { margin-left:auto; flex-wrap:nowrap }
+.pop { position:absolute; z-index:6; top:calc(100% + 4px); left:var(--pl-space-4); width:min(440px,calc(100% - 32px)); max-height:70vh;
+  overflow:auto; padding:var(--pl-space-3); display:grid; gap:var(--pl-space-3) }
+.pop.right { left:auto; right:var(--pl-space-4); width:220px; padding:4px; gap:0 }
+.pop h3 { font-size:var(--pl-font-size-2xs); color:var(--pl-color-fg-muted); font-weight:var(--pl-font-weight-medium); padding:0 var(--pl-space-2) }
+.pop .pl-menu__item { width:100%; text-align:left; white-space:normal; border:0; background:none; font:inherit; color:inherit; cursor:pointer }
+.pop .pl-menu__item--destructive { color:var(--pl-color-status-error) }
+.pop .pl-menu__item:hover,.pop .pl-menu__item[aria-current=true] { background:var(--pl-color-bg-hover) }
+.run { display:grid !important; grid-template-columns:auto minmax(0,1fr); gap:0 var(--pl-space-2) !important; align-items:center }
+.run > :last-child { grid-column:2 }
+.run b { font-weight:var(--pl-font-weight-medium); overflow-wrap:anywhere }
+.wrap { display:grid; grid-template-columns:minmax(0,1fr); align-items:start }
+.wrap.split { grid-template-columns:minmax(0,1fr) 380px }
+.main { padding:var(--pl-space-5) var(--pl-space-4) var(--pl-space-12); min-width:0 }
+.inner { width:100%; max-width:860px; margin:auto; display:grid; gap:var(--pl-space-5); grid-template-columns:minmax(0,1fr) }
+.head { display:grid; gap:var(--pl-space-2) }
+.head h2 { font-size:var(--pl-font-size-xl); line-height:1.3 }
+.goal { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--pl-color-fg-muted) }
+.goal:not(.open) { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:normal }
+.bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--pl-space-2) }
+.bar h2 { font-size:var(--pl-font-size-base) }
+.pl-callout { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+.pl-callout h2 { font-size:var(--pl-font-size-base) }
+.tried { padding-left:var(--pl-space-5); display:grid; gap:var(--pl-space-1) }
+.plan { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(210px,1fr); gap:var(--pl-space-3); overflow-x:auto; padding:2px }
+.step { display:grid; gap:var(--pl-space-2); align-content:start; min-width:0 }
+.step h3 { font-size:var(--pl-font-size-sm) }
+.step ol { list-style:none; padding:0; display:grid; gap:var(--pl-space-2) }
+.row { width:100%; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:2px var(--pl-space-2); align-items:center; text-align:left; font:inherit;
+  color:inherit; background:var(--pl-color-bg-raised); border:var(--pl-border-width) solid var(--pl-color-border); border-radius:var(--pl-radius);
+  padding:var(--pl-space-2) var(--pl-space-3) }
+button.row { cursor:pointer }
+button.row:hover { border-color:var(--pl-color-border-strong) }
+.row[aria-current=true] { border-color:var(--pl-color-accent) }
+.row b { font-weight:var(--pl-font-weight-medium); overflow-wrap:anywhere }
+.row .line { grid-column:2 / 4; overflow-wrap:anywhere }
+.dot-hollow { background:transparent !important; border:1.5px solid var(--pl-color-fg-muted) }
+.files { border:var(--pl-border-width) solid var(--pl-color-border); border-radius:var(--pl-radius); background:var(--pl-color-bg-raised); min-width:0 }
+.tabs { display:flex; overflow-x:auto; border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.tabs .pl-tab { white-space:nowrap; font-family:var(--pl-font-mono); font-size:var(--pl-font-size-xs) }
+.tabs [aria-selected=true] { color:var(--pl-color-fg); border-bottom-color:var(--pl-color-accent) }
+.files .bar { padding:var(--pl-space-2) var(--pl-space-3); border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.body { padding:var(--pl-space-4); max-height:520px; overflow:auto; font-size:var(--pl-font-size-base) }
+.body pre, pre.error { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:var(--pl-font-size-xs)/1.6 var(--pl-font-mono) }
+.md { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+.md h3 { font-size:var(--pl-font-size-lg) } .md h4 { font-size:var(--pl-font-size-base); margin:0 }
+.md ul,.md ol { padding-left:var(--pl-space-5) }
+details > summary { cursor:pointer; color:var(--pl-color-fg-muted) }
+details[open] > summary { margin-bottom:var(--pl-space-3) }
+.panel { position:sticky; top:57px; max-height:calc(100vh - 57px); overflow:auto; min-height:calc(100vh - 57px); padding:var(--pl-space-4);
+  display:grid; gap:var(--pl-space-4); align-content:start; grid-template-columns:minmax(0,1fr);
+  background:var(--pl-color-bg-raised); border-left:var(--pl-border-width) solid var(--pl-color-border) }
+.panel h2 { font-size:var(--pl-font-size-lg) }
+.panel h3 { font-size:var(--pl-font-size-xs); color:var(--pl-color-fg-muted); font-weight:var(--pl-font-weight-medium) }
+.panel section { display:grid; gap:var(--pl-space-2); grid-template-columns:minmax(0,1fr) }
+.prose { white-space:pre-wrap; overflow-wrap:anywhere }
+.clamp { max-height:7em; overflow:hidden }
+.history { list-style:none; padding:0; display:grid; gap:var(--pl-space-2) }
+.history li { border-left:2px solid var(--pl-color-border-strong); padding-left:var(--pl-space-2) }
+.back { display:none }
+textarea { resize:vertical }
+.pl-input,.pl-select { width:100% }
+#goal { font-size:var(--pl-font-size-base) }
+.field { display:grid; gap:var(--pl-space-1) }
+.field > label,.field > b { font-weight:var(--pl-font-weight-medium) }
+.check { display:flex; gap:var(--pl-space-2); align-items:center }
+.foot { display:flex; flex-wrap:wrap; gap:var(--pl-space-1) var(--pl-space-4); padding-top:var(--pl-space-3); border-top:var(--pl-border-width) solid var(--pl-color-border) }
+.skel { height:52px }
+dialog { max-width:480px; width:95%; padding:var(--pl-space-5); color:inherit; background:var(--pl-color-bg-raised);
+  border:var(--pl-border-width) solid var(--pl-color-border-strong); border-radius:var(--pl-radius-lg) }
 dialog::backdrop { background:var(--pl-color-overlay) }
-.stack { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) }
-.fields { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)) }
-input,textarea,select { display:block; font:inherit; width:100%; padding:10px; margin-top:4px;
-  background:var(--pl-color-bg); color:var(--pl-color-fg); border:1px solid var(--pl-color-border-strong); border-radius:7px }
-textarea { resize:vertical; min-height:88px; font-size:15px }
-input[type=checkbox] { display:inline; width:auto; margin:0 6px 0 0; vertical-align:middle }
-button,summary { cursor:pointer }
-details { min-width:0 }
-summary { color:var(--pl-color-fg-muted); overflow-wrap:anywhere }
-details[open] > summary { margin-bottom:8px }
-pre,.prose { overflow-wrap:anywhere; white-space:pre-wrap; margin:0 }
-pre { background:var(--pl-color-bg); padding:12px; max-height:300px; overflow:auto; font-size:12px }
-.state { font:600 11px var(--pl-font-mono); text-transform:uppercase; letter-spacing:.06em;
-  border:1px solid currentColor; padding:4px 7px; border-radius:6px; color:var(--pl-color-fg-muted) }
-.running,.planning,.reviewing,.checking { color:var(--pl-color-accent) }
-.failed,.blocked,#error { color:var(--pl-color-status-error); overflow-wrap:anywhere }
-.done { color:var(--pl-color-status-success) }
-#error:not(:empty) { margin-bottom:12px }
-progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
-#assignments { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); gap:14px; align-items:start }
-#assignments .panel { padding:16px }
-#history { padding:0 0 0 20px; color:var(--pl-color-fg-muted); font:12px/1.9 var(--pl-font-mono) }
-[hidden] { display:none!important }
-@media(max-width:610px){ .fields { grid-template-columns:1fr } header select { order:3; width:100% } }
+@container sw (max-width:768px) {
+  .wrap.split { grid-template-columns:minmax(0,1fr) }
+  .wrap.split .main { display:none }
+  .panel { border-left:0; position:static; max-height:none }
+  .back { display:inline-flex; justify-self:start }
+  .plan { grid-auto-flow:row; grid-auto-columns:auto; overflow:visible }
+  .top { flex-wrap:wrap }
+  .runs { flex-basis:100%; max-width:none }
+  .wide { display:grid; width:100% }
+  .wide .pl-btn { width:100%; min-height:44px; justify-content:center; text-align:center }
+  .pop { left:var(--pl-space-2); width:calc(100% - 16px) }
+  .pop.right { right:var(--pl-space-2) }
+}
+@media (prefers-reduced-motion:reduce) { *,*::before { animation:none !important; transition:none !important } }
 </style>
 </head>
 <body>
-<main>
-<header><h1>Swarms</h1><select id="runs" aria-label="Run history"></select>
-<button class="pl-btn" id="new">New swarm</button></header>
-<p id="error" role="alert"></p>
-<form class="panel stack" id="create" hidden>
-<h2>What should the team deliver?</h2>
-<textarea name="goal" aria-label="Goal" placeholder="Build an offline feed reader with a search field and a landing page." required maxlength="64000"></textarea>
-<p class="muted">Workers produce answers or new text files. They cannot see your project or execute the generated code.</p>
-<div class="fields">
-<label>Lead and reviewer<select name="lead_model"><option value="">Primary model</option></select></label>
-<label>Workers<select name="worker_model"><option value="">Role default</option></select></label>
-<label>Concurrent workers<input name="concurrency" type="number" min="1" max="8" required value="3"></label>
-<label>Dispatch budget, including review<input name="budget" type="number" min="3" max="64" required value="24"></label>
-</div>
-<label><input name="peer_checks" type="checkbox">Peer checks · Independent workers share evidence after drafting. Allow up to one extra dispatch per worker.</label>
-<div class="bar"><small>Saved on this instance</small><button class="pl-btn pl-btn--primary push">Start swarm</button></div>
-</form>
-<section class="stack" id="dashboard" hidden>
-<div class="panel stack">
-<div class="bar"><span id="status" class="state"></span><small id="meta"></small></div>
-<h2 id="goal"></h2>
-<button id="expand" hidden>Show full goal</button>
-<progress aria-label="Completed assignments" id="progress"></progress>
-<div class="bar"><span id="count"></span><small class="push" id="usage"></small></div>
-<small id="models"></small>
-<small id="measured" hidden></small>
-<div class="bar" id="actions"></div>
-</div>
-<details id="report" class="panel" hidden><summary id="heading"></summary><div class="prose" id="answer"></div></details>
-<div id="assignments"></div>
-<details><summary>Run history</summary><ol id="history"></ol></details>
-</section>
-<dialog id="editor">
-<form id="edit" class="stack">
-<h2 id="editTitle"></h2>
-<div id="adding" class="stack">
-<label>Assignment ID<input name="id" pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="icon"></label>
-<label>Prerequisite IDs, comma separated<input name="needs"></label>
-<label>Allowed delegate<input name="delegate" placeholder="Optional acp:name or a2a:name"></label>
-<small>Delegates receive the goal and inputs. ACP requests read-only access. A2A peers use their own permissions.</small>
-<label>May ask one question of<input name="ask" placeholder="Optional assignment ID"></label>
-<label>Output files, comma separated<input name="files" placeholder="icon.svg"></label>
-<label>Required text, one check per line<textarea name="requires" placeholder="Optional exact matches"></textarea></label>
-</div>
-<label>Instructions<textarea name="prompt" required maxlength="6000"></textarea></label>
-<small id="hint"></small><p id="editError" role="alert"></p>
-<div class="bar"><button type="button" id="dismiss" class="pl-btn">Back</button><button class="pl-btn pl-btn--primary push">Apply</button></div>
-</form>
-</dialog>
-<dialog id="repeat">
-<form method="dialog" class="stack">
-<h2>Repeat external work?</h2>
-<p>Check the outcome and any remote side effects before authorizing another call.</p>
-<p class="prose" id="receipts"></p>
-<div class="bar"><button class="pl-btn" value="cancel" autofocus>Back</button>
-<button class="pl-btn pl-btn--primary push" value="verified">I verified these attempts</button></div>
-</form>
-</dialog>
-</main>
+<p id="error" class="pl-callout pl-callout--error" role="alert" hidden></p>
+<div id="sw"></div>
+<div id="live" class="sr" role="status"></div>
+<dialog id="repeat"><form method="dialog" class="stack">
+<h2>Send this outside work again?</h2>
+<p>An earlier request may already have gone through. Check the other agent first, so the work isn't done twice.</p>
+<p class="prose small" id="receipts"></p>
+<div class="actions"><button class="pl-btn pl-btn--primary" value="verified">I checked, send it again</button><button class="pl-btn" value="cancel" autofocus>Cancel</button></div>
+</form></dialog>
 <script type="module">
 const $ = id => document.getElementById(id);
-const kit = await import(base + '/_ds/plugin-kit.js').catch(err=>{
-  $('error').textContent='Plugin kit failed to load. Check the console build and reload.';
-  throw err;
-});
+const showError = err => { $('error').textContent = err?.message || ''; $('error').hidden = !err; };
+const kit = await import(base + '/_ds/plugin-kit.js').catch(err => { showError(Error('This view could not load. Reload the page.')); throw err; });
 kit.initPluginView();
+
 const path = '/api/plugins/swarms/runs';
-const create = $('create'), edit = $('edit');
-let selected = null, current, editing, sequence = 0, sending = false;
-function node(tag, text, style) {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  if (style) el.className = style;
-  return el;
+const ACTIVE = ['planning', 'running', 'reviewing'];
+const EXAMPLES = [
+  ['Welcome pack for a hiking club', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
+  ['Free seats on two buses', 'Two buses go to a spring hike. Red has 26 seats, 14 reservations and 3 cancellations. Blue has 30 seats, 22 reservations and 1 cancellation. Have one worker count each bus, then give the total free seats in one short answer.'],
+];
+let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false;
+let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null;
+
+/* ---------- words ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const list = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
+const plural = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+const first = s => (String(s || '').replace(/[*`#]/g, '').trim().match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] || String(s || '')).slice(0, 220);
+const runTitle = r => r.title || (r.goal.split(/\n|(?<=[.!?])\s/)[0] || r.goal).slice(0, 90);
+const nameOf = key => { const s = run.rows[key]?.spec; return !s ? key : s.title || (s.files.length === 1 ? s.files[0] : s.id); };
+const names = keys => list(keys.map(nameOf));
+const when = at => { const d = new Date(at * 1000), t = d.toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+  return d.toDateString() === new Date().toDateString() ? 'today ' + t : d.toLocaleDateString([], { month:'short', day:'numeric' }) + ' ' + t; };
+const REASONS = {
+  too_long: 'It was too long', wrong_files: 'It returned the wrong files', empty: 'A file came back empty',
+  missing_text: 'Required text was missing', unreadable: "The reply couldn't be read", timeout: 'It took too long to answer',
+  model: "The model couldn't be reached", setup: "It couldn't start",
+};
+const btn = (label, act, style = '', data = '') => `<button type="button" class="pl-btn ${style && 'pl-btn--' + style}" data-act="${act}" ${data}>${esc(label)}</button>`;
+const dot = (tone, pulse) => `<span aria-hidden="true" class="pl-dot ${tone === 'hollow' ? 'dot-hollow' : tone ? 'pl-dot--' + tone : ''} ${pulse ? 'pl-dot--pulse' : ''}"></span>`;
+
+/** Prose from a model. Everything is escaped, and only links to this run's files are live. */
+function markdown(text, files = {}) {
+  const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => { const f = href.replace(/^\.\//, '');
+      return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>` : `${label} (${href})`; });
+  const out = []; let items = [], tag = '', code = null, para = [];
+  const flush = () => {
+    if (items.length) out.push(`<${tag}>${items.map(i => `<li>${i}</li>`).join('')}</${tag}>`);
+    if (para.length) out.push(`<p>${para.join('<br>')}</p>`);
+    items = []; para = [];
+  };
+  for (const line of String(text).split('\n')) {
+    if (/^\s*```/.test(line)) { if (code) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else { flush(); code = []; } continue; }
+    if (code) { code.push(line); continue; }
+    const head = line.match(/^(#{1,6})\s+(.*)/), item = line.match(/^\s*(?:([-*+])|\d+[.)])\s+(.*)/);
+    if (head) { flush(); const h = head[1].length === 1 ? 'h3' : 'h4'; out.push(`<${h}>${inline(head[2])}</${h}>`); }
+    else if (item) { const next = item[1] ? 'ul' : 'ol'; if (para.length || (items.length && tag !== next)) flush(); tag = next;
+      items.push(inline(item[2]).replace(/^\[( |x)\] /i, (_, x) => x === ' ' ? '☐ ' : '☑ ')); }
+    else if (!line.trim()) flush();
+    else { if (items.length) flush(); para.push(inline(line)); }
+  }
+  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+  flush();
+  return `<div class="md">${out.join('')}</div>`;
 }
-function button(label, action, primary=false) {
-  const el = node('button',label,'pl-btn' + (primary ? ' pl-btn--primary' : ''));
-  el.onclick = action;
-  return el;
+
+/* ---------- what each worker is doing ---------- */
+const editable = () => run && run.state !== 'cancelled' && (!run.owner || ACTIVE.includes(run.state));
+const eventsFor = key => run.events.filter(e => e.target === key);
+function rowState(key) {
+  const row = run.rows[key], s = row.spec, events = eventsFor(key);
+  const unmet = s.needs.filter(k => run.rows[k]?.state !== 'done');
+  const changed = events.some(e => e.action === 'directed' && e.revision === run.revision);
+  const making = s.files.length ? 'Writing ' + (s.files.length > 2 ? plural(s.files.length, 'file') : list(s.files)) : 'Working on the answer';
+  const redo = run.redone && row.feedback && !row.correcting && !row.repaired;
+  switch (row.state) {
+    case 'done': return ['success', 'Done', first(row.result.summary) || 'Done'];
+    case 'failed': return ['error', "Couldn't finish", (REASONS[row.kind] || "It couldn't finish") + '.'];
+    case 'cancelled': return ['', 'Stopped', 'Stopped'];
+    case 'repair': case 'repairing': return ['info', 'Being fixed', 'The lead is rewriting this part so it can succeed.', true];
+    case 'checking': return ['info', 'Working', 'Checking what other workers found', true];
+    case 'answering': return ['info', 'Working', `Getting an answer from ${nameOf(s.ask)}`, true];
+    case 'revising': return ['info', 'Working', 'Finishing with the answer it got', true];
+    case 'waiting': return ['info', 'Paused', 'Draft done. Waiting for the others to finish theirs.'];
+    case 'asking': return ['info', 'Paused', `Waiting to ask ${nameOf(s.ask)} a question`];
+    case 'running': return ['info', 'Working', row.correcting && row.kind === 'too_long' ? 'Its files were too long. Shortening them.' :
+      row.correcting ? `${REASONS[row.kind] || 'Its reply was rejected'}. Fixing it.` : row.repaired ? making + ' with new instructions from the lead' :
+      redo ? "Redoing it with the reviewer's notes" : changed ? 'Redoing it with your change' : making, true];
+  }
+  if (unmet.length && run.state !== 'cancelled') return ['hollow', 'Waiting', unmet.length > 2 ?
+    `Waits for ${s.needs.length} parts · ${s.needs.length - unmet.length} ready` : 'Waits for ' + names(unmet)];
+  return run.state === 'cancelled' ? ['', 'Stopped', "Didn't start"] : ['hollow', 'Up next', run.state === 'blocked' ? "Hasn't started" : 'Starts when a worker is free'];
 }
+function steps() {
+  const depth = {}, level = (k, seen = []) => depth[k] ??= seen.includes(k) ? 0 :
+    Math.max(-1, ...[...run.rows[k].spec.needs, ...(run.rows[k].spec.ask ? [run.rows[k].spec.ask] : [])].filter(n => run.rows[n]).map(n => level(n, [...seen, k]))) + 1;
+  const cols = [];
+  for (const key of Object.keys(run.rows)) (cols[level(key)] ??= []).push(key);
+  return cols.filter(Boolean);
+}
+function rowHtml(name, [tone, word, line, pulse], key) {
+  const inside = `${dot(tone, pulse)}<b>${esc(name)}</b><span class="small">${word}</span><span class="small line">${esc(line)}</span>`;
+  return `<li>${key ? `<button type="button" class="row" id="row-${key}" data-act="worker" data-key="${key}" aria-current="${worker === key}">${inside}</button>` : `<div class="row">${inside}</div>`}</li>`;
+}
+function plan(heading = true) {
+  const total = Object.keys(run.rows).length;
+  const review = run.accepted_by ? ['', 'Overruled', 'You accepted the result as it is.'] : run.state === 'done' ? ['success', 'Done', 'Accepted'] : run.state === 'reviewing' ? ['info', 'Working', `Checking ${total > 1 ? `all ${total} parts together` : 'the result'}`, true] :
+    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
+  const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
+    <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
+  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.used < run.budget ? btn('Add a worker', 'add', 'ghost') : ''}</div>
+    <div class="plan" data-scroll="plan">${cols}<section class="step"><div><h3>Review</h3><span class="small">Checks everything together</span></div><ol>${rowHtml('The reviewer', review)}</ol></section></div></section>`;
+}
+
+/* ---------- the result ---------- */
+function outputs() {
+  const files = {}, answers = [];
+  for (const [key, row] of Object.entries(run.rows)) {
+    const work = row.result || row.draft;
+    if (!work) continue;
+    for (const [name, text] of Object.entries(work.files)) files[name] = { text, key };
+    if (!Object.keys(work.files).length) answers.push([key, work.summary]);
+  }
+  return { files, answers };
+}
+function result() {
+  const { files, answers } = outputs(), all = Object.keys(files), done = run.state === 'done';
+  if (!all.length && !answers.length) return '';
+  if (!files[file]) file = all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
+  const saved = run.artifacts[run.revision];
+  const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
+      (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
+    : btn(all.length ? 'Download finished files' : 'Download finished work', 'download');
+  const note = done ? '' : `<p class="small">${ACTIVE.includes(run.state) ? 'Work so far. It can still change, and the reviewer has not accepted it.' : "The reviewer hasn't accepted these."}</p>`;
+  const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file);
+  const viewer = all.length ? `<div class="files"><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
+      `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(f)}</button>`).join('')}</div>
+    <div class="bar">${md ? `<div class="pl-segmented" role="group" aria-label="Show as">${[['Preview', false], ['Source', true]].map(([t, v]) =>
+      `<button type="button" class="pl-seg ${source === v ? 'pl-seg--active' : ''}" data-act="source" data-source="${v ? 1 : ''}" aria-pressed="${source === v}">${t}</button>`).join('')}</div>` :
+      `<span class="small">${texts[file].length.toLocaleString()} characters</span>`}
+      <div class="actions">${btn('Copy', 'copy', 'ghost')}${editable() ? btn('Change this file', 'worker', 'ghost', `data-key="${files[file].key}" data-focus="change"`) : ''}</div></div>
+    <div class="body" role="tabpanel" tabindex="0" aria-label="${esc(file)}" data-scroll="file-${esc(file)}">${md && !source ? markdown(texts[file], texts) : `<pre>${esc(texts[file])}</pre>`}</div></div>` : '';
+  // The last step holds the final answer. Earlier answers are its ingredients.
+  const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k)), shown = done && final.length ? final : answers;
+  const prose = !all.length ? shown.map(([k, text]) => `<div class="files"><div class="body">${shown.length > 1 ? `<h3>${esc(nameOf(k))}</h3>` : ''}${markdown(text)}</div></div>`).join('') : '';
+  return `<section class="stack"><div class="bar"><h2>${done ? 'The result' : 'Finished so far'}</h2><div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
+}
+
+/* ---------- when it stops ---------- */
+function tried(key) {
+  const lines = [];
+  for (const e of eventsFor(key)) {
+    if (e.error) lines.push(e.phase === 'repair' ? "The lead's new instructions didn't work out." : `${REASONS[e.kind] || "It didn't pass"}. ${e.kind === 'too_long' ? e.error : ''}`);
+    if (e.action === 'repaired') lines.push('The lead changed the instructions: ' + (e.note || 'narrower scope') + (e.parts.length > 1 ? ` It is now ${e.parts.length} parts.` : ''));
+    if (e.action === 'directed') lines.push(`You said: “${e.note}”`);
+  }
+  // The same rejection in a row is one fact with a count.
+  return lines.reduce((out, line) => { const last = out.at(-1); if (last?.line === line) last.n++; else out.push({ line, n: 1 }); return out; }, [])
+    .map(({ line, n }) => n > 1 ? `${line} (${n} times)` : line);
+}
+const noteBox = (label, hint, id = 'note') => `<div class="field"><label for="${id}">${esc(label)}</label><textarea class="pl-input pl-textarea" id="${id}" rows="3" maxlength="4000" placeholder="${esc(hint)}"></textarea></div>`;
+function callout(tone, title, body, buttons = '') {
+  return `<section class="pl-callout pl-callout--${tone}" id="callout" tabindex="-1"><h2>${esc(title)}</h2>${body}${buttons && `<div class="actions wide">${buttons}</div>`}</section>`;
+}
+function blocked() {
+  const { kind, message } = run.problem, keys = (run.problem.parts || []).filter(k => run.rows[k]);
+  const kept = Object.keys(run.rows).filter(k => run.rows[k].state === 'done' && !keys.includes(k));
+  const safe = kept.length ? `<p class="muted">${esc(names(kept))} ${kept.length > 1 ? 'are' : 'is'} done and stay${kept.length > 1 ? '' : 's'}.</p>` : '';
+  const complete = Object.values(run.rows).every(r => r.state === 'done');
+  const error = `<details data-key="error"><summary>Show the full error</summary><pre class="error">${esc(message || run.summary)}</pre></details>`;
+  if (kind === 'planning') return callout('error', "The lead couldn't make a plan", `<p>It tried and didn't return a plan the swarm can use. Trying again asks for a fresh plan. A shorter or clearer goal often helps.</p>${error}`,
+    btn('Change the goal', 'again', 'primary') + btn('Ask for a new plan', 'retry'));
+  if (kind === 'attempts') {
+    const need = suggested();
+    const text = `<p>It used ${run.used} of the ${run.budget} it was allowed${keys.length ? `, and ${esc(names(keys))} still need${keys.length > 1 ? '' : 's'} work` : ''}. It can continue from here.</p>${safe}`;
+    return !Object.keys(run.rows).length || need <= run.budget ? callout('warning', 'This swarm ran out of attempts', text.replace(' It can continue from here.', ' Start again with a smaller goal or more attempts.'), btn('Start again', 'again', 'primary'))
+      : callout('warning', 'This swarm ran out of attempts', text, btn(`Allow ${need - run.budget} more and continue`, 'extend', 'primary', `data-budget="${need}"`));
+  }
+  if (kind === 'temporary') {
+    if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn('Accept it without a review', 'accept'));
+    return callout('error', `${names(keys)} couldn't finish`, `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind] || 'Something went wrong'))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`,
+      btn('Try again', 'retry', 'primary'));
+  }
+  if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
+    `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
+     <details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>${noteBox('What should change?', 'For example: Keep the search box, but drop the import feature.')}`,
+    btn('Send and redo', 'direct', 'primary') + btn('Accept it as it is', 'accept'));
+  return callout('warning', `${names(keys)} need${keys.length > 1 ? '' : 's'} your direction`, `<p>The swarm already tried to fix this itself. Doing the same again won't help.</p>
+    ${keys.map(k => { const t = tried(k); return `<div>${keys.length > 1 ? `<b>${esc(nameOf(k))}</b>` : ''}<ul class="tried">${t.slice(-6).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`; }).join('')}
+    ${safe}${noteBox('What should it do differently?', 'For example: Leave out the settings screen and keep the styling simple.')}`, btn('Send and continue', 'direct', 'primary') + (keys.length === 1 ? btn('Edit its instructions', 'edit', 'ghost', `data-key="${keys[0]}"`) : ''));
+}
+function suggested() {
+  const rows = Object.values(run.rows), left = rows.filter(r => r.state !== 'done').length + run.failed_assignments.length;
+  return Math.min(64, Math.max(run.used, run.budget) + Math.max(4, left * 3 + 2));
+}
+
+/* ---------- pages ---------- */
+function topBar() {
+  const group = r => ACTIVE.includes(r.state) ? 'Working' : r.state === 'blocked' && !r.owner ? 'Needs you' : 'Earlier';
+  const meta = r => ({ planning: 'planning', running: `${r.done ?? 0} of ${r.total} parts done`, reviewing: 'in review', done: 'ready · ' + when(r.updated), blocked: 'stopped · ' + when(r.updated), cancelled: 'stopped by you · ' + when(r.updated) }[r.state]) + (r.owner ? ' · from ' + r.owner.replace(/^[a-z_]*board:/, 'board card ') : '');
+  const tone = r => ACTIVE.includes(r.state) ? 'info' : { done: 'success', blocked: 'warning' }[r.state] || '';
+  const groups = ['Needs you', 'Working', 'Earlier'].map(g => [g, runs.filter(r => group(r) === g)]).filter(([, rs]) => rs.length);
+  return `<nav class="top" aria-label="Swarms">${runs.length ? `<button type="button" class="pl-btn runs" id="b-runs" data-act="pop" data-pop="runs" aria-expanded="${pop === 'runs'}"><span><span class="muted">Runs · </span>${esc(run ? runTitle(run) : 'New swarm')}</span><span aria-hidden="true">▾</span></button>` : ''}
+    <div class="actions">${selected ? btn('New swarm', 'new') : ''}${run && selected ? `<button type="button" class="pl-btn pl-btn--ghost" id="b-more" data-act="pop" data-pop="more" aria-expanded="${pop === 'more'}">More</button>` : ''}</div>
+    <div class="pl-menu pop" ${pop === 'runs' ? '' : 'hidden'}>${runs.length > 6 ? '<input class="pl-input" id="find" type="search" placeholder="Find a run" aria-label="Find a run">' : ''}
+      ${groups.map(([g, rs]) => `<div role="group" aria-label="${g}"><h3>${g}</h3>${rs.map(r => `<button type="button" class="pl-menu__item run" data-act="run" data-id="${r.id}" data-find="${esc((runTitle(r) + ' ' + r.goal).toLowerCase())}" aria-current="${r.id === selected}">${dot(tone(r))}<b>${esc(runTitle(r))}</b><span class="small">${esc(meta(r))}</span></button>`).join('')}</div>`).join('')}
+      <p class="small">Runs are kept for 30 days after their last change.</p></div>
+    <div class="pl-menu pop right" ${pop === 'more' ? '' : 'hidden'}>${run ? `${ACTIVE.includes(run.state) || (run.state === 'blocked' && !run.owner) ? '<button type="button" class="pl-menu__item pl-menu__item--destructive" data-act="cancel">Stop swarm</button>' : ''}
+      ${editable() && run.state === 'done' ? '<button type="button" class="pl-menu__item" data-act="review-note">Change the result</button>' : ''}
+      <button type="button" class="pl-menu__item" data-act="again">Start a new one from this</button><button type="button" class="pl-menu__item" data-act="copy-id">Copy run ID</button>` : ''}</div></nav>`;
+}
+function newPage() {
+  const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
+  const p = prefill || {};
+  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What should the swarm deliver?</label></h1>
+    ${runs.length ? '' : '<p class="muted">A lead splits your goal into parts. Workers each take one part, and a reviewer checks the result before you get it.</p>'}
+    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint">${esc(p.goal || '')}</textarea>
+    <p class="small" id="goal-hint">Name the files or the answer you want, and how they fit together. Workers write new text only. They can't see your project or run code.</p></div>
+    <div class="actions" role="group" aria-label="Examples">${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
+    <details data-key="options"><summary>Options</summary><div class="stack">
+      <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="worker_model">Workers</label><select class="pl-select" id="worker_model">${opt('Default for workers', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="concurrency">Work at the same time</label><select class="pl-select" id="concurrency">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}" ${n === (p.concurrency || 3) ? 'selected' : ''}>${plural(n, 'worker')}</option>`).join('')}</select></div>
+      <div class="field"><label for="budget">Attempts allowed</label><input class="pl-input" id="budget" type="number" min="3" max="64" required value="${p.budget || 24}" aria-describedby="budget-hint">
+        <p class="small" id="budget-hint">Planning, each worker, each fix and the review use one each. If it runs out, you can allow more.</p></div>
+      <div class="field"><label class="check"><input type="checkbox" id="peer_checks" ${p.peer_checks ? 'checked' : ''}> Let workers check each other's findings</label>
+        <p class="small">Useful when parts share facts, like two counts that must add up. Adds up to one attempt per worker.</p></div></div></details>
+    <div class="actions wide"><button class="pl-btn pl-btn--primary">Start swarm</button>${runs.length ? btn('Cancel', 'cancel-new', 'ghost') : ''}</div></form></main>`;
+}
+function status() {
+  const total = Object.keys(run.rows).length, done = Object.values(run.rows).filter(r => r.state === 'done').length;
+  return { planning: ['info', 'planning', 'The lead is splitting your goal into parts.'], running: ['info', 'working', `${done} of ${total} parts done`],
+    reviewing: ['info', 'reviewing', 'The reviewer is checking everything together.'], done: ['success', 'ready', (run.accepted_by ? 'You accepted it · ' : 'The reviewer accepted it · ') + when(run.updated)],
+    blocked: run.owner ? ['', 'stopped', 'The board card decides what happens next.'] : ['warning', 'needs you', 'Waiting for you'], cancelled: ['', 'stopped', 'You stopped this swarm. Nothing more will run.'] }[run.state];
+}
+function page() {
+  const [tone, word, line] = status(), total = Object.keys(run.rows).length, active = ACTIVE.includes(run.state);
+  const done = Object.values(run.rows).filter(r => r.state === 'done').length;
+  const lastChange = run.events.findLast(e => e.revision === run.revision && ['directed', 'redoing'].includes(e.action));
+  let body = '';
+  if (run.owner && !active) body += callout('info', 'This belongs to ' + run.owner.replace(/^[a-z_]*board:/, 'board card '), '<p>Accept it or send it back on the board. Sending it back starts a fresh swarm.</p>');
+  if (run.state === 'planning') body += `<section class="stack" aria-busy="true"><h2 style="font-size:var(--pl-font-size-base)">The plan</h2><div class="pl-skel skel"></div><div class="pl-skel skel"></div><div class="pl-skel skel"></div></section>`;
+  if (run.state === 'blocked' && !run.owner) body += blocked();
+  if (active && lastChange) body += callout('info', lastChange.action === 'redoing' ? `The reviewer sent ${names(lastChange.parts)} back` : 'Working on your change',
+    `<p>${esc(lastChange.action === 'redoing' ? 'It is being redone with these notes: ' : 'You asked: ')}“${esc(lastChange.note)}”</p>`);
+  const progress = active && total ? `<div class="pl-progress"><div class="pl-progress__track" role="progressbar" aria-label="Parts done" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><div class="pl-progress__fill" style="width:${100 * done / total}%"></div></div></div>` : '';
+  if (run.state === 'done') {
+    body += result();
+    body += callout('success', run.accepted_by ? 'You accepted this' : 'The reviewer accepted it', run.accepted_by ? `<p>The reviewer had sent it back. Its notes are below.</p><details data-key="review"><summary>Read the review</summary>${markdown(run.summary)}</details>` :
+      `<p>${esc(run.verdict || first(run.summary))}</p><details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>`);
+    body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'worker')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
+  } else if (total) {
+    body += progress + plan();
+    body += result();
+  }
+  return `${topBar()}<div class="wrap ${worker || mode === 'add' ? 'split' : ''}"><main class="main"><div class="inner"><h1 class="sr">Swarms</h1>
+    <header class="head"><div class="actions"><span class="pl-badge ${tone && 'pl-badge--' + tone}">${word}</span><span class="muted">${esc(line)}</span></div>
+      <h2 id="title" tabindex="-1">${esc(runTitle(run))}</h2>${run.goal.trim() === runTitle(run) ? '' : `<p class="goal" id="goaltext">${esc(run.goal)}</p>${run.goal.length > 180 ? '<button type="button" class="pl-link small" data-act="goal">Show full goal</button>' : ''}`}</header>
+    ${body}<footer class="foot small"><span>${run.used} of ${run.budget} attempts used${usage ? ' · ' + esc(usage) : ''}</span>${window.parent !== window ? '<button type="button" class="pl-link" data-act="details">Run details</button>' : ''}</footer>
+    </div></main>${mode === 'add' ? form() : worker && run.rows[worker] ? mode === 'edit' ? form(worker) : panel(worker) : ''}</div>`;
+}
+
+/* ---------- one worker ---------- */
+function dependents(key) {
+  const out = new Set([key]);
+  for (let grew = true; grew;) { grew = false; for (const [k, r] of Object.entries(run.rows)) if (!out.has(k) && [...r.spec.needs, r.spec.ask].some(n => out.has(n))) { out.add(k); grew = true; } }
+  return [...out];
+}
+function impact(key) { const keys = dependents(key); return `${names(keys)} will redo ${keys.length > 1 ? 'their' : 'its'} work. Then the reviewer checks again.`; }
+function panel(key) {
+  const row = run.rows[key], s = row.spec, [tone, word, line, pulse] = rowState(key), work = row.result || row.draft;
+  const users = Object.keys(run.rows).filter(k => [...run.rows[k].spec.needs, run.rows[k].spec.ask].includes(key));
+  const seen = new Map(); let n = 0;
+  for (const e of eventsFor(key)) if (e.task_id) { if (e.phase !== 'repair') n++; seen.set(e, e.phase === 'repair' ? 'The lead' : 'Try ' + n); }
+  const history = run.events.filter(e => seen.has(e) || (e.target === key && ['repaired', 'directed'].includes(e.action))).reverse().map(e => {
+    if (e.action === 'repaired') return `<b>The lead changed this part.</b> ${esc(e.note)}`;
+    if (e.action === 'directed') return `<b>You said:</b> “${esc(e.note)}”`;
+    const state = { running: 'working now', finished: 'done', superseded: 'replaced by a later change', cancelled: 'stopped' }[e.state];
+    return `<b>${seen.get(e)}</b> · ${state || esc((REASONS[e.kind] || "didn't pass").toLowerCase()) + (e.error ? `<br><span class="small">${esc(e.error)}</span>` : '')}`;
+  });
+  const section = (title, body) => `<section><h3>${title}</h3>${body}</section>`;
+  const can = editable() && run.used < run.budget;
+  return `<aside class="panel" aria-labelledby="pname" data-scroll="panel">${btn('Back to the swarm', 'close', 'ghost', 'data-back').replace('class="', 'class="back ')}
+    <div class="bar"><h2 id="pname" tabindex="-1">${esc(nameOf(key))}</h2>${btn('Close', 'close', 'ghost')}</div>
+    <p class="actions">${dot(tone, pulse)}<span>${word}</span></p><p class="muted">${esc(line)}</p>
+    ${can ? `<section>${noteBox(`Tell ${nameOf(key)} what to change`, 'For example: Use metric units.', 'change')}<p class="small">${esc(impact(key))}</p><div class="actions wide">${btn('Send change', 'steer', 'primary')}</div></section>` : ''}
+    ${work ? section(row.result ? 'What it delivered' : 'Its draft', `<div>${markdown(work.summary)}</div><div class="actions">${Object.keys(work.files).map(f => `<button type="button" class="pl-chip" data-act="file" data-file="${esc(f)}">${esc(f)}</button>`).join('')}</div>`) : ''}
+    ${row.error ? section('What went wrong', `<p class="prose">${esc(row.error)}</p>`) : ''}
+    ${s.delegate ? section('Handed off to', esc(s.delegate)) : ''}
+    ${row.question ? section(`Question for ${esc(nameOf(s.ask))}`, `<p class="prose">“${esc(row.question)}”</p><p class="prose">${row.reply ? 'Reply: “' + esc(row.reply) + '”' : 'Waiting for a reply.'}</p>`) : ''}
+    ${row.draft?.finding ? section('Finding it shared', `<p class="prose">${esc(row.draft.finding.claim)}</p><p class="prose muted">${esc(row.draft.finding.evidence)}</p>`) : ''}
+    ${row.check_note ? section('What it checked', `<p class="prose">${esc(row.check_note)}</p>`) : ''}
+    <section><details data-key="instructions-${key}"><summary>Its instructions</summary><p class="prose">${esc(s.prompt)}</p>${s.requires.length ? `<p class="small">Must include: ${esc(s.requires.join(' · '))}</p>` : ''}</details></section>
+    ${history.length ? section('What happened', `<ol class="history">${history.map(h => `<li>${h}</li>`).join('')}</ol>`) : ''}
+    ${can ? `<div class="actions">${btn('Edit instructions', 'edit', '', `data-key="${key}"`)}${Object.keys(run.rows).length > 1 ? users.length ? `<span class="small">${esc(names(users))} need${users.length > 1 ? '' : 's'} this part, so it can't be removed.</span>` : btn('Remove from the plan', 'remove', 'ghost') : ''}</div>` : ''}</aside>`;
+}
+function form(key) {
+  const s = key ? run.rows[key].spec : { prompt: '', needs: [], files: [], requires: [], title: '' };
+  const blockedBy = key ? dependents(key) : [], others = Object.keys(run.rows).filter(k => k !== key);
+  return `<aside class="panel" aria-labelledby="pname" data-scroll="form"><div class="bar"><h2 id="pname" tabindex="-1">${key ? 'Edit ' + esc(nameOf(key)) : 'Add a worker'}</h2></div>
+    <form class="stack" id="edit"><div class="field"><label for="f-title">Name</label><input class="pl-input" id="f-title" maxlength="80" required value="${esc(key ? nameOf(key) : '')}" placeholder="Sign-up sheet"></div>
+    <div class="field"><label for="f-prompt">Instructions</label><textarea class="pl-input pl-textarea" id="f-prompt" rows="9" maxlength="6000" required>${esc(s.prompt)}</textarea></div>
+    ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
+    <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
+    <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
+    ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
+    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${key ? 'Save and redo' : 'Add worker'}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
+}
+
+/* ---------- drawing ---------- */
+let drawn = '';
+function draw(focus) {
+  const html = !loaded ? '' : selected && run ? page() : selected ? topBar() : newPage();
+  if (html !== drawn) {
+    const root = $('sw'), keep = {}, open = new Set(), closed = new Set(), scroll = {};
+    for (const el of root.querySelectorAll('input[id],textarea[id],select[id]')) keep[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    for (const el of root.querySelectorAll('details[data-key]')) (el.open ? open : closed).add(el.dataset.key);
+    for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
+    const active = document.activeElement, id = active?.id, act = active?.dataset?.act, range = active?.selectionStart != null && [active.selectionStart, active.selectionEnd];
+    const wide = $('goaltext')?.classList.contains('open'), same = draw.key === [selected, worker, mode].join();
+    root.innerHTML = drawn = html;
+    if (same) {
+      for (const [k, v] of Object.entries(keep)) { const el = $(k); if (el) el.type === 'checkbox' ? el.checked = v : el.value = v; }
+      if (wide) toggleGoal();
+    }
+    for (const el of root.querySelectorAll('details[data-key]')) if (open.has(el.dataset.key)) el.open = true;
+    for (const el of root.querySelectorAll('[data-scroll]')) if (scroll[el.dataset.scroll]) [el.scrollTop, el.scrollLeft] = scroll[el.dataset.scroll];
+    const back = (id && $(id)) || (act && root.querySelector(`[data-act="${act}"]`));
+    if (back && active !== document.body && !focus) { back.focus({ preventScroll: true }); if (range && back.setSelectionRange) try { back.setSelectionRange(...range); } catch { /* number inputs */ } }
+    draw.key = [selected, worker, mode].join();
+  }
+  if (focus) $(focus)?.focus();
+  const say = run && selected ? run.id + status().slice(1).join('. ') : '';
+  if (say !== announced) { announced = say; $('live').textContent = run && selected ? `${runTitle(run)}: ${status().slice(1).join('. ')}` : ''; }
+}
+function toggleGoal() {
+  const open = $('goaltext')?.classList.toggle('open'), b = $('sw').querySelector('[data-act=goal]');
+  if (b) b.textContent = open ? 'Show less' : 'Show full goal';
+}
+
+/* ---------- server ---------- */
 async function request(url, data) {
-  const res = await kit.apiFetch(url, data ? {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-  } : {});
-  const body = await res.json();
+  const res = await kit.apiFetch(url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail=body.detail;
-    const err=Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || res.statusText);
-    if (res.status===409) err.attempts=detail?.attempts;
+    const detail = body.detail, err = Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || 'The server did not answer. Try again in a moment.');
+    if (res.status === 409) err.attempts = detail?.attempts;
     throw err;
   }
   return body;
 }
-function showError(err) { $(editing ? 'editError' : 'error').textContent = err.message; }
-async function refresh() {
-  const stamp = ++sequence;
-  const {runs} = await request(path);
+async function refresh(focus) {
+  const stamp = ++sequence, got = await request(path);
   if (stamp !== sequence) return;
-  if (selected === null) selected = runs[0]?.id || '';
-  const options = runs.map(r => new Option(r.state + ' · ' + (r.owner ? r.owner+' · '+r.id : r.goal), r.id));
-  if (document.activeElement !== $('runs')) $('runs').replaceChildren(new Option('Select a run', ''), ...options);
-  $('runs').value = selected;
-  $('create').hidden = !!selected;
-  $('dashboard').hidden = !selected;
-  if (!selected) return;
-  if (current?.id === selected && current.updated === runs.find(r=>r.id===selected)?.updated) return;
-  const run = await request(path+'/'+selected);
-  if (stamp !== sequence) return;
-  current = run;
-  draw(run);
-  // Use turn costs once. Ledger edge costs describe the same work.
-  $('measured').hidden=true;
-  request('/api/runs/'+run.id).then(({turns})=>{
-    if (run!==current || !turns?.length) return;
-    const measured=[...new Set(turns.map(t=>t.model).filter(Boolean))].join(', ');
-    const tokens=turns.reduce((n,t)=>n+(t.total_tokens||0),0);
-    const priced=turns.every(t=>typeof t.cost_usd==='number');
-    const price=priced?' · $'+turns.reduce((n,t)=>n+t.cost_usd,0).toFixed(3):'';
-    $('measured').textContent='Recorded usage · '+measured+' · '+tokens.toLocaleString()+' tokens'+price;
-    $('measured').hidden=false;
-  }).catch(()=>{}); // The ledger is optional.
+  runs = got.runs;
+  if (selected === null) selected = (runs.find(r => r.state === 'blocked' && !r.owner && Date.now() / 1000 - r.updated < 86400) || runs[0])?.id || '';
+  const brief = runs.find(r => r.id === selected);
+  if (selected && !brief) { selected = runs[0]?.id || ''; run = null; }
+  if (selected && (run?.id !== selected || run.updated !== brief?.updated)) {
+    const next = await request(path + '/' + selected);
+    if (stamp !== sequence) return;
+    if (run?.id !== next.id) usage = '';
+    run = next;
+    if (worker && !run.rows[worker]) { worker = null; mode = 'view'; }
+    measure(next);
+  }
+  loaded = true;
+  draw(focus);
 }
-async function send(data, run) {
-  if (sending) return;
-  sending = true;
-  $('error').textContent = $('editError').textContent = '';
+/** Turn costs, once. Ledger edge costs describe the same work. The ledger is optional. */
+function measure(of) {
+  request('/api/runs/' + of.id).then(({ turns }) => {
+    if (run !== of || !turns?.length) return;
+    const priced = turns.every(t => typeof t.cost_usd === 'number');
+    usage = [turns.reduce((n, t) => n + (t.total_tokens || 0), 0).toLocaleString() + ' tokens', priced && '$' + turns.reduce((n, t) => n + t.cost_usd, 0).toFixed(2),
+      [...new Set(turns.map(t => t.model).filter(Boolean))].join(', ')].filter(Boolean).join(' · ');
+    draw();
+  }).catch(() => {});
+}
+async function send(data, creating, focus = 'title') {
+  if (sending) return false;
+  sending = true; showError();
   try {
-    const url = run ? path+'/'+run.id+'/change' : path;
-    const command = run ? {...data,revision:run.revision} : data;
-    let r;
-    try {
-      r = await request(url,command);
-    } catch (err) {
-      const attempts=err.attempts;
-      if (!attempts?.length) throw err;
-      const dialog=$('repeat');
-      $('receipts').textContent=attempts.map(e=>[e.target,e.task_id,e.peer_task_id].filter(Boolean).join(' · ')).join('\n');
-      dialog.returnValue='';
-      dialog.showModal();
-      await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
-      if (dialog.returnValue!=='verified') return;
-      r = await request(url,{...command,confirm_attempts:attempts.map(e=>e.task_id)});
+    const url = creating ? path : `${path}/${run.id}/change`, command = creating ? data : { ...data, revision: run.revision };
+    let res;
+    try { res = await request(url, command); } catch (err) {
+      if (!err.attempts?.length) throw err;
+      const dialog = $('repeat');
+      $('receipts').textContent = err.attempts.map(e => [run.rows[e.target] ? nameOf(e.target) : e.target, e.peer_task_id || e.task_id].filter(Boolean).join(' · ')).join('\n');
+      dialog.returnValue = ''; dialog.showModal();
+      await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+      if (dialog.returnValue !== 'verified') return false;
+      res = await request(url, { ...command, confirm_attempts: err.attempts.map(e => e.task_id) });
     }
-    if (editing) $('editor').close();
-    if (!run) create.elements.goal.value='';
-    selected = r.id;
-    await refresh();
-  } catch (err) { showError(err); }
-  finally { sending = false; }
+    if (creating) prefill = null;
+    selected = res.id; run = null; worker = null; mode = 'view';
+    await refresh(focus);
+    return true;
+  } catch (err) { showError(err); scrollTo(0, 0); return false; } finally { sending = false; }
 }
-function openEditor(run, target, replace=false) {
-  editing = {run,target,replace};
-  edit.reset();
-  $('editError').textContent = '';
-  $('adding').hidden = !!target && !replace;
-  edit.elements.id.required = !target;
-  edit.elements.id.readOnly = replace;
-  if (replace) {
-    const spec=run.rows[target].spec;
-    for (const key of ['id','prompt']) edit.elements[key].value=spec[key];
-    for (const key of ['needs','files']) edit.elements[key].value=spec[key].join(', ');
-    edit.elements.delegate.value=spec.delegate || '';
-    edit.elements.ask.value=spec.ask || '';
-    edit.elements.requires.value=spec.requires.join('\n');
-  }
-  $('editTitle').textContent = target ? (replace?'Edit ':'Steer ')+target : 'Add assignment';
-  $('hint').textContent = target ? 'This assignment and its dependents will run again.' : 'Use a unique ID and unclaimed file paths.';
-  $('editor').showModal();
+async function download() {
+  const res = await kit.apiFetch(`${path}/${run.id}/files?revision=${run.revision}${run.state === 'done' ? '' : '&unreviewed=true'}`);
+  if (!res.ok) throw Error('This changed while you were looking at it. Try again.');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = (runTitle(run).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || run.id) + '.zip';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
-$('editor').onclose = () => {editing = null};
-$('dismiss').onclick = () => $('editor').close();
-edit.onsubmit = event => {
-  event.preventDefault();
-  const {run,target,replace} = editing;
-  const data = Object.fromEntries(new FormData(edit));
-  const parts = s => s.split(',').map(x=>x.trim()).filter(Boolean);
-  const task={id:data.id,delegate:data.delegate||null,ask:data.ask||null,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
-    requires:data.requires.split('\n').map(t=>t.trim()).filter(Boolean)};
-  send(target && !replace ? {action:'steer',target,prompt:data.prompt} :
-    {action:replace?'replace':'add',target,task},run);
+async function copy(text, button, label) {
+  await navigator.clipboard.writeText(text);
+  button.textContent = 'Copied'; $('live').textContent = 'Copied';
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
+/** A direction is required, so an empty box points at itself instead of repeating the work. */
+function note(id) {
+  const box = $(id), text = box.value.trim();
+  if (!text) { box.setCustomValidity('Say what should change.'); box.reportValidity(); box.oninput = () => box.setCustomValidity(''); }
+  return text;
+}
+
+/* ---------- actions ---------- */
+const show = (focus) => { drawn = ''; draw(focus); };
+const actions = {
+  pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
+  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; pop = ''; await refresh('title'); },
+  new: () => { prefill = null; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks }; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
+  example: d => { $('goal').value = EXAMPLES[d.i][1]; $('goal').focus(); },
+  goal: toggleGoal,
+  worker: d => { worker = d.key; mode = 'view'; draw(d.focus || 'pname'); },
+  close: () => { const key = worker; worker = null; mode = 'view'; draw(key ? 'row-' + key : 'title'); },
+  add: () => { worker = null; mode = 'add'; draw('f-title'); },
+  edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
+  'cancel-edit': () => { mode = 'view'; draw('pname'); },
+  file: d => { file = d.file; draw('tab-' + file); },
+  source: d => { source = !!d.source; draw(); },
+  copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
+  'copy-id': (d, b) => copy(run.id, b, 'Copy run ID'),
+  details: () => parent.postMessage({ type: 'protoagent:run:open', run_id: run.id }, location.origin),
+  download,
+  save: async () => { await request(`${path}/${run.id}/artifact?revision=${run.revision}`, {}); run = null; await refresh(); },
+  retry: () => send({ action: 'retry' }),
+  review: () => send({ action: 'review' }),
+  accept: () => send({ action: 'accept' }),
+  cancel: () => send({ action: 'cancel' }),
+  extend: d => send({ action: 'extend', budget: Number(d.budget) }),
+  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text }); },
+  'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
+  steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text }); },
+  remove: () => send({ action: 'remove', target: worker }),
 };
-create.onsubmit = event => {
-  event.preventDefault();
-  const data = Object.fromEntries(new FormData(create));
-  send({...data, peer_checks:create.elements.peer_checks.checked,
-    concurrency:Number(data.concurrency), budget:Number(data.budget)});
-};
-function choose(id) {
-  selected=id; current=null; $('error').textContent='';
-  $('dashboard').hidden=true;
-  refresh().catch(showError);
-}
-$('runs').onchange = e => choose(e.target.value);
-$('new').onclick = () => choose('');
-$('expand').onclick = () => {
-  const expanded=$('goal').classList.toggle('expanded');
-  $('expand').textContent=expanded?'Collapse goal':'Show full goal';
-};
-async function download(run) {
-  const resp = await kit.apiFetch(path+'/'+run.id+'/files?revision='+run.revision);
-  if (!resp.ok) throw Error('Result changed. Refresh and try again.');
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(await resp.blob()); a.download=run.id+'.zip';
-  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-}
-function detail(key,label,text,tag='p') {
-  const el = node('details',''); el.dataset.key=key;
-  el.append(node('summary',label),node(tag,text,'prose'));
-  return el;
-}
-// Keep model output inert, including HTML, while making short emphasis readable.
-function answer(text) {
-  const body=$('answer');
-  body.replaceChildren();
-  for (const part of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)) {
-    if (/^\*\*[^*\n]+\*\*$/.test(part)) body.append(node('strong',part.slice(2,-2)));
-    else if (/^`[^`\n]+`$/.test(part)) body.append(node('code',part.slice(1,-1)));
-    else body.append(part);
+$('sw').addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]');
+  if (pop && b?.dataset.act !== 'pop' && !(e.target.closest('.pop') && !b)) { pop = ''; if (!b || !['copy-id'].includes(b.dataset.act)) draw(); }
+  if (!b) return;
+  showError();
+  try { await actions[b.dataset.act](b.dataset, b); } catch (err) { showError(err); }
+});
+$('sw').addEventListener('input', e => {
+  if (e.target.id !== 'find') return;
+  const q = e.target.value.trim().toLowerCase();
+  for (const el of $('sw').querySelectorAll('.run')) el.hidden = !el.dataset.find.includes(q);
+  for (const el of $('sw').querySelectorAll('.pop [role=group]')) el.hidden = !el.querySelector('.run:not([hidden])');
+});
+$('sw').addEventListener('submit', e => {
+  e.preventDefault();
+  const value = id => $(id)?.value.trim() || '', lines = id => value(id).split('\n').map(s => s.trim()).filter(Boolean);
+  if (e.target.id === 'create') return send({ goal: value('goal'), lead_model: value('lead_model'), worker_model: value('worker_model'),
+    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked }, true);
+  const old = mode === 'edit' ? worker : null, title = value('f-title');
+  let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
+  if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
+  send({ action: old ? 'replace' : 'add', ...(old ? { target: old } : {}), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'),
+    needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
+});
+addEventListener('keydown', e => {
+  if ($('repeat').open) return;
+  if (e.key === 'Escape') {
+    if (pop) { const from = 'b-' + pop; pop = ''; draw(from); }
+    else if (mode === 'edit') actions['cancel-edit']();
+    else if (worker || mode === 'add') actions.close();
+    return;
   }
-}
-function draw(run) {
-  const rows=Object.values(run.rows);
-  const done=rows.filter(r=>r.state==='done').length;
-  const active=['planning','running','reviewing'].includes(run.state);
-  $('status').className='state '+run.state; $('status').textContent=run.state;
-  $('meta').textContent=[run.owner,run.id,'revision '+run.revision].filter(Boolean).join(' · ');
-  if ($('goal').textContent !== run.goal) {
-    $('goal').classList.remove('expanded');
-    $('expand').textContent='Show full goal';
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (step && e.target.getAttribute?.('role') === 'tab') {
+    const tabs = [...$('sw').querySelectorAll('[role=tab]')], next = tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length];
+    e.preventDefault(); actions.file({ file: next.dataset.file });
   }
-  $('goal').textContent=run.goal;
-  $('expand').hidden=!$('goal').classList.contains('expanded') && $('goal').scrollHeight<=$('goal').clientHeight;
-  $('count').textContent=done+' of '+rows.length+' assignments complete';
-  $('progress').value=done; $('progress').max=rows.length || 1;
-  $('usage').textContent=run.used+' / '+run.budget+' dispatches · '+run.concurrency+' workers max'+(run.peer_checks?' · Peer checks':'');
-  $('models').textContent='Lead '+(run.lead_model||'· primary model')+'   /   Workers '+(run.worker_model||'· role default');
-  const actions=$('actions'); actions.replaceChildren();
-  if (window.parent!==window) actions.append(button('View run',()=>parent.postMessage(
-    {type:'protoagent:run:open',run_id:run.id}, location.origin)));
-  const editable=run.state!=='cancelled' && run.used<run.budget && (!run.owner || active);
-  if (run.owner && !active) actions.append(node('small','Request changes through '+run.owner+'.'));
-  if (editable && rows.length) actions.append(button('Add assignment',()=>openEditor(run)));
-  if (editable && run.state==='blocked') {
-    const reviewed=Object.keys(run.rows).length && Object.values(run.rows).every(r=>r.state==='done');
-    if (!reviewed || run.failed_assignments.length) actions.append(button('Retry',()=>send({action:'retry'},run),true));
-    if (reviewed) actions.append(button('Review again',()=>send({action:'review'},run)));
-  }
-  if (active) actions.append(button('Cancel swarm',()=>send({action:'cancel'},run)));
-  if (run.state==='done') actions.append(button('Download ZIP',()=>download(run).catch(showError),true));
-  if (run.state==='done') {
-    const saved=run.artifacts[run.revision];
-    actions.append(saved ? node('small','Artifact '+saved.id+' · v'+saved.version) :
-      button('Save to Artifacts',()=>request(path+'/'+run.id+'/artifact?revision='+run.revision,{}).then(refresh).catch(showError)));
-  }
-  $('report').hidden=!run.summary;
-  $('report').open=run.state!=='done'||!rows.some(row=>row.spec.files.length);
-  $('heading').textContent=run.state==='done'?'Review and result':'Needs attention';
-  answer(run.summary);
-  const grid=$('assignments');
-  const opened=new Set(Array.from(grid.querySelectorAll('details[open]'),d=>d.dataset.key));
-  grid.replaceChildren();
-  for (const row of rows) {
-    const s=row.spec, card=node('article','','panel stack'), title=node('div','','bar');
-    title.append(node('h3',s.id),node('span',row.state,'state push '+row.state));
-    card.append(title,detail(s.id,'Instructions',s.prompt));
-    if (row.started && row.ended)
-      card.append(node('small','Attempt '+row.attempt+' · '+(row.ended-row.started).toFixed(1)+' s'));
-    if (s.delegate) card.append(node('small',s.delegate));
-    if (s.ask) card.append(node('small','May ask @'+s.ask));
-    if (row.question) card.append(detail(s.id+':room','Question for @'+s.ask,row.question+'\n'+(row.reply||'Awaiting reply')));
-    if (s.needs.length) card.append(node('small','Needs '+s.needs.join(', ')));
-    if (s.requires.length) card.append(node('small','Required text · '+s.requires.join(' · ')));
-    if (row.error) card.append(node('p',row.error,'failed'));
-    if (row.feedback) card.append(detail(s.id+':feedback','Sent back to this worker',row.feedback));
-    if (row.draft?.finding) {
-      const {claim,evidence}=row.draft.finding;
-      card.append(detail(s.id+':finding','Shared finding',claim+'\n'+evidence));
-    }
-    if (row.check_note) card.append(detail(s.id+':check','Peer check',row.check_note));
-    if (row.draft && (!row.result || row.check_note)) card.append(detail(s.id+':draft','Independent draft',row.draft.summary));
-    if (row.result) {
-      card.append(detail(s.id+':result','Worker answer',row.result.summary));
-      for (const [name,text] of Object.entries(row.result.files))
-        card.append(detail(s.id+':'+name,name,text,'pre'));
-    } else if (s.files.length) card.append(node('small',s.files.join(' · ')));
-    if (editable) {
-      const tools=node('div','','bar');
-      tools.append(button('Steer',()=>openEditor(run,s.id)), button('Edit',()=>openEditor(run,s.id,true)),
-        button('Retry',()=>send({action:'retry',target:s.id},run)),
-        button('Remove',()=>send({action:'remove',target:s.id},run)));
-      card.append(tools);
-    }
-    grid.append(card);
-  }
-  for (const d of grid.querySelectorAll('details')) d.open=opened.has(d.dataset.key);
-  $('history').replaceChildren(...run.events.map(e=>node('li',
-    new Date(e.at*1000).toLocaleTimeString()+' · r'+e.revision+' · '+e.action+' '+e.target+(e.error?' · '+e.error:''))));
-}
-request('/api/config/models/available').then(({options})=>{
-  for(const field of ['lead_model','worker_model'])
-    for(const opt of options) create.elements[field].add(new Option(opt,opt));
-}).catch(showError);
+});
+
+request('/api/config/models/available').then(({ options }) => { models = options; if (loaded && !selected) draw(); }).catch(() => {});
 refresh().catch(showError);
-setInterval(()=>{if (!document.hidden && !sending && !editing) refresh().catch(showError)},2500);
+setInterval(() => { if (!document.hidden && !sending && !pop) refresh().catch(showError); }, 2000);
 </script>
 </body></html>

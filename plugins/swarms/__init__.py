@@ -14,7 +14,7 @@ from graph import sdk
 from graph.subagents.config import SubagentConfig
 
 from .engine import ConfirmRepeat, Conflict, Swarms
-from .plan import PLANNER, REVIEWER, WORKER, Change, Request, error_message, payload
+from .plan import PLANNER, REPAIR, REVIEWER, WORKER, Change, Request, error_message, payload
 
 
 def _access(state):
@@ -63,7 +63,9 @@ def _tools(service):
         """Change a swarm at the revision returned by swarm_status. Use add with task
         {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
         and a full task of the same ID to change dependencies or checks, remove with target ID,
-        retry with optional target, review to recheck unchanged results, or cancel for the whole swarm. Steering reruns affected tasks.
+        review to recheck unchanged results, accept to keep a draft the reviewer sent back, or cancel for the whole swarm.
+        Use retry with an optional target after a temporary failure. For any other failure put what to change in prompt.
+        Steering reruns affected tasks. A swarm repairs rejected work itself before it stops.
         Replacing a task preserves its room permission. Only the operator can change it.
         For runs with external delegates, use chat to cancel and the Swarms view for edits or retries."""
         if not _access(state):
@@ -130,9 +132,9 @@ def _api(service):
             return await service.publish(run_id, revision)
 
     @router.get("/runs/{run_id}/files")
-    async def download(run_id: str, revision: int | None = None):
+    async def download(run_id: str, revision: int | None = None, unreviewed: bool = False):
         with errors():
-            data = service.archive(run_id, revision)
+            data = service.archive(run_id, revision, unreviewed=unreviewed)
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"'})
 
@@ -157,6 +159,7 @@ def register(registry):
     for role, prompt, description in (
         ("swarm-worker", WORKER, "Produce an assigned swarm deliverable."),
         ("swarm-planner", PLANNER, "Plan the assignments for one swarm."),
+        ("swarm-repair", REPAIR, "Rewrite or split a swarm assignment that failed twice."),
         ("swarm-reviewer", REVIEWER, "Verify the combined swarm delivery."),
     ):
         registry.register_subagent(SubagentConfig(

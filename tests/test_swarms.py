@@ -38,6 +38,9 @@ async def swarm(tmp_path, monkeypatch):
             if getattr(h, "bad_review", False) and "validation_error" not in data:
                 return "malformed"
             return json.dumps(dict(accepted=h.accepted, summary="Reviewed", failed_assignments=[] if h.accepted else getattr(h, "failed", [])))
+        if name == "swarm-repair":
+            h.repairs.append(data)
+            return json.dumps(h.fix(data))
         h.calls.append(data)
         if "room" in data:
             return json.dumps(await h.room(data))
@@ -47,7 +50,11 @@ async def swarm(tmp_path, monkeypatch):
     async def respond(item):
         return {"summary": item["prompt"], "files": {p: item["prompt"] for p in item["files"]}}
 
-    h.respond = respond
+    def fix(data):
+        spec = data["assignment"]
+        return dict(note="Narrowed the scope.", parts=[dict(prompt="Smaller: " + spec["prompt"], files=spec["files"])])
+
+    h.respond, h.fix, h.repairs = respond, fix, []
     monkeypatch.setattr(sdk, "plugin_store", lambda **_: tmp_path)
     monkeypatch.setattr(sdk, "run_subagent", worker)
     h.manager = BackgroundManager(agent_name="test", invoke_url="http://localhost:0",
@@ -224,18 +231,25 @@ async def test_revoked_worker_cannot_overwrite_replacement(swarm):
 async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_download(swarm):
     h = swarm
     await h.start(tasks=[task("a", requires=["must"]), task("b", needs=["a"]), task("c")])
-    rows = (await h.wait("blocked"))["rows"]
+    blocked = await h.wait("blocked")
+    rows = blocked["rows"]
     assert [rows[k]["state"] for k in "abc"] == ["failed", "pending", "done"]
-    h.accepted = False
-    h.failed = ["a"]
+    # One draft, one correction, the lead's rewrite and its correction. Then it needs a person.
+    assert blocked["problem"]["kind"] == "direction" and blocked["problem"]["parts"] == ["a"]
+    assert (rows["a"]["attempt"], rows["c"]["attempt"], len(h.repairs)) == (4, 1, 1)
+    h.accepted, h.failed = False, ["a"]
     assert (await h.change("steer", target="a", prompt="must")).is_success
-    assert (await h.wait("blocked"))["summary"] == "Reviewed"
+    blocked = await h.wait("blocked")
+    assert blocked["summary"] == "Reviewed" and blocked["problem"]["kind"] == "direction"
+    # The rejection was already sent back once. Repeating it unchanged is refused.
+    assert [blocked["rows"][k]["attempt"] for k in "abc"] == [6, 2, 1]
+    assert "Add a note" in (await h.change("retry", 2)).json()["detail"]
     assert (await h.client.get(h.url + "/files")).status_code == 409
     h.accepted = True
-    assert (await h.change("retry", 2)).is_success
+    assert (await h.change("retry", 2, prompt="Shorter")).is_success
     done = await h.wait("done")
-    assert done["used"] == 9
-    assert [done["rows"][k]["attempt"] for k in "abc"] == [4, 2, 1]
+    assert "Operator update: Shorter" in done["rows"]["a"]["spec"]["prompt"]
+    assert [done["rows"][k]["attempt"] for k in "abc"] == [7, 3, 1]
     assert h.calls[-2]["feedback"] == "Reviewed"
 
 
@@ -644,8 +658,10 @@ async def test_operator_status_work_and_review_retry(swarm):
     status = json.loads(await h.tools["swarm_status"].ainvoke(args))
     assert status["failed_assignments"] == ["one"]
     h.accepted = True
-    await h.tools["swarm_change"].ainvoke(dict(**args, action="retry", revision=status["revision"]))
-    assert (await h.wait("done"))["used"] == 4
+    change = dict(**args, action="retry", revision=status["revision"])
+    assert "Add a note" in await h.tools["swarm_change"].ainvoke(change)
+    await h.tools["swarm_change"].ainvoke(dict(**change, prompt="Use metric units"))
+    assert (await h.wait("done"))["used"] == 6
     assert h.calls[-1]["feedback"] == "Reviewed"
 
 
@@ -676,15 +692,22 @@ async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(
     assert reads[-1] == recent["id"]
 
 
-async def test_parent_can_repair_invalid_review_but_never_rerolls_rejection(swarm):
+async def test_parent_can_repair_invalid_review_and_redoes_a_rejection_once(swarm):
     swarm.bad_review = True
     result = await swarm.execute("kit", owner="board:1", tasks=[task("one")], budget=3)
     assert result["ok"] and "Invalid JSON" in swarm.review["validation_error"]
     assert len(swarm.calls) == 1
     swarm.bad_review = swarm.accepted = False
+    swarm.failed = ["one"]
     refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
     assert not refused["ok"] and refused["error"] == "Reviewed"
-    assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 2
+    # Draft, review, one redo with the reviewer's notes, review.
+    assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 4
+    # A rejection that names no assignment applies to all of them.
+    swarm.failed = []
+    unnamed = await swarm.execute("kit", owner="board:3", tasks=[task("one"), task("two")])
+    run = (await swarm.client.get(RUNS + "/" + unnamed["id"])).json()
+    assert [row["attempt"] for row in run["rows"].values()] == [2, 2] and run["used"] == 6
 
 
 async def test_invalid_external_delivery_never_triggers_automatic_resend(swarm, monkeypatch):
@@ -799,25 +822,177 @@ async def test_failed_collection_returns_to_resend_confirmation(swarm, monkeypat
     assert seen == ["sent", "peer-17", "sent"]
 
 
-@pytest.mark.parametrize("peer_checks", [False, True])
-async def test_retry_tells_the_worker_why_its_last_reply_was_rejected(swarm, peer_checks):
-    h = swarm
-
+def oversized(h, until, size=65_000):
+    """Files over the limit until the given number of attempts."""
     async def respond(item):
-        if item["id"] == "big" and sum(c["assignment"]["id"] == "big" for c in h.calls) < 3:
-            return dict(summary="Done", files={"a.md": "x" * 24_500})
-        return dict(summary="Done", files={p: "ok" for p in item["files"]})
+        tries = sum(c["assignment"]["id"] == item["id"] for c in h.calls)
+        body = "x" * size if item["id"] == "big" and tries < until else "ok"
+        return dict(summary="Done", files={p: body for p in item["files"]})
+    return respond
 
-    h.respond = respond
+
+@pytest.mark.parametrize("peer_checks", [False, True])
+async def test_rejected_reply_goes_back_to_its_worker_with_the_exact_problem(swarm, peer_checks):
+    h = swarm
+    h.respond = oversized(h, 2)
     await h.start(tasks=[task("big", files=["a.md"]), task("other")], peer_checks=peer_checks)
-    blocked = await h.wait("blocked")
-    reason = "The files total 24,500 characters. The limit is 24,000."
-    assert reason in blocked["rows"]["big"]["error"]
-    assert (await h.change("retry", target="big")).is_success
     run = await h.wait("done")
-    big = [c["feedback"] for c in h.calls if c["assignment"]["id"] == "big" and "peer_findings" not in c]
-    assert big[0] == "" and all(reason in text for text in big[1:]) and len(big) == 3
-    # The reasons outlive the retry, and stay out of the org chart.
-    kept = [e["error"] for e in run["events"] if e["target"] == "big" and "error" in e]
-    assert len(kept) == 2 and all(reason in text for text in kept)
-    assert reason not in str(h.topology(run["id"]))
+    first, second = [c for c in h.calls if c["assignment"]["id"] == "big" and "peer_findings" not in c]
+    assert first["feedback"] == "" and "rejected_reply" not in first
+    assert "total 65,000 characters" in second["feedback"] and "Cut at least 1,000" in second["feedback"]
+    assert len(second["rejected_reply"]["files"]["a.md"]) == 65_000
+    assert not h.repairs and run["rows"]["big"]["rejected"] is None
+    # The reason stays in the run and out of the org chart.
+    assert [e["kind"] for e in run["events"] if "error" in e] == ["too_long"]
+    assert "65,000" not in str(h.topology(run["id"]))
+
+
+@pytest.mark.parametrize("peer_checks", [False, True])
+async def test_lead_splits_work_that_failed_twice_and_keeps_what_was_written(swarm, peer_checks):
+    h = swarm
+    h.respond = oversized(h, 3, size=33_000)
+
+    def fix(data):
+        assert "66,000" in data["problem"] and data["max_parts"] == 2
+        assert data["last_sizes"] == {"a.js": 33_000, "b.js": 33_000}
+        return dict(note="Split it by file.", parts=[dict(title="First", prompt="Write a", files=["a.js"]),
+                                                      dict(title="Second", prompt="Write b", files=["b.js"])])
+
+    h.fix = fix
+    await h.start(tasks=[task("big", files=["a.js", "b.js"]), task("page", needs=["big"])], peer_checks=peer_checks)
+    run = await h.wait("done")
+    assert list(run["rows"]) == ["big", "page", "big-2"]
+    assert run["rows"]["page"]["spec"]["needs"] == ["big", "big-2"]
+    split = next(c for c in h.calls if c["assignment"]["id"] == "big-2")
+    assert list(split["rejected_reply"]["files"]) == ["b.js"] and split["assignment"]["title"] == "Second"
+    assert run["used"] <= run["budget"] and len(h.repairs) == 1
+    assert next(e for e in run["events"] if e["action"] == "repaired")["note"] == "Split it by file."
+
+
+async def test_a_bad_repair_stops_for_direction_and_never_repeats_unchanged(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    h.fix = lambda data: dict(note="Oops", parts=[dict(prompt="Write", files=["other.md"])])
+    await h.start(tasks=[task("big", files=["a.md"]), task("other", files=["b.md"])])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "direction" and run["problem"]["parts"] == ["big"]
+    assert run["used"] == 4 and list(run["rows"]) == ["big", "other"]
+    for target in (None, "big"):
+        assert "Add a note" in (await h.change("retry", target=target)).json()["detail"]
+    # Finished files are available before review, and clearly requested as such.
+    assert (await h.client.get(h.url + "/files")).status_code == 409
+    early = await h.client.get(h.url + "/files?unreviewed=true")
+    assert zipfile.ZipFile(io.BytesIO(early.content)).namelist() == ["b.md"]
+    await h.restart()
+    h.respond = oversized(h, 0)
+    assert (await h.change("steer", target="big", prompt="Drop the extras")).is_success
+    assert (await h.wait("done"))["problem"] == {}
+
+
+async def test_a_replaced_assignment_starts_without_the_old_error(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")], peer_checks=True)
+    await h.wait("blocked")
+    h.respond = oversized(h, 0)
+    new = dict(id="big", prompt="Something else", files=["c.md"])
+    assert (await h.change("replace", target="big", task=new)).is_success
+    await h.wait("done")
+    fresh = next(c for c in h.calls if c["assignment"]["files"] == ["c.md"])
+    assert fresh["feedback"] == "" and "rejected_reply" not in fresh
+
+
+async def test_reviewer_rejection_is_redone_once_then_the_operator_can_accept(swarm):
+    h = swarm
+    h.accepted, h.failed = False, ["one"]
+    await h.start(tasks=[task("one", files=["a.md"]), task("two")])
+    run = await h.wait("blocked")
+    assert [run["rows"][k]["attempt"] for k in ("one", "two")] == [2, 1] and run["used"] == 5
+    assert h.calls[-1]["feedback"] == "Reviewed" and run["problem"]["parts"] == ["one"]
+    assert (await h.change("accept")).is_success
+    done = await h.wait("done")
+    assert done["accepted_by"] == "operator" and done["used"] == 5 and done["summary"] == "Reviewed"
+    assert (await h.client.get(h.url + "/files")).is_success
+    assert (await h.change("accept", 2)).status_code == 409
+
+
+async def test_out_of_attempts_continues_the_same_run(swarm):
+    h = swarm
+    h.respond = oversized(h, 2)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")], budget=3)
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "attempts" and run["rows"]["two"]["attempt"] == 1
+    assert (await h.change("extend", budget=3)).status_code == 409
+    assert (await h.change("extend", budget=6)).is_success
+    run = await h.wait("done")
+    assert run["budget"] == 6 and run["rows"]["two"]["attempt"] == 1
+    assert "rejected_reply" in [c for c in h.calls if c["assignment"]["id"] == "big"][1]
+
+
+async def test_out_of_attempts_after_a_rejected_review_redoes_only_those_parts(swarm):
+    h = swarm
+    h.accepted, h.failed = False, ["one"]
+    await h.start(budget=4)
+    run = await h.wait("blocked")
+    assert run["problem"] == {"kind": "attempts", "parts": ["one"], "message": "Reviewed"}
+    h.accepted = True
+    assert (await h.change("extend", budget=8)).is_success
+    run = await h.wait("done")
+    assert [run["rows"][k]["attempt"] for k in ("one", "two")] == [2, 1]
+
+
+async def test_temporary_failure_can_be_tried_again_as_is(swarm, monkeypatch):
+    h = swarm
+    work, down = sdk.run_subagent, [True]
+
+    async def flaky(name, prompt, **kwargs):
+        if down[0] and name == "swarm-worker":
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("one")])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "temporary" and not h.repairs and run["used"] == 1
+    down[0] = False
+    assert (await h.change("retry")).is_success
+    assert (await h.wait("done"))["used"] == 3
+
+
+async def test_repair_survives_a_restart(swarm):
+    h = swarm
+    h.respond = oversized(h, 3)
+    gate = asyncio.Event()
+    work = sdk.run_subagent
+
+    async def slow(name, prompt, **kwargs):
+        if name == "swarm-repair" and not gate.is_set():
+            gate.set()
+            await asyncio.Event().wait()
+        return await work(name, prompt, **kwargs)
+
+    sdk.run_subagent = slow  # restored by the fixture's monkeypatch
+    await h.start(tasks=[task("big", files=["a.md"])])
+    await asyncio.wait_for(gate.wait(), 2)
+    await h.restart()
+    run = await h.wait("done")
+    assert len(h.repairs) == 1 and "Smaller" in run["rows"]["big"]["spec"]["prompt"]
+
+
+async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swarm, tmp_path):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")])
+    old = await h.wait("blocked")
+    for field in ("problem", "title", "verdict", "redone", "accepted_by"):
+        del old[field]
+    for field in ("kind", "repaired", "rejected"):
+        del old["rows"]["big"][field]
+    await h.stop()
+    (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
+    await h.restart()
+    h.respond = oversized(h, 0)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "temporary"
+    # Its limit has changed since, so the same work is worth another try.
+    assert (await h.change("retry")).is_success
+    assert (await h.wait("done"))["rows"]["two"]["attempt"] == 1
