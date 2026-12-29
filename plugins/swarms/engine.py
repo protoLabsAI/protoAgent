@@ -84,6 +84,7 @@ class Run(RunOptions):
     id: str = Field(default_factory=lambda: "sw-" + uuid.uuid4().hex[:16])
     owner: str = ""
     review_instructions: str = Field(default="", exclude=True)
+    review_error: str = Field(default="", exclude=True)
     used: int = 0
     revision: int = 1
     state: str = "running"
@@ -287,6 +288,8 @@ async def dispatch(run: Run, key: str):
                  file_lengths={name: len(body) for name, body in r.result.files.items()})
             for r in run.rows.values()
         ])
+        if run.review_error:
+            data["validation_error"] = run.review_error
         contract, role, label = Verdict, "swarm-reviewer", "review"
     else:
         data, contract = worker_input(run, key)
@@ -575,6 +578,7 @@ class Swarms:
         except InvalidReply as exc:
             invalid, error = True, str(exc)
         except ValidationError as exc:
+            invalid = True
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
             error = str(exc)[:300] or "Model request timed out"
@@ -590,6 +594,13 @@ class Swarms:
             error = "Plan exceeds dispatch budget. Start a new swarm with a larger budget."
         run.attempt(key)["state"] = "failed" if error else "finished"
         run.record("failed" if error else "finished", key)
+        # Parent receipts are immutable and cannot use Review again. Repair
+        # one malformed envelope here. Never retry an actual rejection.
+        if key == REVIEW and invalid and run.owner and not run.review_error and run.used < run.budget:
+            run.review_error = error
+            run.record("correcting", key)
+            self._pump(run)
+            return
         if error and key in (PLAN, REVIEW):
             run.state, run.summary = "blocked", error
             self._save(run)
