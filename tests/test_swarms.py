@@ -382,3 +382,26 @@ async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
     await h.start(tasks=h.plan)
     run = await h.wait("blocked")
     assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
+
+
+async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypatch):
+    h = swarm
+    await h.start(tasks=[task("a", files=["a.md"])])
+    await h.wait("done")
+    saved = []
+
+    def save(path, **options):
+        with zipfile.ZipFile(path) as bundle:
+            saved.append((options["artifact_id"], bundle.read("a.md")))
+        return dict(ok=True, id="pack", version=len(saved))
+
+    monkeypatch.setattr(sdk, "service", {"artifact.save_file": save}.get)
+    publish = h.url + "/artifact?revision="
+    await asyncio.gather(*(h.client.post(publish + "1") for _ in range(2)))
+    assert saved == [("", b"Create a")]
+    await h.change("steer", target="a", prompt="Revise")
+    await h.wait("done")
+    assert (await h.client.post(publish + "1")).status_code == 409
+    assert (await h.client.get(h.url + "/files?revision=1")).status_code == 409
+    assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
+    assert saved[-1][0] == "pack" and b"Revise" in saved[-1][1]

@@ -225,7 +225,7 @@ $('expand').onclick = () => {
   $('expand').textContent=expanded?'Collapse goal':'Show full goal';
 };
 async function download(run) {
-  const resp = await kit.apiFetch(path+'/'+run.id+'/files');
+  const resp = await kit.apiFetch(path+'/'+run.id+'/files?revision='+run.revision);
   if (!resp.ok) throw Error('Result changed. Refresh and try again.');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(await resp.blob()); a.download=run.id+'.zip';
@@ -271,6 +271,11 @@ function draw(run) {
   if (editable && run.state==='blocked') actions.append(button('Retry',()=>send({action:'retry'},run),true));
   if (active) actions.append(button('Cancel swarm',()=>send({action:'cancel'},run)));
   if (run.state==='done') actions.append(button('Download ZIP',()=>download(run).catch(showError),true));
+  if (run.state==='done') {
+    const saved=run.artifacts[run.revision];
+    actions.append(saved ? node('small','Artifact '+saved.id+' · v'+saved.version) :
+      button('Save to Artifacts',()=>request(path+'/'+run.id+'/artifact?revision='+run.revision,{}).then(refresh).catch(showError)));
+  }
   $('report').hidden=!run.summary;
   $('report').open=run.state!=='done'||!rows.some(row=>row.spec.files.length);
   $('heading').textContent=run.state==='done'?'Review and result':'Needs attention';

@@ -156,3 +156,11 @@ to see the exchange. Other ready work continues in the meantime.
 
 Use a prerequisite when the writer always needs the entire source result.
 A question shares only a short message and reply.
+
+## Keep a reviewed version
+
+After acceptance choose **Save to Artifacts** for a versioned ZIP on this
+instance. The assignment files stay inert. For a prose result the ZIP
+contains `answer.md`. After a change, review the new result before saving
+another version. Artifact storage and retention limits apply. You can
+still use **Download ZIP** when Artifact is disabled.
