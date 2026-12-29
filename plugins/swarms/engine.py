@@ -42,6 +42,14 @@ class Conflict(ValueError):
     """A valid command incompatible with the current revision or lifecycle."""
 
 
+class ConfirmRepeat(Conflict):
+    """External work whose prior outcome the operator must verify before resending."""
+
+    def __init__(self, attempts):
+        super().__init__("Verify external outcomes before repeating these attempts")
+        self.attempts = attempts
+
+
 class Unavailable(Conflict):
     """A parent can requeue after an interruption or capacity refusal."""
 
@@ -542,7 +550,8 @@ class Swarms:
         revoked = run.amend(change)
         if change.action != "cancel":
             self._authorize(run)
-            for key in revoked & prior.rows.keys():
+            repeats = []
+            for key in sorted(revoked & prior.rows.keys()):
                 row = prior.rows[key]
                 if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
                     if row.state in BUSY:
@@ -550,9 +559,10 @@ class Swarms:
                     if change.action == "retry" and row.collect and row.state == "failed":
                         run.rows[key].collect = row.collect
                         continue
-                    attempt = prior.attempt(key)["task_id"]
-                    if attempt not in change.confirm_attempts:
-                        raise Conflict(f"Verify external outcome before repeating {attempt}")
+                    attempt = prior.attempt(key)
+                    repeats.append(dict(target=key, task_id=attempt["task_id"], peer_task_id=attempt.get("peer_task_id")))
+            if repeats and {item["task_id"] for item in repeats} != set(change.confirm_attempts):
+                raise ConfirmRepeat(repeats)
         self._pump(run, revoked)
         return run
 

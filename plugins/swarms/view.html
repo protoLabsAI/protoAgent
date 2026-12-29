@@ -143,7 +143,12 @@ async function request(url, data) {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   } : {});
   const body = await res.json();
-  if (!res.ok) throw Error(Array.isArray(body.detail) ? body.detail[0].msg : body.detail || res.statusText);
+  if (!res.ok) {
+    const detail=body.detail;
+    const err=Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || res.statusText);
+    if (res.status===409) err.attempts=detail?.attempts;
+    throw err;
+  }
   return body;
 }
 function showError(err) { $(editing ? 'editError' : 'error').textContent = err.message; }
@@ -180,20 +185,22 @@ async function send(data, run) {
   sending = true;
   $('error').textContent = $('editError').textContent = '';
   try {
-    if (run && !['cancel','review'].includes(data.action)) {
-      const attempts=Object.values(run.rows).filter(r=>r.spec.delegate && r.attempt && !(data.action==='retry' && r.collect))
-        .map(r=>run.events.findLast(e=>e.task_id && e.target===r.spec.id));
-      if (attempts.length) {
-        const dialog=$('repeat');
-        $('receipts').textContent=attempts.map(e=>[e.target,e.task_id,e.peer_task_id].filter(Boolean).join(' · ')).join('\n');
-        dialog.returnValue='';
-        dialog.showModal();
-        await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
-        if (dialog.returnValue!=='verified') return;
-        data.confirm_attempts=attempts.map(e=>e.task_id);
-      }
+    const url = run ? path+'/'+run.id+'/change' : path;
+    const command = run ? {...data,revision:run.revision} : data;
+    let r;
+    try {
+      r = await request(url,command);
+    } catch (err) {
+      const attempts=err.attempts;
+      if (!attempts?.length) throw err;
+      const dialog=$('repeat');
+      $('receipts').textContent=attempts.map(e=>[e.target,e.task_id,e.peer_task_id].filter(Boolean).join(' · ')).join('\n');
+      dialog.returnValue='';
+      dialog.showModal();
+      await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+      if (dialog.returnValue!=='verified') return;
+      r = await request(url,{...command,confirm_attempts:attempts.map(e=>e.task_id)});
     }
-    const r = run ? await request(path+'/'+run.id+'/change', {...data,revision:run.revision}) : await request(path,data);
     if (editing) $('editor').close();
     if (!run) create.elements.goal.value='';
     selected = r.id;

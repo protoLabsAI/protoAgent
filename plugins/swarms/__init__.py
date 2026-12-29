@@ -13,7 +13,7 @@ from langgraph.prebuilt import InjectedState
 from graph import sdk
 from graph.subagents.config import SubagentConfig
 
-from .engine import Conflict, Swarms
+from .engine import ConfirmRepeat, Conflict, Swarms
 from .plan import PLANNER, REVIEWER, WORKER, Change, Request, error_message, payload
 
 
@@ -98,6 +98,8 @@ def _api(service):
             yield
         except KeyError:
             raise HTTPException(404, "Unknown swarm") from None
+        except ConfirmRepeat as exc:
+            raise HTTPException(409, dict(message=str(exc), attempts=exc.attempts)) from exc
         except Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
