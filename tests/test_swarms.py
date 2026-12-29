@@ -574,3 +574,14 @@ async def test_each_exchange_phase_gets_its_own_correction_and_feedback(swarm):
     # Each phase starts clean, and its correction names only its own error.
     assert [bool(text) for _, text in seen] == [False, True] * 3
     assert "answer" in seen[3][1] and "answer" not in seen[5][1]
+
+
+async def test_unreadable_checkpoint_reports_an_unknown_swarm(swarm, tmp_path):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    run = await h.wait("done")
+    status = h.tools["swarm_status"]
+    ask = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    assert run["id"] in await status.ainvoke(ask)
+    next(tmp_path.rglob(run["id"] + ".json")).write_text("{")
+    assert await status.ainvoke(ask) == "Unknown swarm"

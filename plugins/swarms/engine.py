@@ -360,7 +360,10 @@ class Records:
             raise KeyError(rid) from exc
 
     def get(self, rid):
-        return self[rid] if rid in self.index else None
+        try:
+            return self[rid]
+        except KeyError:
+            return None
 
     def save(self, run):
         brief = run.brief()
@@ -544,7 +547,7 @@ class Swarms:
             elif all(row.state == "done" for row in run.rows.values()):
                 run.state, launch = "reviewing", [REVIEW]
             else:
-                launch = ready[:run.concurrency - busy]
+                launch = ready[:max(0, run.concurrency - busy)]
             launch = launch[:run.budget - run.used]
             if not launch and not busy:
                 run.state = "blocked"
