@@ -193,7 +193,7 @@ difference to retries alone.
 save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
 
-Two extensions are on by default, as the operator decided on 2026-12-29. [Targeted questions](/reference/swarms#targeted-questions)
+The plugin itself and two extensions are on by default, as the operator decided on 2026-12-29. [Targeted questions](/reference/swarms#targeted-questions)
 let the lead plan one bounded question between two workers. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
 let it hand a part to an agent the operator has connected, on standalone work only. A remote peer controls its own permissions.
 An external call whose outcome is unknown is still never repeated without the operator's confirmation.
