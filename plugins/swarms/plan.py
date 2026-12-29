@@ -31,13 +31,16 @@ class Assignment(Contract):
 class Plan(Contract):
     tasks: list[Assignment] = Field(min_length=1, max_length=12)
 
-    def dispatches(self, peer_checks: bool) -> int:
-        roots = sum(not task.needs for task in self.tasks)
-        questions = sum(bool(t.ask) for t in self.tasks)
+    def validate_contacts(self, peer_checks: bool) -> None:
+        questions = any(t.ask for t in self.tasks)
         if any(t.delegate for t in self.tasks) and (questions or peer_checks):
             raise ValueError("External assignments cannot participate in room exchanges")
         if peer_checks and questions:
             raise ValueError("Choose targeted questions or peer checks")
+
+    def dispatches(self, peer_checks: bool) -> int:
+        roots = sum(not task.needs for task in self.tasks)
+        questions = sum(bool(t.ask) for t in self.tasks)
         return len(self.tasks) + 1 + 2 * questions + (roots if peer_checks and roots > 1 else 0)
 
     @model_validator(mode="after")
@@ -91,7 +94,9 @@ class Request(RunOptions):
     @model_validator(mode="after")
     def validate_tasks(self) -> Self:
         if self.tasks:
-            required = Plan(tasks=self.tasks).dispatches(self.peer_checks)
+            plan = Plan(tasks=self.tasks)
+            plan.validate_contacts(self.peer_checks)
+            required = plan.dispatches(self.peer_checks)
             if self.budget < required:
                 raise ValueError(f"Allow {required} dispatches for assignments, optional checks and review")
         return self
