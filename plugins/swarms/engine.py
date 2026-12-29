@@ -629,9 +629,12 @@ class Swarms:
                 row.previous = Delivery(summary=value.summary, files=value.files)
                 row.message_id, row.question = run.attempt(key)["task_id"], value.question
                 row.state = "asking"
+                # The recipient answers next. Its input and its one correction are its own.
+                row.feedback, row.correcting = "", False
                 run.record("asked", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Answer):
                 row.reply, row.state = value.answer, "resume"
+                row.feedback, row.correcting = "", False
                 run.record("answered", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Draft):
                 row.state, row.draft = "waiting", value
