@@ -1186,6 +1186,16 @@ async def test_an_agent_manages_its_swarm_from_a_scheduled_turn(swarm, wakes, se
     assert run["id"] in await h.tools["swarm_status"].ainvoke(dict(state=state))
 
 
+async def test_a_connected_agents_turn_may_start_a_swarm(swarm):
+    """Intended: whoever may message this agent can ask it to use its tools. Children and incognito chats cannot."""
+    peer = dict(session_id="a2a:peer", operator_chat_turn=False)
+    run = json.loads(await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=peer)))
+    assert run["state"] == "planning"
+    for refused in (peer | {"subagent_fence": "child"}, peer | {"incognito": True}):
+        assert "regular chat" in await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=refused))
+    assert len((await swarm.client.get(RUNS)).json()["runs"]) == 1
+
+
 async def test_only_the_chat_that_manages_a_run_is_woken(swarm, wakes):
     h = swarm
     await h.start(tasks=[task("one")])
