@@ -208,6 +208,18 @@ async function loadScope() {
   }
   for (const key of ["mode", "filters"]) $(key).style.display = scope ? "none" : "";
 }
+// The swarm scope is optional. Its failure keeps the last picture and never holds back the fleet.
+let scopeStale = false;
+async function pollScope() {
+  try {
+    await loadScope();
+    if (scopeStale) { scopeStale = false; showError(""); }
+  } catch (err) {
+    if (!scope) return;
+    scopeStale = true;
+    showError("Couldn't refresh this swarm: " + err.message);
+  }
+}
 $("swarm").addEventListener("change", async () => {
   closeDrawer();
   CAM.user = false;
@@ -1286,7 +1298,7 @@ async function boot() {
   if (booted) return;
   booted = true;
   try {
-    await Promise.all([loadTopo(), loadLive(), loadRecent(), loadScope()]);
+    await Promise.all([loadTopo(), loadLive(), loadRecent(), pollScope()]);
     showError("");
   } catch (e) {
     showError("Couldn't load the org chart: " + e.message);
@@ -1305,7 +1317,7 @@ async function boot() {
     // the bus and only needs this to catch a dropped frame.
     if (Date.now() - last < (scope || PEERS ? 2500 : busy ? 4000 : 12000)) return;
     last = Date.now();
-    try { await Promise.all([loadLive(), loadScope()]); render(); renderFeed(); if (SEL) renderDrawer(); }
+    try { await Promise.all([loadLive(), pollScope()]); render(); renderFeed(); if (SEL) renderDrawer(); }
     catch { setLive("off"); }
   }, 1000);
   setInterval(async () => {

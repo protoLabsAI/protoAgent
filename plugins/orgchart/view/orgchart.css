@@ -171,6 +171,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
 .dot.ok { background: var(--ok); }
 .dot.failed, .dot.blocked { background: var(--bad); }
 .dot.interrupted { background: var(--warn); }
+.dot.superseded { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); }
 .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
   border-top-color: var(--accent); animation: spin .8s linear infinite; }
 
