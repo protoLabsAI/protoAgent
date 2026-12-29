@@ -11,6 +11,7 @@ from graph import delegation_usage, sdk
 def test_budgets_cover_edit_selection_and_optional_checks():
     case = swarms.CASES["changed"]
     assert [swarms.slots(case, mode) for mode in swarms.MODES] == [2, 5, 6, 9]
+    assert [swarms.ceiling(case, mode) for mode in swarms.MODES] == [4, 8, 10, 12]
     for mode in swarms.MODES[1:]:
         req = swarms.request(case, mode, "test", 2, False)
         plan = swarms.Plan(tasks=req.tasks)
@@ -25,7 +26,7 @@ async def test_solo_edits_use_string_answers_and_require_complete_usage(monkeypa
     usage = dict(model="test", output_tokens=12, input_tokens=100, cost_usd=0.01)
 
     async def response(*args, profile, **kwargs):
-        assert config.model_profiles[profile].max_tokens == swarms.BUDGET // 2
+        assert config.model_profiles[profile].max_tokens == swarms.BUDGET // 4
         delegation_usage.note([usage] if usage else [])
         return next(answers)
 
@@ -42,6 +43,9 @@ async def test_solo_edits_use_string_answers_and_require_complete_usage(monkeypa
     miss = await run()
     assert miss["unsupported_change"] and not miss["accepted"]
     assert swarms.summary([accepted, miss])["cost_per_accepted"] == pytest.approx(0.04)
+    answers = iter(['{"summary":25}', *pair])
+    corrected = await run()
+    assert corrected["accepted"] and corrected["calls"] == 3 and corrected["repeated"] == 1
     usage.clear()
     answers = iter(pair)
     unknown = await run()

@@ -22,14 +22,14 @@ from graph.plugins.registry import PluginRegistry
 from graph.subagents.config import SUBAGENT_REGISTRY
 from infra.paths import instance_paths
 from plugins import swarms
-from plugins.swarms.engine import ACTIVE, Run, Swarms, worker_input
-from plugins.swarms.plan import Assignment, Change, Plan, Request, decode, payload
+from plugins.swarms.engine import ACTIVE, InvalidReply, Run, Swarms, dispatch
+from plugins.swarms.plan import Assignment, Change, Plan, Request
 
 MODES = ("solo", "independent", "coordinated", "peers")
 # Same maximum generated tokens for each strategy. The divisor covers the largest
 # complete schedule, including both reviews after the operator changes an input.
 BUDGET = 3600
-FORMAT = "For the final answer return just the integer total in summary, with no explanation. No files."
+FORMAT = 'For the final answer put only the total as a string of decimal digits in summary (for example "42"). No files.'
 BUS = (
     "Red has 26 seats. 14 reserved, then 3 reservations cancelled.",
     "Blue has 34 seats. 22 reserved. Two other seats unusable.",
@@ -106,27 +106,33 @@ def slots(case, mode, *, initial_only=False):
     return n + 1 + (n if mode == "peers" else 0) + (extra[mode] if rounds == 2 else 0)
 
 
+def ceiling(case, mode):
+    # Every worker can correct once per assignment revision. Reviews cannot.
+    rounds = 2 if case.update else 1
+    if mode == "solo":
+        return 2 * rounds
+    corrections = len(case.parts) + (rounds - 1) * (2 if mode == "coordinated" else 1)
+    return slots(case, mode) + corrections
+
+
 async def solo(req, case):
-    # Use the exact same prose template and string contract as every team draft.
-    run = Run(goal=req.goal)
+    # Same worker dispatch, string contract and single validation retry as the teams.
+    run = Run(goal=req.goal, worker_model=req.worker_model)
     run.install(Plan(tasks=[Assignment(id="solo", prompt=" ".join(case.parts) + " " + FORMAT)]))
     row = run.rows["solo"]
     for update in ["", case.update] if case.update else [""]:
         row.feedback = update
-        data, contract = worker_input(run, "solo")
-        text = await sdk.run_background_step(
-            lambda: sdk.run_subagent(
-                "swarm-worker",
-                payload(**data),
-                description="Solo benchmark",
-                turn_model=req.worker_model,
-                extra_tools=[],
-                check_prompt_tools=False,
-            ),
-            timeout=240,
-        )
-        row.previous = decode(text, contract)
-        row.previous.check(row.spec)
+        row.state = "running"
+        for attempt in range(2):
+            row.attempt += 1
+            run.record("started", "solo", task_id=f"{run.id}:{row.attempt}")
+            try:
+                row.previous = await sdk.run_background_step(lambda: dispatch(run, "solo", None), timeout=240)
+                break
+            except InvalidReply as exc:
+                if attempt:
+                    raise
+                row.feedback = (row.feedback + "\n" + str(exc)).strip()
         yield row.previous.summary
 
 
@@ -153,12 +159,12 @@ def measured_sum(rows, key):
 async def trial(service, name, mode, model, concurrency, skill):
     case = CASES[name]
     req = request(case, mode, model, concurrency, skill)
-    limit = slots(case, mode)
+    limit = ceiling(case, mode)
     profile = "swarm_benchmark"
     sdk.config().model_profiles[profile] = GenerationProfile(max_tokens=BUDGET // limit)
     invoke = sdk.run_subagent
     rows, answers = [], []
-    calls = 0
+    calls = initial_calls = 0
 
     async def measure(*args, **kwargs):
         nonlocal calls
@@ -177,6 +183,8 @@ async def trial(service, name, mode, model, concurrency, skill):
         try:
             stream = solo(req, case) if mode == "solo" else team(service, req, case)
             async for answer in stream:
+                if not answers:
+                    initial_calls = calls
                 answers.append(answer.strip())
         except Exception as exc:
             failure = (
@@ -200,6 +208,7 @@ async def trial(service, name, mode, model, concurrency, skill):
         skill=skill,
         concurrency=concurrency,
         models=models,
+        answers=answers,
         correct=correct,
         accepted=correct and valid,
         failure=failure,
@@ -213,7 +222,7 @@ async def trial(service, name, mode, model, concurrency, skill):
         ),
         interventions=int(edited),
         calls=calls,
-        repeated=max(0, calls - slots(case, mode, initial_only=True)) if edited else 0,
+        repeated=calls - initial_calls if edited else 0,
         seconds=elapsed,
         max_output_tokens=BUDGET,
         output_tokens=output,

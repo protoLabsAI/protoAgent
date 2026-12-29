@@ -342,7 +342,9 @@ Transfer pairs a verified calculation rule with its control. No answer from
 the transfer fixture appears in the rule.
 
 Use a chat model that honors generation profiles. Each trial splits 3,600
-output tokens across the maximum number of calls. Read the JSON lines for
+output tokens across the maximum number of calls, including one correction
+per worker per assignment revision. Solo uses the same string template and
+validation retry. Read the JSON lines for
 actual inputs, outputs, elapsed time, calls after an edit, interventions,
 unexpected answer changes and failures. A missing usage record or unexpected
 model invalidates acceptance. An unpriced call leaves aggregate cost unknown.
@@ -350,3 +352,9 @@ The last line per mode summarizes the baseline at two slots without the rule.
 Cost per accepted answer includes misses. Compare identical fixtures and
 repeat counts. See [ADR 0137](../docs/adr/0137-swarm-coordination.md) for
 the initial comparison and limitations.
+
+The [2026-12-28 rerun](results/swarm-sonnet-20261228-retry.jsonl) includes
+the final answer strings at each successful stage, even when scoring failed.
+The [earlier comparison](results/swarm-sonnet-20261228.jsonl) used the
+corrected solo template without automatic retries and recorded scores only.
+Both files contain 76 observations followed by four baseline summaries.

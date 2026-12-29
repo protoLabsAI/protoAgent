@@ -119,44 +119,51 @@ exchange works and costs extra on a simple task.
 
 ## Follow-up experiment
 
-**Step 3 remains open.** This comparison matches generation ceilings. A
-follow-up still needs to match total token budgets including inputs and
-measure automatic planning, retries and selection on representative work.
+**Step 3 remains open.** We matched generated-token ceilings. We still
+need to match total budgets including inputs and measure automatic
+planning on representative tasks.
 
-On 2026-12-28, 76 live Sonnet 4.6 trials exercised the same role runner
-and background manager. Each trial had a 3,600 generated-token allowance
-split across the maximum scheduled calls. Prompts and input tokens varied
-by strategy. Each case supplied its plan, so planning cost was zero.
-No retries or model-based judges were used. We counted exact integer answers
-after schema validation. A blocked review, invalid JSON or a wrong answer
-counted as a miss. The comparison below uses two repeats of seven cases
-with up to two concurrent workers and no reusable rule.
+On 2026-12-28 we ran 76 synthetic Sonnet 4.6 trials after correcting the
+solo template. Solo and team drafts used the same worker role, dispatch,
+string contract and single corrective retry for invalid replies. The prompt
+asks for decimal digits in a JSON string. The run recorded 325 calls with
+complete usage. Each trial split 3,600 generated tokens across the maximum
+number of calls, including corrections. Every case supplied its plan.
+
+The table covers two repeats of seven cases with a concurrency limit of
+two and no transfer rule. The scorer compared the final validated string
+to the expected number. Rejections, malformed answers and wrong numbers
+counted as misses. Costs include misses.
 
 | Strategy | Exact answers | Calls | Input / output tokens | Mean seconds | Reported USD per exact answer |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Solo | 2/14 | 15 | 7,768 / 605 | 1.74 | 0.0162 |
-| Independent drafts and selection | 14/14 | 50 | 25,190 / 1,735 | 3.67 | 0.0073 |
-| Prerequisites and review | 6/14 | 38 | 19,725 / 1,650 | 4.40 | 0.0140 |
-| Peer checks and review | 11/14 | 83 | 49,960 / 8,520 | 8.74 | 0.0252 |
+| Solo | 2/14 | 25 | 14,445 / 1,699 | 3.20 | 0.034410 |
+| Independent drafts and review | 14/14 | 51 | 28,073 / 2,364 | 3.99 | 0.008548 |
+| Prerequisites and review | 6/14 | 54 | 30,739 / 3,829 | 7.31 | 0.024942 |
+| Peer checks and review | 13/14 | 88 | 58,321 / 9,923 | 9.35 | 0.025032 |
 
-The cases included shared and split evidence, a seeded incorrect answer,
-a changed requirement, trivial arithmetic and a four-part sum. These are
-end-to-end results. For example, eight prerequisite runs stopped at a
-worker failure. A strategy that stops early can have lower total spend.
-After review, we reran all 16 solo trials with the same prose output
-template and string validation as team drafts, replacing the ambiguous
-integer placeholder. The table uses the rerun. Five baseline solo trials
-failed validation. The solo prompt requests the final number directly. Team prompts also ask
-for calculations. This small comparison measures those specific prompts,
-validation and coordination together. It cannot isolate a general model
-capability or predict performance on code. The team trials ran in two concurrent groups.
-The solo rerun ran separately, so latency may reflect different contention. Prices are host estimates.
+Three solo trials still failed validation. Seven prerequisite trials
+stopped at review. All independent and peer-check trials completed. Peer
+checks cost about 2.9 times as much per exact answer as independent drafts.
+The solo prompt asked directly for a total. Teams also requested subtotals
+and used a reviewer. The small sample measures that whole procedure.
+It cannot establish a general reasoning advantage or predict coding quality.
 
-For the four-part sum, one, two and four slots averaged 9.75, 6.56 and
-5.03 seconds across the three team strategies. Exact answers fell from
-5/6 to 4/6 at four slots. For the transfer case, a calculation rule from
-the verified pilot and the control each scored 4/8. Keep peer checks
-optional. No learned skill or training corpus is installed.
+For the four-part sum all three team strategies scored 6/6 combined at each
+width. One, two and four slots averaged 10.64, 6.40 and 7.77 seconds. Two
+groups ran concurrently, so load can affect timing. The transfer rule and
+its control both scored 5/8. No skill or training corpus was installed.
+
+The [evaluation instructions](https://github.com/protoLabsAI/protoAgent/blob/epic/swarm-07-evaluation/evals/README.md#compare-swarm-strategies)
+link the original and corrected trial rows. The original comparison had a
+corrected solo arm but no automatic retries. Its aggregate scores were
+2/14 solo, 14/14 independent, 6/14 with prerequisites and 11/14 with peer
+checks. Changes in prompts and per-call limits prevent attributing the
+difference to retries alone.
+
+**Keep independent drafts as the default.** Keep peer checks opt-in.
+Defer landing targeted Rooms questions and external delegates until a
+comparison measures their value. Neither feature was exercised here.
 
 ## Implementation boundaries
 
