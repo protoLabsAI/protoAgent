@@ -79,7 +79,8 @@ class Row(BaseModel):
     def reset(self, feedback="", *, independent=False):
         if independent:
             # A prior check and collective feedback can contain other workers' findings.
-            self.previous, self.feedback = None, ""
+            # A rejected reply's own error cannot, and the retry needs it.
+            self.previous, self.feedback = None, self.error
         else:
             self.previous = self.result or self.previous
             self.feedback = self.error or feedback or self.feedback
@@ -577,7 +578,7 @@ class Swarms:
         if run := self.runs.get(run_id):
             result.update(id=run.id, revision=run.revision, state=run.state,
                           tasks={k: dict(needs=row.spec.needs, state=row.state) for k, row in run.rows.items()},
-                          attempts=[dict(e) for e in run.events if "task_id" in e])
+                          attempts=[{k: v for k, v in e.items() if k != "error"} for e in run.events if "task_id" in e])
         return result
 
     def work(self):
@@ -677,6 +678,8 @@ class Swarms:
         if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
             error = "Plan exceeds dispatch budget. Start a new swarm with a larger budget."
         run.attempt(key)["state"] = "failed" if error else "finished"
+        if error:
+            run.attempt(key)["error"] = error  # a retry clears the row; keep why this attempt failed
         run.record("failed" if error else "finished", key)
         # Parent receipts are immutable and cannot use Review again. Repair
         # one malformed envelope here. Never retry an actual rejection.

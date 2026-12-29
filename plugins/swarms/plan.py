@@ -121,8 +121,8 @@ class Delivery(Contract):
             raise ValueError(f"Expected exactly these files: {task.files}")
         if any(not v.strip() or "\x00" in v for v in self.files.values()):
             raise ValueError("Empty file or binary content")
-        if sum(map(len, self.files.values())) > 24000:
-            raise ValueError("Assignment exceeded 24,000 file characters. Split the work.")
+        if (size := sum(map(len, self.files.values()))) > 24000:
+            raise ValueError(f"The files total {size:,} characters. The limit is 24,000. Return a shorter version.")
         values = self.files.values() or [self.summary]
         missing = [token[:160] for token in task.requires if not any(token in text for text in values)]
         if missing:

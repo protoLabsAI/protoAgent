@@ -331,6 +331,7 @@ function draw(run) {
     if (s.needs.length) card.append(node('small','Needs '+s.needs.join(', ')));
     if (s.requires.length) card.append(node('small','Required text · '+s.requires.join(' · ')));
     if (row.error) card.append(node('p',row.error,'failed'));
+    if (row.feedback) card.append(detail(s.id+':feedback','Sent back to this worker',row.feedback));
     if (row.draft?.finding) {
       const {claim,evidence}=row.draft.finding;
       card.append(detail(s.id+':finding','Shared finding',claim+'\n'+evidence));
@@ -353,7 +354,7 @@ function draw(run) {
   }
   for (const d of grid.querySelectorAll('details')) d.open=opened.has(d.dataset.key);
   $('history').replaceChildren(...run.events.map(e=>node('li',
-    new Date(e.at*1000).toLocaleTimeString()+' · r'+e.revision+' · '+e.action+' '+e.target)));
+    new Date(e.at*1000).toLocaleTimeString()+' · r'+e.revision+' · '+e.action+' '+e.target+(e.error?' · '+e.error:''))));
 }
 request('/api/config/models/available').then(({options})=>{
   for(const field of ['lead_model','worker_model'])

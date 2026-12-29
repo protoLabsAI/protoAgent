@@ -119,7 +119,8 @@ For a standalone run, use the controls below. For a board task, use the
 
 - **A worker failed.** Read the error on its card. Check the output paths
   and any required text. Correct the assignment with **Edit**, or choose
-  **Retry** on that card for a temporary failure. Other independent work can
+  **Retry** on that card. The worker gets the error back with its assignment.
+  To add your own direction, use **Steer** instead. Other independent work can
   finish while its dependents wait.
 - **All assignments finished but the run is blocked.** Read **Needs attention**.
   Choose **Retry** to send the feedback to the workers the reviewer named

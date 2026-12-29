@@ -797,3 +797,27 @@ async def test_failed_collection_returns_to_resend_confirmation(swarm, monkeypat
     assert confirmed.is_success
     await h.wait("done")
     assert seen == ["sent", "peer-17", "sent"]
+
+
+@pytest.mark.parametrize("peer_checks", [False, True])
+async def test_retry_tells_the_worker_why_its_last_reply_was_rejected(swarm, peer_checks):
+    h = swarm
+
+    async def respond(item):
+        if item["id"] == "big" and sum(c["assignment"]["id"] == "big" for c in h.calls) < 3:
+            return dict(summary="Done", files={"a.md": "x" * 24_500})
+        return dict(summary="Done", files={p: "ok" for p in item["files"]})
+
+    h.respond = respond
+    await h.start(tasks=[task("big", files=["a.md"]), task("other")], peer_checks=peer_checks)
+    blocked = await h.wait("blocked")
+    reason = "The files total 24,500 characters. The limit is 24,000."
+    assert reason in blocked["rows"]["big"]["error"]
+    assert (await h.change("retry", target="big")).is_success
+    run = await h.wait("done")
+    big = [c["feedback"] for c in h.calls if c["assignment"]["id"] == "big" and "peer_findings" not in c]
+    assert big[0] == "" and all(reason in text for text in big[1:]) and len(big) == 3
+    # The reasons outlive the retry, and stay out of the org chart.
+    kept = [e["error"] for e in run["events"] if e["target"] == "big" and "error" in e]
+    assert len(kept) == 2 and all(reason in text for text in kept)
+    assert reason not in str(h.topology(run["id"]))
