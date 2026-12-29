@@ -177,7 +177,9 @@ and the assignment errors before retrying.
 - Worker and reviewer summaries allow 24,000 characters each. A local worker
   with invalid output gets one corrective attempt with the validation error
   if the budget still covers the remaining work and review. Transport errors
-  and reviewer errors require an explicit retry.
+  and standalone review errors require an explicit retry. A parent run cannot
+  use **Review again**, so it can correct one malformed reviewer response
+  within budget. A rejected verdict always stops the parent call.
 - Each instance permits eight active swarms. Each model call uses a
   [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
   (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.

@@ -34,6 +34,8 @@ async def swarm(tmp_path, monkeypatch):
             return json.dumps(dict(tasks=h.plan))
         if name == "swarm-reviewer":
             h.review = data
+            if getattr(h, "bad_review", False) and "validation_error" not in data:
+                return "malformed"
             return json.dumps(dict(accepted=h.accepted, summary="Reviewed", failed_assignments=[] if h.accepted else getattr(h, "failed", [])))
         h.calls.append(data)
         result = await h.check(data) if "peer_findings" in data else await h.respond(data["assignment"])
@@ -423,3 +425,14 @@ async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(
     assert reads == [old["id"]]
     assert (await h.wait("done"))["id"] == recent["id"]
     assert reads[-1] == recent["id"]
+
+
+async def test_parent_can_repair_invalid_review_but_never_rerolls_rejection(swarm):
+    swarm.bad_review = True
+    result = await swarm.execute("kit", owner="board:1", tasks=[task("one")], budget=3)
+    assert result["ok"] and "Invalid JSON" in swarm.review["validation_error"]
+    assert len(swarm.calls) == 1
+    swarm.bad_review = swarm.accepted = False
+    refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
+    assert not refused["ok"] and refused["error"] == "Reviewed"
+    assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 2
