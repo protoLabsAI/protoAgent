@@ -27,7 +27,9 @@ The service accepts the [create fields](#create-a-run) plus a required
 `owner` of 1–200 characters and optional `review_instructions` for the final
 reviewer only. These two fields are unavailable to HTTP and chat callers.
 Success returns `ok: true`, `id`, `revision`, `summary` and `files` (a list of
-paths). Download the ZIP by ID. Refusal or failure returns `ok: false`,
+paths), plus `file_contents` mapping each path to its full text. Download the ZIP by ID.
+Call outside a background slot. Nested waits are refused to prevent deadlock.
+Capacity refusals and service interruptions include `retryable: true`. Refusal or failure returns `ok: false`,
 `error` and the run ID if one was allocated. Cancelling the caller stops
 the workers and propagates cancellation.
 
@@ -73,7 +75,7 @@ workers to run together. The third receives both results.
 
 | Field | Contract |
 | --- | --- |
-| `goal` | Required. 1–6,000 characters after trimming. |
+| `goal` | Required. 1–64,000 characters after trimming. |
 | `lead_model` | Optional chat model for the `swarm-planner` and `swarm-reviewer` roles. Defaults to the primary model. Role pins take precedence. |
 | `worker_model` | Optional chat model override for the `swarm-worker` role. A configured role pin wins. With neither, workers use the auxiliary model or the primary model. |
 | `concurrency` | 1–8 workers per run. Defaults to 3. |
@@ -149,7 +151,8 @@ this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
 | `steer` | `target` identifies the assignment. `prompt` adds instructions. The combined prompt, including the operator update label, must fit in 6,000 characters. |
 | `replace` | `target` and a complete `task` with that same ID replace the specification. |
 | `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
-| `retry` | With `target`, rerun that assignment. Without it, retry a blocked run's failed assignments, planning or review. |
+| `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments` with reviewer feedback. |
+| `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
 | `cancel` | Stop the run. Cancellation is terminal. |
 
 Steering, replacing or retrying a worker invalidates its result and all
@@ -171,6 +174,10 @@ and the assignment errors before retrying.
   `error` and `result`. A successful result has `summary` and `files`, a map
   from path to text. A run reaches `done` only after the lead accepts the
   combined result in a static review.
+- Worker and reviewer summaries allow 24,000 characters each. A local worker
+  with invalid output gets one corrective attempt with the validation error
+  if the budget still covers the remaining work and review. Transport errors
+  and reviewer errors require an explicit retry.
 - Each instance permits eight active swarms. Each model call uses a
   [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
   (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
@@ -178,6 +185,9 @@ and the assignment errors before retrying.
   `used` counts reserved dispatches, including retries and
   interrupted attempts. The budget does not cap tokens or spending.
 - Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
+  Saving settings keeps the coordinator running. Inactive records, including blocked
+  runs and their files, expire after 30 days at startup or the next hourly sweep
+  triggered by listing or starting work. Download anything you need to keep.
   After a restart, unfinished generation can consume another dispatch. Keep
   the run ID when investigating interrupted work.
 - HTTP 404 indicates an unknown run on an enabled instance. HTTP 409 indicates

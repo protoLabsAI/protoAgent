@@ -39,7 +39,7 @@ the module's own.
 
 **Goal-driven recurring loop (the OODA pattern)** — [`clear_watch()`](#sdk-clear-watch), [`create_watch()`](#sdk-create-watch), [`list_watches()`](#sdk-list-watches), [`run_in_session()`](#sdk-run-in-session), [`start_goal_loop()`](#sdk-start-goal-loop), [`stop_goal_loop()`](#sdk-stop-goal-loop), [`update_watch()`](#sdk-update-watch)
 
-**Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)** — [`background_status()`](#sdk-background-status), [`run_background_step()`](#sdk-run-background-step), [`spawn_background()`](#sdk-spawn-background)
+**Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)** — [`background_status()`](#sdk-background-status), [`in_background_slot()`](#sdk-in-background-slot), [`run_background_step()`](#sdk-run-background-step), [`spawn_background()`](#sdk-spawn-background)
 
 **Reactive rules (ADR 0039 events → one-shot turns)** — [`react_on()`](#sdk-react-on)
 
@@ -721,6 +721,14 @@ Call it from a watch `on_met` hook (the self-retiring pattern in
 
 ## Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)
 
+### `sdk.in_background_slot` {#sdk-in-background-slot}
+
+```python
+sdk.in_background_slot() -> bool
+```
+
+True when awaiting another background step could deadlock this coordinator.
+
 ### `sdk.run_background_step` {#sdk-run-background-step}
 
 ```python
@@ -732,7 +740,8 @@ Await a zero-argument async callable under the instance background limit.
 For a coordinator that already owns the run, calls outside a background
 slot and needs the typed result directly. The timeout in seconds starts
 after admission. Cancellation propagates. No separate job, notification
-or retry is created. Raises RuntimeError if background work is disabled.
+or retry is created. Raises RuntimeError if background work is disabled
+or the caller already holds a background slot.
 For an independently tracked report use `spawn_background`.
 
 ### `sdk.spawn_background` {#sdk-spawn-background}
