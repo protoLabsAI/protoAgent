@@ -1,0 +1,1 @@
+- **Preview keeps its size after it restarts the browser.** When a sleeping Mac display stopped the browser from drawing, the reopened page came back at the wrong size. The pane also says the page is loading instead of "No page open".
