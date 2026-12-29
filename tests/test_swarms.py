@@ -459,3 +459,13 @@ async def test_parent_can_repair_invalid_review_but_never_rerolls_rejection(swar
     refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
     assert not refused["ok"] and refused["error"] == "Reviewed"
     assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 2
+
+
+async def test_cancel_cannot_discard_an_accepted_result(swarm):
+    h = swarm
+    await h.start(tasks=[task("doc", files=["doc.md"])])
+    await h.wait("done")
+    refused = await h.change("cancel")
+    assert refused.status_code == 409 and "already finished" in refused.json()["detail"]
+    assert (await h.client.get(h.url)).json()["revision"] == 1
+    assert (await h.client.get(h.url + "/files")).is_success

@@ -146,6 +146,8 @@ class BackgroundManager:
                 )
             except ValueError:
                 self._max_concurrency = _DEFAULT_MAX_CONCURRENCY
+        # Contexts of the turns now holding a slot across the self-A2A hop (see holds_slot).
+        self._firing: set[str] = set()
         self._sem = asyncio.Semaphore(self._max_concurrency)
         # Straggler-join timeout (#1766). Env ``BACKGROUND_BATCH_JOIN_TIMEOUT_S``.
         if batch_join_timeout_s is not None:
@@ -302,7 +304,14 @@ class BackgroundManager:
                 _SLOT.reset(token)
 
     def holds_slot(self) -> bool:
-        return _SLOT.get() is self
+        """Whether this caller runs inside work that already occupies a slot.
+
+        In-process work carries the marker in its context. A fired turn crosses an HTTP
+        hop into a fresh context, so recognize it by the session the server scoped it to.
+        """
+        from graph import ledger
+
+        return _SLOT.get() is self or ledger.turn_session_id() in self._firing
 
     async def run_step(self, work, *, timeout: float | None = None):
         """Await a child of a managed run under the shared background limit.
@@ -783,12 +792,14 @@ class BackgroundManager:
         from background import fire_auth
 
         async with self._slot():
+            context_id = fire_auth.context_for(job_id)
+            self._firing.add(context_id)
             try:
                 await self._send_a2a_message(
                     # Dedicated, isolated context per job — keeps the background turn's
                     # history out of the originating chat thread; the job id rides in
                     # the context so the terminal hook can map back without metadata.
-                    context_id=fire_auth.context_for(job_id),
+                    context_id=context_id,
                     text=prompt,
                     metadata={
                         "origin": "background",
@@ -823,6 +834,7 @@ class BackgroundManager:
                     cause = f"Background turn delivery error: {_exc_text(exc)}"
                     self.store.mark_complete(job_id, "failed", cause, error=cause)
             finally:
+                self._firing.discard(context_id)
                 fire_auth.discard(job_id)
 
     async def resume_origin(self, job) -> bool:

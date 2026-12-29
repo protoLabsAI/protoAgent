@@ -153,7 +153,7 @@ this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
 | `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
 | `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments` with reviewer feedback. |
 | `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
-| `cancel` | Stop the run. Cancellation is terminal. |
+| `cancel` | Stop an active or blocked run. Cancellation is terminal. A finished run refuses it and keeps its result. |
 
 Steering, replacing or retrying a worker invalidates its result and all
 downstream results. Unaffected work can finish across revisions. A superseded
