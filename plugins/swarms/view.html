@@ -96,6 +96,7 @@ progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
 <div id="adding" class="stack">
 <label>Assignment ID<input name="id" pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="icon"></label>
 <label>Prerequisite IDs, comma separated<input name="needs"></label>
+<label>May ask one question of<input name="ask" placeholder="Optional assignment ID"></label>
 <label>Output files, comma separated<input name="files" placeholder="icon.svg"></label>
 <label>Required text, one check per line<textarea name="requires" placeholder="Optional exact matches"></textarea></label>
 </div>
@@ -187,6 +188,7 @@ function openEditor(run, target, replace=false) {
     const spec=run.rows[target].spec;
     for (const key of ['id','prompt']) edit.elements[key].value=spec[key];
     for (const key of ['needs','files']) edit.elements[key].value=spec[key].join(', ');
+    edit.elements.ask.value=spec.ask || '';
     edit.elements.requires.value=spec.requires.join('\n');
   }
   $('editTitle').textContent = target ? (replace?'Edit ':'Steer ')+target : 'Add assignment';
@@ -200,7 +202,7 @@ edit.onsubmit = event => {
   const {run,target,replace} = editing;
   const data = Object.fromEntries(new FormData(edit));
   const parts = s => s.split(',').map(x=>x.trim()).filter(Boolean);
-  const task={id:data.id,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
+  const task={id:data.id,ask:data.ask||null,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
     requires:data.requires.split('\n').map(t=>t.trim()).filter(Boolean)};
   send(target && !replace ? {action:'steer',target,prompt:data.prompt} :
     {action:replace?'replace':'add',target,task},run);
@@ -286,6 +288,8 @@ function draw(run) {
     card.append(title,detail(s.id,'Instructions',s.prompt));
     if (row.started && row.ended)
       card.append(node('small','Attempt '+row.attempt+' · '+(row.ended-row.started).toFixed(1)+' s'));
+    if (s.ask) card.append(node('small','May ask @'+s.ask));
+    if (row.question) card.append(detail(s.id+':room','Question for @'+s.ask,row.question+'\n'+(row.reply||'Awaiting reply')));
     if (s.needs.length) card.append(node('small','Needs '+s.needs.join(', ')));
     if (s.requires.length) card.append(node('small','Required text · '+s.requires.join(' · ')));
     if (row.error) card.append(node('p',row.error,'failed'));

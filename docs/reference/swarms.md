@@ -176,7 +176,8 @@ and the assignment errors before retrying.
   combined result in a static review.
 - Worker and reviewer summaries allow 24,000 characters each. A local worker
   with invalid output gets one corrective attempt with the validation error
-  if the budget still covers the remaining work and review. Transport errors
+  if the budget still covers the remaining work and review. In a targeted exchange
+  the draft, answer and revision each get their own. Transport errors
   and standalone review errors require an explicit retry. A parent run cannot
   use **Review again**, so it can correct one malformed reviewer response
   within budget. A rejected verdict always stops the parent call.
@@ -207,3 +208,21 @@ joins the live or completed delegation on `task_id`. A reservation can
 wait for capacity before a ledger edge exists. Its state describes submission
 validity, which can differ from the transport outcome. Count usage once from
 the run's turns. The topology omits prompts, results and conversation history.
+
+## Targeted questions
+
+Set `ask` to one other assignment ID in an explicit plan or operator edit.
+The combined graph of `needs` and `ask` must be acyclic and have no repeated
+edge. Choose either peer checks or targeted questions. Allow up to two extra
+dispatches per permission, one answer and one revision by the asker.
+
+A valid draft can include one `@recipient question` of up to 400 characters.
+Only the designated recipient gets that message, after finishing its own work.
+The private exchange uses Rooms addressing and catch-up bounds. A reply
+of up to 400 characters goes only to the asker. An empty mailbox triggers
+no calls. The draft task ID is the message ID. A checkpoint records the
+current phase before sending, so recovery can repeat interrupted generation
+without applying a reply twice. Editing either side invalidates the exchange
+and dependent work. A model-generated plan or chat edit cannot grant contact.
+`swarm_status` reports the permitted recipient. A chat replacement keeps
+the current permission. Use the operator view or API to change or clear it.

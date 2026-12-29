@@ -199,7 +199,7 @@ async function loadScope() {
     const rows = plan.attempts.map(a => {
       const edge = ledger.get(a.task_id);
       return { edge_id: a.task_id, run_id: id, at: edge?.at || new Date(a.at * 1000).toISOString(),
-        started_at: edge?.started_at || a.at, to_name: a.target, to_kind: "subagent",
+        started_at: edge?.started_at || a.at, to_name: a.worker || a.target, to_kind: "subagent",
         duration_ms: edge?.duration_ms, cost_usd: edge?.cost_usd,
         outcome: a.state === "finished" || a.state === "done" ? "ok" : a.state,
         what: a.target + " · r" + a.revision + " · " + a.phase + " · " + a.state };

@@ -38,6 +38,8 @@ async def swarm(tmp_path, monkeypatch):
                 return "malformed"
             return json.dumps(dict(accepted=h.accepted, summary="Reviewed", failed_assignments=[] if h.accepted else getattr(h, "failed", [])))
         h.calls.append(data)
+        if "room" in data:
+            return json.dumps(await h.room(data))
         result = await h.check(data) if "peer_findings" in data else await h.respond(data["assignment"])
         return "[swarm-worker completed: item]\n\n" + json.dumps(result)
 
@@ -236,6 +238,8 @@ async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_
 
 
 @pytest.mark.parametrize("tasks", [
+    [task("a", ask="b"), task("b", ask="a")],
+    [task("a", ask="b", needs=["b"]), task("b")],
     [task("a", needs=["missing"])], [task("a"), task("a")],
     [task("a", needs=["b"]), task("b", needs=["a"])],
     [task("a", files=["../x"])], [task("a", files=["a", "A/test.md"])],
@@ -357,6 +361,79 @@ async def test_topology_is_private_and_joins_only_the_selected_run(swarm):
     assert first["id"] not in str(chart) and "Create second" not in str(chart)
 
 
+async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swarm):
+    h = swarm
+
+    async def draft(item):
+        if item["id"] == "writer":
+            return dict(summary="Private draft", question="@source How many seats?")
+        return dict(summary=item["prompt"])
+
+    async def room(data):
+        if "answer" in data["output_template"]:
+            assert data["room"] == [["writer", "How many seats?"]]
+            assert "Private draft" not in str(data)
+            return dict(answer="25")
+        assert data["room"] == [["source", "25"]]
+        return dict(summary="25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=10)
+    run = await h.wait("done")
+    assert run["used"] == 5 and run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert (await h.change("steer", target="source", prompt="Check again")).is_success
+    assert (await h.change("steer", target="source", prompt="Repeat")).status_code == 409
+    revised = await h.wait("done")
+    assert revised["used"] == 10
+    assert revised["rows"]["writer"]["message_id"] != run["rows"]["writer"]["message_id"]
+    await h.restart()
+    assert (await h.wait("done"))["used"] == 10
+
+
+async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_chat(swarm):
+    h = swarm
+    tasks = [task("writer", ask="source"), task("source")]
+    conflict = await h.client.post(RUNS, json=dict(goal="test", tasks=tasks, peer_checks=True))
+    assert conflict.status_code == 422
+    await h.start(tasks=tasks)
+    run = await h.wait("done")
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    change = h.tools["swarm_change"]
+    edit = dict(**context, revision=1, action="replace")
+    denied = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
+    assert "Authorize" in denied
+    reply = await change.ainvoke(dict(**edit, target="writer", task=task("writer")))
+    assert json.loads(reply)["revision"] == 2
+    status = json.loads(await h.tools["swarm_status"].ainvoke(context))
+    assert status["assignments"][0]["ask"] == "source"
+
+
+async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkeypatch):
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@b long question"} if item["ask"] else {}))
+
+    monkeypatch.setattr(sdk, "config", lambda: SimpleNamespace(room_catchup_max_chars=4))
+    swarm.respond = draft
+    await swarm.start(tasks=[task("a", ask="b"), task("b")])
+    assert "catch-up limit" in (await swarm.wait("blocked"))["summary"]
+    assert len(swarm.calls) == 2
+
+
+async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
+    h = swarm
+    h.plan = [task("first", ask="second"), task("second")]
+    await h.start()
+    assert "authorize" in (await h.wait("blocked"))["summary"]
+
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@other hello"} if item["ask"] else {}))
+
+    h.respond = draft
+    await h.start(tasks=h.plan)
+    run = await h.wait("blocked")
+    assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
+
+
 async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):
     from server.plugin_wiring import _plan_surface_reconcile
 
@@ -469,6 +546,34 @@ async def test_cancel_cannot_discard_an_accepted_result(swarm):
     assert refused.status_code == 409 and "already finished" in refused.json()["detail"]
     assert (await h.client.get(h.url)).json()["revision"] == 1
     assert (await h.client.get(h.url + "/files")).is_success
+
+
+async def test_each_exchange_phase_gets_its_own_correction_and_feedback(swarm):
+    h = swarm
+    seen = []
+
+    async def draft(item):
+        if item["id"] != "writer":
+            return dict(summary="25")
+        seen.append(("draft", h.calls[-1]["feedback"]))
+        return dict(summary="Draft" if len(seen) > 1 else 7, question="@source How many?")
+
+    async def room(data):
+        phase = "answer" if "answer" in data["output_template"] else "revise"
+        seen.append((phase, data["feedback"]))
+        first = sum(name == phase for name, _ in seen) == 1
+        if phase == "answer":
+            return dict(answer=25 if first else "25")
+        return dict(summary=25 if first else "25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=12)
+    run = await h.wait("done")
+    assert run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert [name for name, _ in seen] == ["draft", "draft", "answer", "answer", "revise", "revise"]
+    # Each phase starts clean, and its correction names only its own error.
+    assert [bool(text) for _, text in seen] == [False, True] * 3
+    assert "answer" in seen[3][1] and "answer" not in seen[5][1]
 
 
 async def test_unreadable_checkpoint_reports_an_unknown_swarm(swarm, tmp_path):

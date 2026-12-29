@@ -149,3 +149,14 @@ between assignments show prerequisites. A moving handoff from the coordinator
 shows work in progress. Select a worker for its attempts, including interrupted
 or superseded work. **View run** opens Run Inspector for model calls and usage.
 Switch back to **Fleet** to see other activity.
+
+## Let one worker ask another
+
+For a run with peer checks off, choose **Edit** on the writer and put
+`source` in **May ask one question of**. Give the writer a reason to ask,
+such as checking a subtotal that only `source` knows. Apply the change.
+The writer can skip the question. If it asks, expand **Question for @source**
+to see the exchange. Other ready work continues in the meantime.
+
+Use a prerequisite when the writer always needs the entire source result.
+A question shares only a short message and reply.
