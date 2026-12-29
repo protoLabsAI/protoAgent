@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
 
 import httpx
 import pytest
@@ -1012,3 +1015,37 @@ def test_view_run_asks_the_console_for_our_own_runs_only():
     assert 'class="pl-btn pl-btn--sm pl-btn--ghost run-open"' in js
     assert '$("d-body").addEventListener("click"' in js
     assert ".run-open" in css
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_failed_swarm_fetch_never_holds_back_the_fleet():
+    """The swarm scope is optional: run the view's own poll body with that fetch failing."""
+    js, css, _html = _view_files()
+    poll_scope = js[js.index("let scopeStale = false;") : js.index('$("swarm").addEventListener("change"')]
+    line = next(x for x in js.splitlines() if "Promise.all([loadLive(), " in x and "loadRecent" not in x)
+    script = (
+        """
+let scope = null, SEL = null, broken = true;
+const log = [];
+const loadLive = async () => log.push("live"), render = () => log.push("render");
+const renderFeed = () => {}, renderDrawer = () => {}, setLive = (s) => log.push(s);
+const showError = (m) => log.push("error:" + m);
+async function loadScope() { if (broken) throw new Error("gone"); }
+"""
+        + poll_scope
+        + "const tick = async () => {\n" + line + "\ncatch { setLive('off'); } };\n"
+        + """
+(async () => {
+  await tick();                 // fleet view: silent
+  scope = {}; await tick();     // a selected swarm says it is stale
+  broken = false; await tick(); // and recovers
+  console.log(JSON.stringify(log));
+})();
+"""
+    )
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    log = json.loads(out.stdout)
+    assert log.count("render") == 3 and "off" not in log
+    assert [x for x in log if x.startswith("error:")] == ["error:Couldn't refresh this swarm: gone", "error:"]
+    assert ".dot.superseded {" in css
