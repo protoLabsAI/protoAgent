@@ -1561,3 +1561,13 @@ def test_raw_line_breaks_are_kept():
 def test_partial_or_ambiguous_replies_are_refused(text):
     with pytest.raises(ValueError):
         decode(text, Delivery)
+
+
+def test_swarms_is_on_unless_the_operator_turns_it_off():
+    from types import SimpleNamespace
+
+    from graph.plugins.loader import load_plugins
+
+    loaded = lambda **kw: {p["id"]: p["loaded"] for p in load_plugins(SimpleNamespace(**kw)).meta}["swarms"]  # noqa: E731
+    assert loaded(plugins_enabled=[], plugins_disabled=[]) is True
+    assert loaded(plugins_enabled=[], plugins_disabled=["swarms"]) is False

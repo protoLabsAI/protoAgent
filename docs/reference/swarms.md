@@ -1,6 +1,6 @@
 # Swarms API and limits
 
-Enable the bundled `swarms` plugin on the target instance. For setup and a
+The bundled `swarms` plugin is on by default. For a
 worked example, see [Start and steer a swarm](/guides/swarms).
 The routes below use [operator authentication](/reference/operator-api).
 Send request bodies as JSON.
