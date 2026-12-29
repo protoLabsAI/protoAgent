@@ -211,6 +211,8 @@ no calls. The draft task ID is the message ID. A checkpoint records the
 current phase before sending, so recovery can repeat interrupted generation
 without applying a reply twice. Editing either side invalidates the exchange
 and dependent work. A model-generated plan or chat edit cannot grant contact.
+`swarm_status` reports the permitted recipient. A chat replacement keeps
+the current permission. Use the operator view or API to change or clear it.
 
 ## Local artifacts
 

@@ -396,3 +396,21 @@ async def test_an_unknown_run_id_answers_empty_not_an_error(ledger_db, monkeypat
     monkeypatch.setattr(rs.STATE, "telemetry_store", None, raising=False)
     body = _run_client().get("/api/runs/nope").json()
     assert (body["run_id"], body["resolved_from"], body["edges"], body["turns"], body["live"]) == ("nope", "", [], [], [])
+
+
+async def test_sdk_attempt_id_joins_the_live_and_saved_subagent_edge(ledger_db, monkeypatch):
+    from graph import agent, sdk
+    from graph.config import LangGraphConfig
+
+    monkeypatch.setattr(sdk.STATE, "graph_config", LangGraphConfig())
+
+    async def inner(**kwargs):
+        assert [edge["task_id"] for edge in ledger.live_edges()] == ["example:1"]
+        return "ok"
+
+    monkeypatch.setattr(agent, "_run_subagent_inner", inner)
+    monkeypatch.setattr(agent, "get_all_tools", lambda *args, **kwargs: [])
+    with sdk.run_scope(run_id="example"):
+        await sdk.run_subagent("researcher", "read", description="read", task_id="example:1", extra_tools=[])
+    row, = ledger_db.recent()
+    assert (row["run_id"], row["task_id"]) == ("example", "example:1")

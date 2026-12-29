@@ -181,7 +181,7 @@ class Run(RunOptions):
         elif change.action == "remove":
             del self.rows[key]
         if self.rows or change.action == "remove":
-            Plan(tasks=[row.spec for row in self.rows.values()]).dispatches(self.peer_checks)
+            Plan(tasks=[row.spec for row in self.rows.values()]).validate_contacts(self.peer_checks)
         affected = {key} if key else {k for k, row in self.rows.items() if row.state == "failed"}
         peers = self.peers()
         preserved = set()
@@ -320,7 +320,7 @@ class Swarms:
                 if path.stem != run.id:
                     raise ValueError("Mismatched run id")
                 if run.rows:
-                    Plan(tasks=[row.spec for row in run.rows.values()])
+                    Plan(tasks=[row.spec for row in run.rows.values()]).validate_contacts(run.peer_checks)
                 self.runs[run.id] = run
                 if run.state in ACTIVE and not run.owner:
                     for row in run.rows.values():
