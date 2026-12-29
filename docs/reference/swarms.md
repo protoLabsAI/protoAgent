@@ -153,7 +153,7 @@ this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
 | `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
 | `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments` with reviewer feedback. |
 | `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
-| `cancel` | Stop the run. Cancellation is terminal. |
+| `cancel` | Stop an active or blocked run. Cancellation is terminal. A finished run refuses it and keeps its result. |
 
 Steering, replacing or retrying a worker invalidates its result and all
 downstream results. Unaffected work can finish across revisions. A superseded
@@ -176,7 +176,8 @@ and the assignment errors before retrying.
   combined result in a static review.
 - Worker and reviewer summaries allow 24,000 characters each. A local worker
   with invalid output gets one corrective attempt with the validation error
-  if the budget still covers the remaining work and review. Transport errors
+  if the budget still covers the remaining work and review. In a targeted exchange
+  the draft, answer and revision each get their own. Transport errors
   and standalone review errors require an explicit retry. A parent run cannot
   use **Review again**, so it can correct one malformed reviewer response
   within budget. A rejected verdict always stops the parent call.

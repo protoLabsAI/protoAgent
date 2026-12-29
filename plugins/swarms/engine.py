@@ -176,6 +176,8 @@ class Run(RunOptions):
             raise Conflict("Plan changed. Refresh before editing.")
         if self.state == "cancelled":
             raise Conflict("Cancelled swarm")
+        if change.action == "cancel" and self.state == "done":
+            raise Conflict("This swarm already finished. Its accepted result stays available.")
         self.revision += 1
         feedback, self.summary = self.summary, ""
         key = change.target
@@ -710,9 +712,12 @@ class Swarms:
                 row.previous = Delivery(summary=value.summary, files=value.files)
                 row.message_id, row.question = run.attempt(key)["task_id"], value.question
                 row.state = "asking"
+                # The recipient answers next. Its input and its one correction are its own.
+                row.feedback, row.correcting = "", False
                 run.record("asked", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Answer):
                 row.reply, row.state = value.answer, "resume"
+                row.feedback, row.correcting = "", False
                 run.record("answered", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Draft):
                 row.state, row.draft = "waiting", value

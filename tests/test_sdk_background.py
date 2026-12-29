@@ -198,3 +198,60 @@ async def test_parent_steps_share_background_admission_and_cancel_without_an_ext
     monkeypatch.setattr(sdk.STATE, "background_mgr", None)
     with pytest.raises(RuntimeError, match="unavailable"):
         await sdk.run_background_step(step)
+
+
+@pytest.mark.asyncio
+async def test_a_fired_turn_cannot_wait_for_the_slot_its_own_job_holds(tmp_path, monkeypatch):
+    """The turn runs behind an HTTP hop, so only the server's run scope identifies it (#6101)."""
+    import asyncio
+    import contextvars
+
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+    from langchain.agents import create_agent
+    from langchain_core.tools import tool
+
+    from a2a_impl.executor import _begin_run_scope
+    from background import BackgroundManager
+    from graph import ledger, sdk
+
+    manager = BackgroundManager(agent_name="a", invoke_url="http://localhost:0", max_concurrency=1,
+                                store=BackgroundStore(str(tmp_path / "fired.db")))
+    monkeypatch.setattr(sdk.STATE, "background_mgr", manager)
+    seen = []
+
+    async def step():
+        return "never"
+
+    @tool
+    async def coordinate() -> str:
+        """Await a background step."""
+        try:
+            await asyncio.wait_for(sdk.run_background_step(step), 1)
+        except Exception as exc:
+            seen.append((sdk.in_background_slot(), type(exc).__name__))
+        return "ok"
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, *args, **kwargs):
+            return self
+
+    async def serve(context_id, metadata):
+        _begin_run_scope(context_id, metadata["background_job_id"])
+        replies = [AIMessage(content="", tool_calls=[dict(name="coordinate", args={}, id="c1")]), AIMessage(content="done")]
+        await create_agent(Model(messages=iter(replies)), [coordinate]).ainvoke({"messages": [("user", "go")]})
+
+    async def send(*, context_id, text, metadata):
+        # A request handler never inherits the sender's context.
+        await asyncio.create_task(serve(context_id, metadata), context=contextvars.Context())
+
+    monkeypatch.setattr(manager, "_send_a2a_message", send)
+    # The job's edge is live and belongs to the chat that spawned it.
+    edge = ledger.open_edge(to_kind="subagent", to_name="worker", session_id="chat", task_id="bg-1")
+    try:
+        await manager._fire("bg-1", "prompt")
+    finally:
+        ledger.close_edge(edge, outcome="ok")
+    assert seen == [(True, "RuntimeError")]
+    assert not manager.holds_slot() and not manager._firing
+    assert await sdk.run_background_step(step) == "never"
