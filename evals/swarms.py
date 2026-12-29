@@ -22,8 +22,8 @@ from graph.plugins.registry import PluginRegistry
 from graph.subagents.config import SUBAGENT_REGISTRY
 from infra.paths import instance_paths
 from plugins import swarms
-from plugins.swarms.engine import ACTIVE, Swarms
-from plugins.swarms.plan import Change, Delivery, Request, decode, payload
+from plugins.swarms.engine import ACTIVE, Run, Swarms, worker_input
+from plugins.swarms.plan import Assignment, Change, Plan, Request, decode, payload
 
 MODES = ("solo", "independent", "coordinated", "peers")
 # Same maximum generated tokens for each strategy. The divisor covers the largest
@@ -107,16 +107,13 @@ def slots(case, mode, *, initial_only=False):
 
 
 async def solo(req, case):
-    previous = None
+    # Use the exact same prose template and string contract as every team draft.
+    run = Run(goal=req.goal)
+    run.install(Plan(tasks=[Assignment(id="solo", prompt=" ".join(case.parts) + " " + FORMAT)]))
+    row = run.rows["solo"]
     for update in ["", case.update] if case.update else [""]:
-        task = dict(id="solo", prompt=" ".join(case.parts) + " " + FORMAT)
-        data = dict(
-            goal=req.goal,
-            assignment=task,
-            output_template={"summary": "integer", "files": {}},
-            previous=previous,
-            feedback=update,
-        )
+        row.feedback = update
+        data, contract = worker_input(run, "solo")
         text = await sdk.run_background_step(
             lambda: sdk.run_subagent(
                 "swarm-worker",
@@ -128,9 +125,9 @@ async def solo(req, case):
             ),
             timeout=240,
         )
-        value = decode(text, Delivery)
-        yield value.summary
-        previous = value.model_dump()
+        row.previous = decode(text, contract)
+        row.previous.check(row.spec)
+        yield row.previous.summary
 
 
 async def team(service, req, case):

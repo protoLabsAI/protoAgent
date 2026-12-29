@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-28
-- Implementation: Implemented for review behind the optional Swarms plugin.
+- Implementation: The pilot was an unmerged local prototype. The optional Swarms plugin in this stack is ready for review.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)
@@ -102,6 +102,10 @@ exchange works and costs extra on a simple task.
 
 ## Follow-up experiment
 
+**Step 3 remains open.** This comparison matches generation ceilings. A
+follow-up still needs to match total token budgets including inputs and
+measure automatic planning, retries and selection on representative work.
+
 On 2026-12-28, 76 live Sonnet 4.6 trials exercised the same role runner
 and background manager. Each trial had a 3,600 generated-token allowance
 split across the maximum scheduled calls. Prompts and input tokens varied
@@ -113,7 +117,7 @@ with up to two concurrent workers and no reusable rule.
 
 | Strategy | Exact answers | Calls | Input / output tokens | Mean seconds | Reported USD per exact answer |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Solo | 2/14 | 16 | 7,826 / 370 | 1.79 | 0.0145 |
+| Solo | 2/14 | 15 | 7,768 / 605 | 1.74 | 0.0162 |
 | Independent drafts and selection | 14/14 | 50 | 25,190 / 1,735 | 3.67 | 0.0073 |
 | Prerequisites and review | 6/14 | 38 | 19,725 / 1,650 | 4.40 | 0.0140 |
 | Peer checks and review | 11/14 | 83 | 49,960 / 8,520 | 8.74 | 0.0252 |
@@ -122,11 +126,14 @@ The cases included shared and split evidence, a seeded incorrect answer,
 a changed requirement, trivial arithmetic and a four-part sum. These are
 end-to-end results. For example, eight prerequisite runs stopped at a
 worker failure. A strategy that stops early can have lower total spend.
-The solo prompt requests the final number directly. Team prompts also ask
+After review, we reran all 16 solo trials with the same prose output
+template and string validation as team drafts, replacing the ambiguous
+integer placeholder. The table uses the rerun. Five baseline solo trials
+failed validation. The solo prompt requests the final number directly. Team prompts also ask
 for calculations. This small comparison measures those specific prompts,
 validation and coordination together. It cannot isolate a general model
-capability or predict performance on code. Two groups of trials ran at
-the same time, so latency includes contention. Prices are host estimates.
+capability or predict performance on code. The team trials ran in two concurrent groups.
+The solo rerun ran separately, so latency may reflect different contention. Prices are host estimates.
 
 For the four-part sum, one, two and four slots averaged 9.75, 6.56 and
 5.03 seconds across the three team strategies. Exact answers fell from
