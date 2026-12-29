@@ -126,6 +126,8 @@ class RunOptions(Contract):
     peer_checks: bool = False
     project: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
     versions: int = Field(default=1, ge=1, le=4)
+    # The project's test command. None means the one the operator approved, "" means no tests.
+    tests: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500, pattern=r"^[^\r\n\x00]*$")] | None = None
 
     @field_validator("lead_model", "worker_model")
     @classmethod
@@ -367,6 +369,9 @@ to the summary only. Otherwise set accepted
 to false, list the responsible assignment IDs in failed_assignments and give specific fixes
 in summary. Keep summary within 24,000 characters. You only read the work, so never claim to have run or looked up anything.
 Workers can search the web. Reject a current or specific fact that the goal depends on if it has no source and is not marked unconfirmed.
+If given tests, the host ran the project's own tests with these files in place. Rely on that result and never
+claim more than it shows. existing counts tests that already failed before. Reject the work if edited_tests names a
+test or setting that was weakened so that it passes. If a version's tests failed, say so when you compare them.
 If given project_files, they are the current project. Check that changed files keep everything the goal
 did not ask to change, and still fit the files around them.
 If given versions, the submissions are alternatives and the operator picks one. Judge each on its own.

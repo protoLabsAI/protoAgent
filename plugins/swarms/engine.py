@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import hmac
 import io
 import json
@@ -36,14 +37,16 @@ from tools.fs_tools import code_pane_enabled
 from tools.turn_undo import turn_key
 from tools.turn_variants import MAX_VARIANTS, VariantConflict, VariantError, save_variant
 
+from . import checks
 from .plan import (
     CONTEXT_LIMIT, DELEGATE, FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
     Request, RunOptions, Verdict, decode, error_message, payload, too_long,
 )
 
 log = logging.getLogger("protoagent.plugins.swarms")
-ACTIVE = {"planning", "running", "reviewing"}
-PLAN, REVIEW = "@plan", "@review"
+ACTIVE = {"planning", "running", "testing", "reviewing"}
+PLAN, REVIEW, TEST = "@plan", "@review", "@test"
+MAX_FIXES = 2  # rounds of failing tests that go back to the workers on their own
 RESUME = {"running": "pending", "checking": "waiting", "answering": "asking", "revising": "resume", "repairing": "repair"}
 START = {state: ready for ready, state in RESUME.items()}
 BUSY = set(RESUME)
@@ -140,6 +143,8 @@ class Run(RunOptions):
     saves: list[dict] = Field(default_factory=list)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
+    checks: dict = Field(default_factory=dict)  # what the project's tests said about the current files, per version
+    fixes: int = 0
     sent: dict[str, str] = Field(default_factory=dict)  # last external attempt of each part. Outlives edits and removal
     updated: float = Field(default_factory=time.time)
 
@@ -232,6 +237,26 @@ class Run(RunOptions):
         files = {n: t for work in done.values() for n, t in work.files.items()}
         return {"": dict(title=self.title, files=files)} if files else {}
 
+    def untested(self) -> bool:
+        return bool(self.tests and not self.checks and self.editions())
+
+    def tested(self) -> str:
+        """One sentence for the chat that manages this run."""
+        states = {result["status"] for result in self.checks.values()}
+        if not states:
+            return ""
+        if states == {"passed"}:
+            return "The project's tests passed on a copy. "
+        if states <= {"passed", "existing"}:
+            return "On a copy, the only failing tests also failed before. "
+        return "The project's tests did not all give a clear pass: read tests in swarm_status and tell the operator. "
+
+    def owners(self, result) -> list[str]:
+        """The parts whose files a failing test names, or every part with files when it names none."""
+        said = "\n".join([*result["failing"], result["output"]])
+        parts = {k: row.result.files for k, row in self.rows.items() if row.result and row.result.files}
+        return [k for k, files in parts.items() if any(name in said for name in files)] or list(parts)
+
     def context_for(self, key) -> dict[str, str]:
         """The project files one worker sees: those the plan names and those it changes."""
         spec = self.rows[key].spec
@@ -308,7 +333,7 @@ class Run(RunOptions):
         if change.budget and change.budget > self.budget:
             self.budget = change.budget  # the operator allowed more attempts along with this change
         self.revision += 1
-        self.problem, self.redone, self.accepted_by = {}, False, ""
+        self.problem, self.redone, self.accepted_by, self.fixes = {}, False, "", 0
         feedback, self.summary, self.verdict = self.summary, "", ""
         if change.action == "cancel":
             self.state = "cancelled"
@@ -402,6 +427,7 @@ class Run(RunOptions):
         """Reset assignments and everything built on them. Returns the work to revoke."""
         rejected = set(self.failed_assignments)
         self.failed_assignments = []
+        self.checks = {}
         peers = self.peers()
         preserved = set()
         if affected.intersection(prior_peers.keys() | peers.keys()):
@@ -494,6 +520,9 @@ async def dispatch(run: Run, key: str, external, agents=()):
                  file_lengths={name: len(body) for name, body in r.result.files.items()})
             for r in run.rows.values()
         ])
+        if run.checks:
+            data["tests"] = {name: {k: v for k, v in result.items() if k != "output"} | {"output": result["output"][-3000:]}
+                             for name, result in run.checks.items()}
         if run.review_error:
             data["validation_error"] = run.review_error
         if run.versions > 1:
@@ -653,6 +682,8 @@ class Swarms:
         self.waiters: dict[str, asyncio.Future[Run]] = {}
         self.exports: dict[str, asyncio.Task] = {}
         self.saving: set[str] = set()
+        # Named after this instance, so a sweep never touches another server's copies.
+        self.tester = checks.Tester(Path(tempfile.gettempdir()).resolve() / f"protoagent-tests-{hashlib.sha256(str(root).encode()).hexdigest()[:12]}")
         self.online = False
         self._key = b""
 
@@ -671,7 +702,7 @@ class Swarms:
         """Wake the chat that manages this run. Each stop reports once, even across restarts."""
         name = f"{run.title or run.goal[:80]!r} ({run.id}, revision {run.revision})"
         if run.state == "done":
-            news = f"Swarm {name} finished and its reviewer accepted the result. Read it with swarm_status, " \
+            news = f"Swarm {name} finished and its reviewer accepted the result. {run.tested()}Read it with swarm_status, " \
                    "open the files that matter, then tell the operator what they got and anything they should know."
             if run.project and run.editions():
                 news += f" It was made for project {run.project!r}. If the operator asked for the change there, put it in place " \
@@ -694,6 +725,7 @@ class Swarms:
         if self.online:
             return
         self.online = True
+        await asyncio.to_thread(self.tester.sweep)
         self.runs.restore()
         for run in list(self.runs.active.values()):
             recovering = set()
@@ -729,6 +761,26 @@ class Swarms:
         if not self.online or len(self.runs.active) >= 8:
             raise Unavailable("Swarm service unavailable or at capacity")
 
+    def tests_for(self, project: str, config=None) -> dict:
+        """The project's test command, whether the operator approved it, and whether commands may run at all."""
+        config = config or sdk.config()
+        entry = next((p for p in project_files.projects(config) if p["name"] == project), None)
+        allowed = bool(entry and getattr(config, "filesystem_allow_run", False))
+        approved = self._approvals().get(entry["path"], "") if entry else ""
+        return dict(allowed=allowed, approved=bool(approved), command=approved or (checks.suggest(Path(entry["path"])) if entry else ""))
+
+    def _approvals(self) -> dict[str, str]:
+        try:
+            saved = json.loads((self.runs.root / "test-commands.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def approve_tests(self, project: str, command: str) -> None:
+        """The operator agreed to run this command for this project from now on."""
+        path = next(p["path"] for p in project_files.projects(sdk.config()) if p["name"] == project)
+        atomic_write(self.runs.root / "test-commands.json", json.dumps(self._approvals() | {path: command}), mode=0o600)
+
     def _allows(self, target: str) -> bool:
         allowed = (self.config() or {}).get("allowed_delegates", ["*"])
         return isinstance(allowed, list) and ("*" in allowed or target in allowed)
@@ -747,14 +799,23 @@ class Swarms:
             if row.spec.delegate and not self._allows(row.spec.delegate):
                 raise Conflict(f"{row.spec.delegate} is not allowed. Check swarms.allowed_delegates in your configuration")
 
-    async def begin(self, request: Request, **options) -> Run:
-        """Copy the chosen project files, then start. Later edits to the project don't reach the workers."""
+    async def begin(self, request: Request, *, granted: bool = False, **options) -> Run:
+        """Copy the chosen project files, then start. Later edits to the project don't reach the workers.
+        ``granted`` says that the caller already has the operator's yes to ``request.tests``."""
         base = {}
         if request.context:
             base = await asyncio.to_thread(project_files.read_files, request.project, request.context,
                                            limit=CONTEXT_LIMIT, config=sdk.config())
         elif request.project and request.project not in {p["name"] for p in project_files.projects(sdk.config())}:
             raise ValueError(f"Unknown project {request.project!r}")
+        known = await asyncio.to_thread(self.tests_for, request.project) if request.project and not options.get("owner") else {}
+        approved = known.get("command", "") if known.get("approved") else ""
+        if not known.get("allowed"):
+            request.tests = ""  # a board task has its own checks
+        elif request.tests is None:
+            request.tests = approved
+        elif request.tests not in ("", approved) and not granted:
+            raise Conflict("The operator has to approve this test command first")
         return self.create(request, base=base, **options)
 
     def create(self, request: Request, *, owner: str = "", chat: str = "", review_instructions: str = "", base=None) -> Run:
@@ -858,19 +919,24 @@ class Swarms:
     def _pump(self, run: Run, revoked=(), collect=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
         run.revoke(revoked, "cancelled" if run.state == "cancelled" else "superseded")
-        launch = []
+        launch, testing = [], False
+        if REVIEW in revoked:
+            revoked = {*revoked, TEST}
         if run.state not in {"cancelled", "done"}:  # an accepted draft is already done
             run.state = "running"
             busy = sum(row.state in BUSY for row in run.rows.values())
             ready = run.ready()
             if not run.rows:
                 run.state, launch = "planning", [PLAN]
+            elif all(row.state == "done" for row in run.rows.values()) and run.untested():
+                run.state, testing = "testing", True
+                run.record("testing")
             elif all(row.state == "done" for row in run.rows.values()):
                 run.state, launch = "reviewing", [REVIEW]
             else:
                 launch = ready[:max(0, run.concurrency - busy)]
             launch = launch[:run.budget - run.used]
-            if not launch and not busy:
+            if not launch and not busy and not testing:
                 failed = {key: row for key, row in run.rows.items() if row.error}
                 run.summary = "\n".join(f"{run.name(key)}: {row.error}" for key, row in failed.items())
                 # A run can also stop with attempts left over but too few to repair, redo and review.
@@ -902,6 +968,83 @@ class Swarms:
         for key in [*launch, *collect]:
             # Detached work must not inherit the spawning tool's context or cancellation.
             self.jobs[run.id, key] = asyncio.create_task(self._call(run, key), context=contextvars.Context())
+        if testing:
+            self.jobs[run.id, TEST] = asyncio.create_task(self._test(run), context=contextvars.Context())
+
+    async def _test(self, snapshot: Run):
+        """Run the project's tests on a copy. New failures go back to the workers before anyone reviews."""
+        config, found = sdk.config(), {}
+        try:
+            root = Path(next(p["path"] for p in project_files.projects(config) if p["name"] == snapshot.project))
+            if not getattr(config, "filesystem_allow_run", False):
+                raise checks.NotTested("Running commands is turned off for this agent")
+            limit = (self.config() or {}).get("test_timeout_s", 600)
+            if type(limit) not in (float, int) or not 0 < limit <= 7200:
+                raise checks.NotTested("Set test_timeout_s above zero and at most 7200 seconds")
+            for version, edition in snapshot.editions().items():
+                found[version] = await self.tester.run(
+                    root, edition["files"], snapshot.tests, timeout=limit,
+                    passthrough=getattr(config, "filesystem_run_command_env_passthrough", None) or ())
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001 - a problem with the tests says nothing about the work
+            if not isinstance(exc, checks.NotTested):
+                log.exception("Swarm %s could not run the project's tests", snapshot.id)
+            reason = "The project is no longer available" if isinstance(exc, StopIteration) else str(exc)[:300] or type(exc).__name__
+            found = {version: dict(command=snapshot.tests, status="skipped", note=reason, failing=[], existing=0, output="", edited=[])
+                     for version in snapshot.editions()}
+        if self.jobs.get((snapshot.id, TEST)) is not asyncio.current_task():
+            return
+        del self.jobs[snapshot.id, TEST]
+        run = self.runs[snapshot.id].model_copy(deep=True)
+        run.checks = found
+        bad = {version: result for version, result in found.items() if result["status"] == "failed"}
+        run.record("tested", failed=len(bad))
+        if not bad:
+            self._pump(run)
+            return
+        parts = [k for version, result in bad.items() for k in ([version] if version else run.owners(result))]
+        notes = "\n\n".join(await asyncio.gather(*(asyncio.to_thread(self._explain, run, result, config) for result in bad.values())))
+        if self.runs[run.id].revision != run.revision or self.runs[run.id].state != "testing":
+            return  # the operator changed the plan while the failing tests were being read
+        if run.fixes < MAX_FIXES and not any(row.spec.delegate for row in run.rows.values()):
+            trial = run.model_copy(deep=True)
+            trial.fixes += 1
+            trial.failed_assignments = parts
+            try:
+                revoked = trial.redo(set(parts), notes, trial.peers())
+            except Conflict:
+                run.failed_assignments, run.summary = parts, notes
+                run.block("attempts", parts, notes)
+                self._save(run)
+                return
+            names = [name for result in bad.values() for name in result["failing"]]
+            trial.record("redoing", parts=sorted(parts), tests=True, note=", ".join(names[:5]) or "The test command failed")
+            self._pump(trial, revoked | {REVIEW})
+        elif len(bad) < len(found):
+            self._pump(run)  # another version passed. The reviewer compares them with these results
+        else:
+            run.failed_assignments, run.summary = parts, notes
+            run.block("tests", parts, notes)
+            self._save(run)
+
+    def _explain(self, run, result, config) -> str:
+        """What a worker needs to fix a failing test it has never seen."""
+        said = "\n".join([*result["failing"], result["output"]])
+        mine = {name for edition in run.editions().values() for name in edition["files"]}
+        source = ""
+        for name in dict.fromkeys(re.findall(r"[\w@./-]+\.\w{1,4}\b", said)):
+            name = name.removeprefix("./")
+            if not checks.TEST_FILE.search(name) or name in mine or "node_modules/" in name or len(source) > 12_000:
+                continue
+            try:
+                source += f"\n\n--- {name}\n{project_files.read_files(run.project, [name], limit=12_000, config=config)[name]}"
+            except (ValueError, KeyError):
+                continue
+        return (f"The project's own tests fail with these files in place. They ran as: {result['command']}\n"
+                f"New failures: {', '.join(result['failing'][:20]) or 'not named, see the output'}\n"
+                "Fix the cause in your files. Never weaken a test. If your files are not the cause, return them unchanged.\n"
+                f"Output:\n{result['output'][-5000:]}" + (f"\n\nTest files, to read only:{source[:16_000]}" if source else ""))
 
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key

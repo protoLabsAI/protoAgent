@@ -1516,6 +1516,201 @@ async def test_a_finished_swarm_can_make_its_own_project(swarm, app_project, tmp
     assert (await save()).status_code in (409, 422)
 
 
+def verdict(status="passed", failing=(), **kw):
+    return dict(command="make test", status=status, failing=list(failing), existing=0, passed=3, output="\n".join(failing), edited=[], note="", seconds=1) | kw
+
+
+@pytest.fixture
+def tested(swarm, app_project, monkeypatch):
+    """The project's tests answer from ``said``. The last answer repeats."""
+    from plugins.swarms import checks
+
+    h = swarm
+    sdk.STATE.graph_config.filesystem_allow_run = True
+    h.said, h.runs = [verdict()], []
+
+    async def run(self, root, files, command, *, timeout, passthrough):
+        assert root == app_project
+        h.runs.append((command, dict(files)))
+        return h.said.pop(0) if len(h.said) > 1 else h.said[0]
+
+    monkeypatch.setattr(checks.Tester, "run", run)
+    h.begin = lambda **kw: h.start(**dict(project="app", tests="make test", tasks=[
+        task("page", files=["index.html"]), task("style", files=["style.css"])]) | kw)
+    return h
+
+
+async def test_project_tests_run_before_the_review(tested):
+    h = tested
+    await h.begin()
+    run = await h.wait("done")
+    assert h.runs == [("make test", {"index.html": "Create page", "style.css": "Create style"})]
+    assert run["used"] == 3 and h.review["tests"][""]["status"] == "passed"  # a test run costs no attempt
+    assert [e["action"] for e in run["events"] if e["action"].startswith("test")] == ["testing", "tested"]
+
+
+async def test_new_failures_go_back_to_the_part_they_name(tested, app_project):
+    h = tested
+    (app_project / "page.test.js").write_text("expects a title")
+    h.said = [verdict("failed", ["page.test.js > title in index.html"]), verdict()]
+    await h.begin()
+    run = await h.wait("done")
+    redone = h.calls[2:]
+    assert [c["assignment"]["id"] for c in redone] == ["page"] and len(h.runs) == 2
+    assert "title in index.html" in redone[0]["feedback"] and "expects a title" in redone[0]["feedback"]
+    assert redone[0]["previous"]["files"] == {"index.html": "Create page"}
+    assert next(e for e in run["events"] if e["action"] == "redoing")["parts"] == ["page"]
+
+
+async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested):
+    h = tested
+    h.said = [verdict("failed", ["t > one"])]
+    await h.begin()
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "tests" and set(run["problem"]["parts"]) == {"page", "style"}
+    assert len(h.runs) == 3 and not hasattr(h, "review") and run["checks"][""]["failing"] == ["t > one"]
+    assert (await h.change("retry", revision=run["revision"])).status_code == 409  # the same again won't help
+    h.said = [verdict()]
+    assert (await h.change("retry", revision=run["revision"], prompt="Keep the title")).is_success
+    assert (await h.wait("done"))["fixes"] == 0
+
+    h.said = [verdict("failed", ["t > one"])]
+    await h.begin()
+    run = await h.wait("blocked")
+    assert (await h.change("accept", revision=run["revision"])).json()["state"] == "done"
+
+
+async def test_short_attempts_can_be_extended_after_a_failing_test(tested):
+    h = tested
+    h.said = [verdict("failed", ["index.html"]), verdict()]
+    await h.begin(budget=3)
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "attempts"
+    assert (await h.change("extend", revision=1, budget=8)).is_success
+    assert (await h.wait("done"))["checks"][""]["status"] == "passed"
+    assert "index.html" in h.calls[-1]["feedback"]
+
+
+async def test_each_version_is_tested_and_one_failure_does_not_stop_the_others(tested):
+    h = tested
+    both = [task("bold", files=["bold/index.html"]), task("calm", files=["calm/index.html"])]
+    h.said = [verdict("failed", ["x"]), verdict(), verdict("failed", ["x"]), verdict(), verdict("failed", ["x"]), verdict()]
+    await h.begin(versions=2, tasks=both)
+    run = await h.wait("done")
+    assert [f for _, f in h.runs[:2]] == [{"index.html": "Create bold"}, {"index.html": "Create calm"}]
+    assert {k: t["status"] for k, t in run["checks"].items()} == {"bold": "failed", "calm": "passed"} == {
+        k: t["status"] for k, t in h.review["tests"].items()}
+    assert [c["assignment"]["id"] for c in h.calls[2:]] == ["bold", "bold"]
+
+
+@pytest.mark.parametrize("status", ["existing", "unclear", "skipped"])
+async def test_tests_that_say_nothing_new_do_not_stop_the_work(tested, status):
+    tested.said = [verdict(status)]
+    await tested.begin()
+    await tested.wait("done")
+    assert tested.review["tests"][""]["status"] == status and len(tested.calls) == 2
+
+
+async def test_an_edit_a_cancel_and_a_restart_during_a_test_run(tested, monkeypatch):
+    from plugins.swarms import checks
+
+    h = tested
+    entered, stopped = asyncio.Event(), []
+    quick = checks.Tester.run
+
+    async def hang(self, *args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(1)
+            raise
+
+    monkeypatch.setattr(checks.Tester, "run", hang)
+    await h.begin()
+    await asyncio.wait_for(entered.wait(), 2)
+    entered.clear()
+    assert (await h.change("steer", target="page", prompt="Shorter")).is_success
+    await asyncio.wait_for(entered.wait(), 2)
+    entered.clear()
+    await h.restart()
+    await asyncio.wait_for(entered.wait(), 2)
+    assert (await h.change("cancel", revision=2)).json()["state"] == "cancelled"
+    await asyncio.sleep(0.01)
+    assert len(stopped) == 3
+    entered.clear()
+    await h.begin()
+    await asyncio.wait_for(entered.wait(), 2)
+    monkeypatch.setattr(checks.Tester, "run", quick)
+    await h.restart()
+    assert (await h.wait("done"))["checks"][""]["status"] == "passed"
+
+
+async def test_a_command_needs_the_operators_yes_once_per_project(tested, app_project, monkeypatch):
+    import langgraph.types
+
+    h = tested
+    listed = lambda: h.client.get("/api/plugins/swarms/projects")  # noqa: E731
+    (app_project / "package.json").write_text('{"scripts":{"test":"vitest run"}}')
+    assert (await listed()).json()["projects"][0]["tests"] == dict(allowed=True, approved=False, command="npm test")
+    # Nothing runs without a yes: not by leaving it out, and not from another plugin.
+    for body in (dict(tests=None), dict(tests="")):
+        await h.begin(**body)
+        await h.wait("done")
+    assert not h.runs
+    delivered = await h.execute("kit", owner="board:1", project="app", tests="rm -rf /", tasks=[task("a", files=["a.txt"])])
+    assert delivered["ok"] and not h.runs
+
+    asked = []
+    monkeypatch.setattr(langgraph.types, "interrupt", lambda card: asked.append(card) or h.answer)
+    start = lambda operator=True, **kw: h.tools["swarm_start"].ainvoke(  # noqa: E731
+        dict(goal="g", project="app", state={"operator_chat_turn": operator}, **kw))
+    assert "has not approved" in await start(operator=False) and not asked
+    h.answer = False
+    assert "chose not to" in await start()
+    assert "npm test" in asked[0]["detail"] and "not a sealed sandbox" in asked[0]["detail"]
+    h.answer = True
+    assert "will run on a copy: npm test" in await start()
+    assert "will run on a copy" in await start() and "will run" in await start(operator=False) and len(asked) == 2
+    assert (await listed()).json()["projects"][0]["tests"]["approved"]
+    h.answer = False
+    assert "chose not to" in await start(tests="npm run other") and len(asked) == 3  # a changed command asks again
+    assert "tests" not in json.loads(await start(tests="off"))
+    await h.begin(tests=None)
+    await h.wait("done")
+    assert h.runs[-1][0] == "npm test"
+
+    sdk.STATE.graph_config.filesystem_allow_run = False
+    count = len(h.runs)
+    assert "turned off" in await start()
+    assert (await h.client.post(RUNS, json=dict(goal="g", project="app", tests="npm test"))).status_code == 409
+    await h.begin(tests=None)
+    await h.wait("done")
+    assert len(h.runs) == count
+
+
+async def test_real_tests_catch_and_repair_a_real_bug(swarm, app_project):
+    import sys
+
+    h = swarm
+    sdk.STATE.graph_config.filesystem_allow_run = True
+    (app_project / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (app_project / "test_calc.py").write_text("from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    replies = ["def add(a, b):\n    return a - b\n", "def add(a, b):\n    return b + a\n"]
+
+    async def respond(item):
+        return dict(summary="ok", files={"calc.py": replies.pop(0)})
+
+    h.respond = respond
+    await h.start(project="app", tests=f'"{sys.executable}" -m pytest -q -p no:cacheprovider', tasks=[task("calc", files=["calc.py"])])
+    async with asyncio.timeout(60):
+        while (run := (await h.client.get(h.url)).json())["state"] != "done":
+            await asyncio.sleep(0.05)
+    assert run["checks"][""]["status"] == "passed" and not replies
+    assert "test_calc.py::test_add" in h.calls[1]["feedback"] and "assert add(1, 2) == 3" in h.calls[1]["feedback"]
+    assert "a + b" in (app_project / "calc.py").read_text()
+
+
 async def test_project_requests_are_checked_before_any_work(swarm, app_project):
     for body in (dict(context=["index.html"]), dict(project="nope"), dict(project="app", context=["gone.txt"]), dict(project="app", context=["../x"])):
         assert (await swarm.client.post(RUNS, json=dict(goal="g", **body))).status_code == 422
