@@ -1059,10 +1059,27 @@ async def test_temporary_failure_can_be_tried_again_as_is(swarm, monkeypatch):
     monkeypatch.setattr(sdk, "run_subagent", flaky)
     await h.start(tasks=[task("one")])
     run = await h.wait("blocked")
-    assert run["problem"]["kind"] == "temporary" and not h.repairs and run["used"] == 1
+    assert run["problem"]["kind"] == "temporary" and not h.repairs and run["used"] == 2
     down[0] = False
     assert (await h.change("retry")).is_success
-    assert (await h.wait("done"))["used"] == 3
+    assert (await h.wait("done"))["used"] == 4
+
+
+async def test_one_failed_model_call_is_repeated_without_asking(swarm, monkeypatch):
+    h = swarm
+    work, failed = sdk.run_subagent, set()
+
+    async def drops_once(name, prompt, **kwargs):
+        if name not in failed:
+            failed.add(name)
+            raise ConnectionError("dropped")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", drops_once)
+    await h.start()
+    run = await h.wait("done")
+    assert run["retried"][0] == "@plan" and run["retried"][-1] == "@review" and len(run["retried"]) == 3
+    assert [e["action"] for e in run["events"]].count("retrying") == 3
 
 
 async def test_repair_survives_a_restart(swarm):
@@ -1573,6 +1590,29 @@ async def test_documents_are_not_blamed_and_workers_see_the_tests(tested, app_pr
     assert run["base"] == ["index.html", "tests/index.test.js"]
     assert h.calls[0]["project_files"]["tests/index.test.js"] == "checks the page"
     assert [c["assignment"]["id"] for c in h.calls[2:]] == ["page"]
+
+
+async def test_a_part_named_only_by_passing_tests_is_left_alone(tested):
+    h = tested
+    output = "✔ index.html has a title (0.3ms)\n✖ totals add up (1ms)\n  at totals (style.css:3:1)\n  not myindex.html"
+    h.said = [verdict("failed", ["totals add up"], output=output), verdict()]
+    await h.begin()
+    run = await h.wait("done")
+    [again] = h.calls[2:]
+    assert again["assignment"]["id"] == "style" and "has a title" not in again["feedback"]
+    assert run["rows"]["page"]["attempt"] == 1
+
+
+async def test_a_part_that_comes_back_unchanged_keeps_its_description(tested):
+    h = tested
+    said = ["The home page", "I made no changes"]
+
+    async def respond(item):
+        return dict(summary=said.pop(0), files={"index.html": "same"})
+
+    h.respond, h.said = respond, [verdict("failed", ["index.html"]), verdict()]
+    await h.begin(tasks=[task("page", files=["index.html"])])
+    assert (await h.wait("done"))["rows"]["page"]["result"]["summary"] == "The home page"
 
 
 async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested):

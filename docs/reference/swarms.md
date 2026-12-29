@@ -242,7 +242,7 @@ and the assignment errors before retrying.
 
 ## State, limits and errors
 
-- A run can be `planning`, `running`, `reviewing`, `blocked`, `done` or
+- A run can be `planning`, `running`, `testing`, `reviewing`, `blocked`, `done` or
   `cancelled`. Inspect `rows` by assignment ID for `spec`, `state`, `attempt`,
   `error` and `result`. A successful result has `summary` and `files`, a map
   from path to text. A run reaches `done` when the lead accepts the
@@ -251,7 +251,8 @@ and the assignment errors before retrying.
 - A `blocked` run has a `problem` with `kind`, `parts` and `message`.
   `temporary` can clear on its own, so an unchanged `retry` is allowed.
   `direction` needs a `prompt`, an edit or `accept`. `attempts` needs `extend`.
-  `planning` means there is no usable plan.
+  `planning` means there is no usable plan. `tests` means that the [project's tests](#project-tests) still fail
+  after two rounds of fixes. It needs a `prompt` or `accept`.
 - `GET /api/plugins/swarms/runs/{id}/files?unreviewed=true` returns the files
   finished so far on a run that the reviewer has not accepted.
 - Worker and reviewer summaries allow 24,000 characters each.
@@ -288,8 +289,9 @@ the remaining work and review.
 3. A malformed plan or review gets one corrective attempt.
 4. The first rejected review returns to the assignments it names, with the
    reviewer's notes. A second rejection stops the run.
+5. A model call that fails, for example because the connection dropped, is repeated once.
 
-Transport errors and timeouts require an explicit retry. The host never
+Timeouts and a second model failure require an explicit retry. The host never
 repeats external work automatically, so runs with delegates skip the review
 redo. Runs owned by a parent repair themselves the same way and then return
 one result.

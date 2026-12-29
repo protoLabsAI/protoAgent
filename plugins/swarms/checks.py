@@ -251,6 +251,11 @@ def failing(output: str) -> list[str]:
     return list(names)
 
 
+def trouble(output: str) -> str:
+    """The output without the lines about tests that passed. They name files that are fine."""
+    return "\n".join(line for line in output.splitlines() if not re.match(r"\s*(?:✔|✓|√|ok \d+|PASS(?:ED)?\b|--- PASS)|.*\bPASSED\b|test \S+ \.\.\. ok$", line))
+
+
 def passes(output: str) -> int | None:
     for pattern in PASSES:
         if found := pattern.findall(output):

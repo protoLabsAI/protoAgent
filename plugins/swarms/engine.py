@@ -145,6 +145,7 @@ class Run(RunOptions):
     events: list[dict] = Field(default_factory=list)
     checks: dict = Field(default_factory=dict)  # what the project's tests said about the current files, per version
     fixes: int = 0
+    retried: list[str] = Field(default_factory=list)  # calls the host repeated after a model failure
     sent: dict[str, str] = Field(default_factory=dict)  # last external attempt of each part. Outlives edits and removal
     updated: float = Field(default_factory=time.time)
 
@@ -254,8 +255,24 @@ class Run(RunOptions):
     def owners(self, notes: str) -> list[str]:
         """The parts whose files a failing test names. When it names none, every part that is not only documents."""
         parts = {k: row.result.files for k, row in self.rows.items() if row.result and row.result.files}
-        return ([k for k, files in parts.items() if any(name in notes for name in files)]
+        def named(name):
+            return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", notes)
+
+        return ([k for k, files in parts.items() if any(map(named, files))]
                 or [k for k, files in parts.items() if any(not name.endswith(checks.DOCS) for name in files)] or list(parts))
+
+    def call_again(self, key) -> bool:
+        """Repeat a local call once when the model failed. The operator should not have to press a button for that."""
+        row = self.rows.get(key)
+        if key in self.retried or (row and row.spec.delegate):
+            return False
+        if self.used + self.remaining() > self.budget:
+            return False
+        self.retried.append(key)
+        if row:
+            row.state, row.error, row.kind = RESUME[row.state], "", ""
+        self.record("retrying", key)
+        return True
 
     def context_for(self, key) -> dict[str, str]:
         """The project files one worker sees: those the plan names and those it changes."""
@@ -339,7 +356,7 @@ class Run(RunOptions):
             spec = self.rows[parts[0]].spec
             self.rows[parts[0]].spec = Assignment.model_validate({**spec.model_dump(), "files": [*spec.files, *change.tests]})
         self.revision += 1
-        self.problem, self.redone, self.accepted_by, self.fixes = {}, False, "", 0
+        self.problem, self.redone, self.accepted_by, self.fixes, self.retried = {}, False, "", 0, []
         feedback, self.summary, self.verdict = self.summary, "", ""
         if change.action == "cancel":
             self.state = "cancelled"
@@ -1052,7 +1069,8 @@ class Swarms:
 
     def _explain(self, run, result, config) -> str:
         """What a worker needs to fix a failing test it has never seen."""
-        said = "\n".join([*result["failing"], result["output"]])
+        output = checks.trouble(result["output"])
+        said = "\n".join([*result["failing"], output])
         mine = {name for edition in run.editions().values() for name in edition["files"]}
         source = ""
         for name in dict.fromkeys(re.findall(r"[\w@./-]+\.\w{1,4}\b", said)):
@@ -1066,7 +1084,7 @@ class Swarms:
         return (f"The project's own tests fail with these files in place. They ran as: {result['command']}\n"
                 f"New failures: {', '.join(result['failing'][:20]) or 'not named, see the output'}\n"
                 "Fix the cause in your files. Change a test only if the goal makes what it checks out of date. If your files are not the cause, return them unchanged.\n"
-                f"Output:\n{result['output'][-5000:]}" + (f"\n\nTest files, to read only:{source[:16_000]}" if source else ""))
+                f"Output:\n{output[-5000:]}" + (f"\n\nTest files, to read only:{source[:16_000]}" if source else ""))
 
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
@@ -1115,7 +1133,7 @@ class Swarms:
         except Exception as exc:
             kind = "model"
             error = f"{type(exc).__name__} during dispatch. Check background execution, model access and server logs."
-            log.warning("Swarm %s task %s failed (%s)", snapshot.id, key, type(exc).__name__)
+            log.warning("Swarm %s task %s failed (%s: %s)", snapshot.id, key, type(exc).__name__, str(exc)[:300])
         if self.jobs.get(slot) is not asyncio.current_task():
             return
         del self.jobs[slot]
@@ -1138,6 +1156,9 @@ class Swarms:
             # A retry clears the row. Keep why this attempt failed.
             run.attempt(key).update(error=error, kind=kind)
         run.record("failed" if error else "finished", key)
+        if kind == "model" and run.call_again(key):
+            self._pump(run)
+            return
         # A malformed plan or review gets one more try with the validation error.
         slot_error = {PLAN: "plan_error", REVIEW: "review_error"}.get(key)
         if slot_error and invalid and not getattr(run, slot_error) and run.used < run.budget:
@@ -1228,7 +1249,9 @@ class Swarms:
                 if value.finding:
                     run.record("shared", key)
             else:
-                row.state, row.result = "done", Delivery(summary=value.summary, files=value.files)
+                same = row.previous if row.previous and value.files and value.files == row.previous.files else None
+                # Redone and unchanged: "I changed nothing" would hide what the part is.
+                row.state, row.result = "done", Delivery(summary=(same or value).summary, files=value.files)
                 row.previous, row.feedback, row.kind, row.rejected = None, "", "", None
                 if isinstance(value, Checked):
                     row.check_note = value.check_note

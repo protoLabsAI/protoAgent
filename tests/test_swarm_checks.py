@@ -105,7 +105,7 @@ async def test_cancelling_stops_the_command_and_removes_the_copy(project, tmp_pa
 
 async def test_a_command_that_cannot_run_says_nothing_about_the_work(run):
     result = await run({"calc.py": "x"}, "no-such-command-here")
-    assert result["status"] in ("skipped", "unclear") and not result["failing"]
+    assert result["status"] == ("skipped" if os.name != "nt" else "unclear") and not result["failing"]
 
 
 async def test_the_command_gets_no_secrets(run, project, monkeypatch):

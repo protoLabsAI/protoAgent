@@ -373,7 +373,7 @@ to false, list the responsible assignment IDs in failed_assignments and give spe
 in summary. Keep summary within 24,000 characters. You only read the work, so never claim to have run or looked up anything.
 Workers can search the web. Reject a current or specific fact that the goal depends on if it has no source and is not marked unconfirmed.
 If given tests, the host ran the project's own tests with these files in place. Rely on that result and never
-claim more than it shows. existing counts tests that already failed before. Reject the work if edited_tests names a
+claim more than it shows. existing counts tests that already failed before. Reject the work if edited names a
 test or setting that was weakened so that it passes, unless the goal changed what it should check. If a version's tests failed, say so when you compare them.
 If given project_files, they are the current project. Check that changed files keep everything the goal
 did not ask to change, and still fit the files around them.
