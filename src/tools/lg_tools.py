@@ -708,7 +708,12 @@ async def _duckduckgo_search(query: str, max_results: int, *, suggest_provider: 
         if alternate_backend and use_backend:
             kwargs["backend"] = _DDGS_RETRY_BACKEND
         with DDGS() as ddgs:
-            return list(ddgs.text(query, **kwargs))
+            rows = list(ddgs.text(query, **kwargs))
+        # Some backends hand out a relative redirect ("/go/v1/…") that nothing can open.
+        usable = [r for r in rows if str(r.get("href") or r.get("url") or "").startswith(("http://", "https://"))]
+        if rows and not usable:
+            raise RuntimeError("the search returned only unusable links")
+        return usable
 
     # Two attempts: the first call, then — after a short *async* backoff that keeps the
     # loop free — a retry on an alternate backend. A single ddgs failure is NOT proof the

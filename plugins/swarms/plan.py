@@ -253,8 +253,20 @@ def decode(text: str, contract: type[Contract]):
     # sdk.run_subagent envelopes successful replies. Never accept partial or
     # hard-stopped output even when a JSON object happens to be present in it.
     text = re.sub(r"^\[swarm-(?:worker|planner|reviewer|repair) completed: [^\n]*\]\n\n", "", text.strip())
-    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S)
-    return contract.model_validate_json(match[1] if match else text)
+    start = text.find("{")
+    if start < 0 or text.startswith("[swarm-"):  # a stopped worker keeps its envelope
+        return contract.model_validate_json(text)
+    try:
+        # A model often wraps one complete object in a sentence, a code fence or a spare bracket.
+        value, end = json.JSONDecoder(strict=False).raw_decode(text, start)
+    except json.JSONDecodeError:
+        return contract.model_validate_json(text[start:])
+    if "{" in text[end:]:
+        raise ValueError("Return one JSON object, with nothing after it")
+    if issubclass(contract, Delivery):
+        for name in {"question", "finding", "check_note"} - contract.model_fields.keys():
+            value.pop(name, None)  # a field of another phase
+    return contract.model_validate(value)
 
 
 PLANNER = """Plan a bounded swarm. Answer only JSON {"title":"Hiking club welcome pack","tasks":[{"id":"short-name",
