@@ -154,22 +154,23 @@ width. One, two and four slots averaged 10.64, 6.40 and 7.77 seconds. Two
 groups ran concurrently, so load can affect timing. The transfer rule and
 its control both scored 5/8. No skill or training corpus was installed.
 
-The [evaluation instructions](https://github.com/protoLabsAI/protoAgent/blob/epic/swarm-07-evaluation/evals/README.md#compare-swarm-strategies)
+The [evaluation instructions](https://github.com/protoLabsAI/protoAgent/blob/8f5723fab106a0b733887bb575af3dbd6883284a/evals/README.md#compare-swarm-strategies)
 link the original and corrected trial rows. The original comparison had a
 corrected solo arm but no automatic retries. Its aggregate scores were
 2/14 solo, 14/14 independent, 6/14 with prerequisites and 11/14 with peer
 checks. Changes in prompts and per-call limits prevent attributing the
 difference to retries alone.
 
-**Keep independent drafts as the default.** Keep peer checks opt-in.
-Defer landing targeted Rooms questions and external delegates until a
-comparison measures their value. Neither feature was exercised here.
+## Implementation boundaries and rollout
 
-## Implementation boundaries
-
-[Targeted questions](/reference/swarms#targeted-questions) share a bounded
-exchange. [Artifact versions](/reference/swarms#local-artifacts) require an
-explicit save. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
-are opt-in for standalone work. A remote peer controls its own permissions.
-The board still owns task retries and verification. There is no second
+**Keep independent drafts as the default.** Peer checks remain opt-in.
+[Artifact versions](/reference/swarms#local-artifacts) require an explicit
+save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
+
+Two opt-in experiments exist in the review branches. Their API references
+describe how to test those branches. [Targeted questions](/reference/swarms#targeted-questions)
+use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
+run only on standalone work, and a remote peer controls its own permissions.
+Neither experiment was measured here. The [epic rollout plan](https://github.com/protoLabsAI/protoAgent/issues/6100)
+holds both experiments out of the initial release pending evidence of a benefit.
