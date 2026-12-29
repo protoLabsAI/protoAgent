@@ -64,7 +64,7 @@ progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
 <p id="error" role="alert"></p>
 <form class="panel stack" id="create" hidden>
 <h2>What should the team deliver?</h2>
-<textarea name="goal" aria-label="Goal" placeholder="Build an offline feed reader with a search field and a landing page." required maxlength="6000"></textarea>
+<textarea name="goal" aria-label="Goal" placeholder="Build an offline feed reader with a search field and a landing page." required maxlength="64000"></textarea>
 <p class="muted">Workers produce answers or new text files. They cannot see your project or execute the generated code.</p>
 <div class="fields">
 <label>Lead and reviewer<select name="lead_model"><option value="">Primary model</option></select></label>
@@ -266,7 +266,11 @@ function draw(run) {
   const editable=run.state!=='cancelled' && run.used<run.budget && (!run.owner || active);
   if (run.owner && !active) actions.append(node('small','Request changes through '+run.owner+'.'));
   if (editable && rows.length) actions.append(button('Add assignment',()=>openEditor(run)));
-  if (editable && run.state==='blocked') actions.append(button('Retry',()=>send({action:'retry'},run),true));
+  if (editable && run.state==='blocked') {
+    const reviewed=Object.keys(run.rows).length && Object.values(run.rows).every(r=>r.state==='done');
+    if (!reviewed || run.failed_assignments.length) actions.append(button('Retry',()=>send({action:'retry'},run),true));
+    if (reviewed) actions.append(button('Review again',()=>send({action:'review'},run)));
+  }
   if (active) actions.append(button('Cancel swarm',()=>send({action:'cancel'},run)));
   if (run.state==='done') actions.append(button('Download ZIP',()=>download(run).catch(showError),true));
   $('report').hidden=!run.summary;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import io
+import json
 import logging
 import time
 import uuid
@@ -28,11 +29,20 @@ from .plan import Assignment, Change, Checked, Delivery, Draft, Plan, Request, R
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "reviewing"}
 PLAN, REVIEW = "@plan", "@review"
-BUSY = {"running", "checking"}
+RESUME = {"running": "pending", "checking": "waiting"}
+BUSY = set(RESUME)
 
 
 class Conflict(ValueError):
     """A valid command incompatible with the current revision or lifecycle."""
+
+
+class Unavailable(Conflict):
+    """A parent can requeue after an interruption or capacity refusal."""
+
+
+class InvalidReply(ValueError):
+    """A worker returned a completion that failed its output contract."""
 
 
 class Row(BaseModel):
@@ -44,6 +54,7 @@ class Row(BaseModel):
     previous: Delivery | None = None
     feedback: str = ""
     error: str = ""
+    correcting: bool = False
     attempt: int = 0
     started: float | None = None
     ended: float | None = None
@@ -55,6 +66,7 @@ class Row(BaseModel):
         else:
             self.previous = self.result or self.previous
             self.feedback = self.error or feedback or self.feedback
+        self.correcting = False
         self.draft, self.check_note = None, ""
         self.state, self.result, self.error = "pending", None, ""
         self.started = self.ended = None
@@ -69,6 +81,7 @@ class Run(RunOptions):
     state: str = "running"
     rows: dict[str, Row] = Field(default_factory=dict)
     summary: str = ""
+    failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
 
@@ -121,6 +134,14 @@ class Run(RunOptions):
         return checks + [k for k, row in self.rows.items() if row.state == "pending"
                          and all(self.rows[d].state == "done" for d in row.spec.needs)]
 
+    def remaining(self):
+        """Minimum future reservations to complete the current plan, including review."""
+        peers = self.peers()
+        required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
+        if len(peers) > 1:
+            required += sum(r.state not in {"done", "checking"} for r in peers.values())
+        return required
+
     def amend(self, change: Change) -> set[str]:
         """Return the work to revoke. Caller applies this to a private copy."""
         if self.owner and self.state not in ACTIVE:
@@ -149,9 +170,14 @@ class Run(RunOptions):
                 raise Conflict("Provide a new assignment with a unique id")
             key = change.task.id
             self.rows[key] = Row(spec=change.task)
+        elif change.action == "review":
+            if key or self.state != "blocked" or not all(row.state == "done" for row in self.rows.values()):
+                raise Conflict("Review again requires a blocked run with complete submissions")
         elif change.action == "retry" and not key:
             if self.state != "blocked":
                 raise Conflict("Only blocked runs need retry")
+            if self.rows and all(row.state == "done" for row in self.rows.values()) and not self.failed_assignments:
+                raise Conflict("Use Review again to recheck unchanged results")
         elif key not in self.rows:
             raise Conflict("Select an assignment")
         elif change.action == "replace":
@@ -170,6 +196,10 @@ class Run(RunOptions):
         if self.rows or change.action == "remove":
             Plan(tasks=[row.spec for row in self.rows.values()])
         affected = {key} if key else {k for k, row in self.rows.items() if row.state == "failed"}
+        rejected = set(self.failed_assignments)
+        if change.action == "retry" and not key:
+            affected.update(rejected)
+        self.failed_assignments = []
         peers = self.peers()
         preserved = set()
         if affected.intersection(prior_peers.keys() | peers.keys()):
@@ -183,11 +213,8 @@ class Run(RunOptions):
         while more := {k for k, row in self.rows.items() if affected.intersection(row.spec.needs)} - affected:
             affected.update(more)
         for k in (affected - preserved) & self.rows.keys():
-            self.rows[k].reset(feedback, independent=self.peer_checks)
-        required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
-        if len(peers) > 1:
-            required += sum(r.state not in {"done", "checking"} for r in peers.values())
-        if self.used + (required if self.rows else 3) > self.budget:
+            self.rows[k].reset(feedback, independent=self.peer_checks and k not in rejected)
+        if self.used + (self.remaining() if self.rows else 3) > self.budget:
             raise Conflict("Insufficient dispatches left for this edit and review. Start a new swarm.")
         self.state = "running"
         self.record(change.action, key or "")
@@ -243,16 +270,106 @@ async def dispatch(run: Run, key: str):
             role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
             extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
         )
-    result = decode(text, contract)
-    if isinstance(result, Delivery):
-        result.check(run.rows[key].spec)
+    try:
+        result = decode(text, contract)
+        if isinstance(result, Delivery):
+            result.check(run.rows[key].spec)
+    except ValueError as exc:
+        if key in run.rows:
+            raise InvalidReply(f"Invalid {key} response at {error_message(exc)[:240]}") from exc
+        raise
+    if isinstance(result, Verdict):
+        if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
+            raise ValueError("Review returned inconsistent assignment IDs")
+        if not result.accepted and not result.failed_assignments:
+            result.failed_assignments = list(run.rows)
     return result
+
+
+class Records:
+    """Keep active runs in memory. Read closed submissions only when requested."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.active: dict[str, Run] = {}
+        self.index: dict[str, dict] = {}
+        self.next_sweep = 0.0
+
+    def _read(self, path):
+        data = json.loads(path.read_bytes())
+        run = Run.model_validate(data.get("run", data))  # original flat checkpoints
+        if run.id != path.stem:
+            raise ValueError("Mismatched run id")
+        if run.rows:
+            Plan(tasks=[row.spec for row in run.rows.values()])
+        return run
+
+    def __getitem__(self, rid):
+        if rid in self.active:
+            return self.active[rid]
+        if rid not in self.index:
+            raise KeyError(rid)
+        try:
+            return self._read(self.root / f"{rid}.json")
+        except (ValueError, OSError) as exc:
+            raise KeyError(rid) from exc
+
+    def get(self, rid):
+        return self[rid] if rid in self.index else None
+
+    def save(self, run):
+        brief = run.brief()
+        if not run.owner or run.state not in ACTIVE:
+            # One atomic JSON document. A bounded first line indexes the record
+            # without parsing the assignments or their file bodies at startup.
+            text = '{"brief":' + json.dumps(brief) + ',\n"run":' + run.model_dump_json() + '}'
+            atomic_write(self.root / f"{run.id}.json", text, mode=0o600)
+        self.index[run.id] = brief
+        if run.state in ACTIVE:
+            self.active[run.id] = run
+        else:
+            self.active.pop(run.id, None)
+
+    def restore(self):
+        for path in self.root.glob("sw-*.json"):
+            try:
+                with path.open("rb") as stream:
+                    header = stream.readline(8192)
+                if header.startswith(b'{"brief":') and header.endswith(b',\n'):
+                    brief = json.loads(header[9:-2])
+                    if brief["id"] != path.stem:
+                        raise ValueError("Mismatched run id")
+                    if brief["state"] not in ACTIVE:
+                        self.index[path.stem] = brief
+                        continue
+                run = self._read(path)
+                self.save(run)
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                log.error("Cannot load swarm record %s", path.name)
+        self.expire()
+
+    def expire(self):
+        now = time.time()
+        if now < self.next_sweep:
+            return
+        self.next_sweep = now + 3600
+        for rid, brief in list(self.index.items()):
+            if rid in self.active or brief["updated"] >= now - 30 * 86400:
+                continue
+            try:
+                (self.root / f"{rid}.json").unlink(missing_ok=True)
+                del self.index[rid]
+            except OSError:
+                log.warning("Cannot expire swarm %s", rid)
+
+    def briefs(self):
+        self.expire()
+        return sorted(self.index.values(), key=lambda item: -item["updated"])
 
 
 class Swarms:
     def __init__(self, root: Path):
-        self.root = root
-        self.runs: dict[str, Run] = {}
+        self.runs = Records(root)
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.waiters: dict[str, asyncio.Future[Run]] = {}
         self.online = False
@@ -260,9 +377,7 @@ class Swarms:
     def _save(self, run):
         # The parent owns recovery for a plugin call. Only its immutable receipt
         # belongs on disk here. Standalone calls checkpoint every reservation.
-        if not run.owner or run.state not in ACTIVE:
-            atomic_write(self.root / f"{run.id}.json", run.model_dump_json(), mode=0o600)
-        self.runs[run.id] = run
+        self.runs.save(run)
         if run.state not in ACTIVE:
             waiter = self.waiters.pop(run.id, None)
             if waiter is not None and not waiter.done():
@@ -272,29 +387,20 @@ class Swarms:
         if self.online:
             return
         self.online = True
-        for path in self.root.glob("sw-*.json"):
-            try:
-                run = Run.model_validate_json(path.read_bytes())
-                if path.stem != run.id:
-                    raise ValueError("Mismatched run id")
-                if run.rows:
-                    Plan(tasks=[row.spec for row in run.rows.values()])
-                self.runs[run.id] = run
-                if run.state in ACTIVE and not run.owner:
-                    for row in run.rows.values():
-                        if row.state == "checking":
-                            row.state = "waiting"
-                        elif row.state == "running":
-                            row.reset()
-                    run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
-                    run.record("recovered")
-                    self._pump(run)
-            except (OSError, ValueError):
-                log.error("Cannot load swarm record %s", path.name)
+        self.runs.restore()
+        for run in list(self.runs.active.values()):
+            for row in run.rows.values():
+                row.state = RESUME.get(row.state, row.state)
+            run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
+            run.record("recovered")
+            self._pump(run)
 
     async def stop(self):
         jobs = list(self.jobs.values())
         for rid in list(self.waiters):
+            waiter = self.waiters.pop(rid)
+            if not waiter.done():
+                waiter.set_exception(Unavailable("Swarm service interrupted"))
             self._cancel(rid)
         self.online = False
         self.jobs.clear()
@@ -303,8 +409,9 @@ class Swarms:
         await asyncio.gather(*jobs, return_exceptions=True)
 
     def _require_capacity(self):
-        if not self.online or sum(r.state in ACTIVE for r in self.runs.values()) >= 8:
-            raise Conflict("Swarm service unavailable or at capacity")
+        self.runs.expire()
+        if not self.online or len(self.runs.active) >= 8:
+            raise Unavailable("Swarm service unavailable or at capacity")
 
     def create(self, request: Request, *, owner: str = "", review_instructions: str = "") -> Run:
         self._require_capacity()
@@ -328,23 +435,30 @@ class Swarms:
         """
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
             return {"ok": False, "error": "Supply a task owner of 1–200 characters"}
+        if sdk.in_background_slot():
+            return {"ok": False, "error": "Cannot await a swarm inside a background slot"}
         owner = owner.strip()
-        if any(r.owner == owner and r.state in ACTIVE for r in self.runs.values()):
+        if any(r.owner == owner for r in self.runs.active.values()):
             return {"ok": False, "error": f"Already executing {owner}"}
         try:
             run = self.create(Request(goal=goal, **options), owner=owner, review_instructions=review_instructions)
+        except Unavailable as exc:
+            return {"ok": False, "retryable": True, "error": str(exc)}
         except ValueError as exc:
             return {"ok": False, "error": error_message(exc)}
         waiter = self.waiters[run.id] = asyncio.get_running_loop().create_future()
         try:
             result = await waiter
+        except Unavailable as exc:
+            return {"ok": False, "id": run.id, "retryable": True, "error": str(exc)}
         except asyncio.CancelledError:
             self._cancel(run.id)
             raise
         if result.state != "done":
             return {"ok": False, "id": result.id, "error": result.summary or result.state}
+        files = {name: body for row in result.rows.values() for name, body in row.result.files.items()}
         return dict(ok=True, id=result.id, revision=result.revision, summary=result.summary,
-                    files=[path for row in result.rows.values() for path in row.result.files])
+                    files=list(files), file_contents=files)
 
     def change(self, run_id: str, change: Change) -> Run:
         if not self.online:
@@ -358,7 +472,7 @@ class Swarms:
 
     def topology(self, run_id=""):
         """Expose only plan identity and attempt state. Timing and costs belong to the ledger."""
-        result = {"runs": [r.id for r in sorted(self.runs.values(), key=lambda r: -r.updated)]}
+        result = {"runs": [r["id"] for r in self.runs.briefs()]}
         if run := self.runs.get(run_id):
             result.update(id=run.id, revision=run.revision, state=run.state,
                           tasks={k: dict(needs=row.spec.needs, state=row.state) for k, row in run.rows.items()},
@@ -367,8 +481,8 @@ class Swarms:
 
     def work(self):
         # No contents from a private submission enter the host's shared working state.
-        return [{"id": r.id, "title": "Swarm", "state": r.state, "hint": f"revision {r.revision}"}
-                for r in self.runs.values() if not r.owner and (r.state in ACTIVE or r.state == "blocked")][-12:]
+        return [{"id": r["id"], "title": "Swarm", "state": r["state"], "hint": f"revision {r['revision']}"}
+                for r in self.runs.briefs() if not r["owner"] and (r["state"] in ACTIVE or r["state"] == "blocked")][:12]
 
     def _pump(self, run: Run, revoked=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
@@ -410,10 +524,13 @@ class Swarms:
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
         error = ""
+        invalid = False
         try:
             value = await sdk.run_background_step(lambda: dispatch(snapshot, key), timeout=240)
         except asyncio.CancelledError:
             return
+        except InvalidReply as exc:
+            invalid, error = True, str(exc)
         except ValidationError as exc:
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
@@ -437,6 +554,7 @@ class Swarms:
         if key == PLAN:
             run.install(value)
         elif key == REVIEW:
+            run.failed_assignments = value.failed_assignments
             run.state, run.summary = ("done" if value.accepted else "blocked"), value.summary
             run.attempt(key)["state"] = run.state
             run.record(run.state)
@@ -445,7 +563,11 @@ class Swarms:
         else:
             row = run.rows[key]
             row.ended = time.time()
-            if error:
+            if invalid and not row.correcting and run.used + run.remaining() < run.budget:
+                row.state, row.correcting = RESUME[row.state], True
+                row.feedback = (row.feedback + "\n" + error).strip()
+                run.record("correcting", key)
+            elif error:
                 row.state, row.error = "failed", error
             elif isinstance(value, Draft):
                 row.state, row.draft = "waiting", value
