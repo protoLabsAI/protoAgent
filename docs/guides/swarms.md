@@ -1,7 +1,8 @@
 # Start and steer a swarm
 
-Use a swarm to split one deliverable across workers and steer their assignments
-as they work. You need a running protoAgent instance with background execution
+Use a swarm to split one request across workers and steer them as they work. It suits
+writing, comparing options, exploring ideas, analysing material you supply, planning and building.
+You need a running protoAgent instance with background execution
 enabled, the bundled **Swarms** plugin and a
 [connected chat model](/guides/model-connections). If you're starting from
 source, [build the console and start the server](/tutorials/first-agent#_1-install-and-start)
@@ -38,7 +39,8 @@ When the run shows **Ready**, the files open first. Choose
 answer, and its download contains `answer.md`.
 
 By default, workers use the information you supply and their prerequisite results. They
-see only the project files you choose, and cannot run code or publish a pull request.
+see only the project files you choose, and cannot browse the web, run code or publish a pull request. For research, ask your agent in a
+chat: it can look things up first and give the findings to the swarm.
 Review generated files before using them.
 
 ## Put a result in a project
@@ -98,7 +100,7 @@ increase both time and token use.
 2. Start the run. Workers without prerequisites draft independently. Each can
    share a short finding with supporting evidence or pass. Workers that receive
    evidence get one more turn to check it against their own inputs.
-3. Open **How it was made** and select each worker. Read **Finding it shared**
+3. Open **How it was done** and select each worker. Read **Finding it shared**
    and **What it checked**.
    Look for 15 seats on Red and 10 on Blue. Confirm the reviewer reports 25.
    The lead can block a run if a disagreement remains unresolved.

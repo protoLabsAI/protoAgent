@@ -171,8 +171,9 @@ kit.initPluginView();
 const path = '/api/plugins/swarms/runs';
 const ACTIVE = ['planning', 'running', 'reviewing'];
 const EXAMPLES = [
-  ['Welcome pack for a hiking club', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
-  ['Free seats on two buses', 'Two buses go to a spring hike. Red has 26 seats, 14 reservations and 3 cancellations. Blue has 30 seats, 22 reservations and 1 cancellation. Have one worker count each bus, then give the total free seats in one short answer.'],
+  ['Compare options', 'Our 40-person hiking club needs one way to share news: a printed newsletter, an email list or a group chat. Have one worker make the honest case for each, with the effort, the cost and the main risk. Then recommend one and say when you would choose another.'],
+  ['Write something in parts', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
+  ['Explore ideas', 'Find ideas for getting more young people to join a hiking club. Have each worker explore a different angle: the hikes themselves, how people hear about them, and what makes a newcomer come back. Then pick the five strongest ideas and give a first step for each.'],
 ];
 let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
 let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
@@ -420,7 +421,7 @@ const chosenSize = () => (pick.files || []).reduce((n, f) => n + (pick.chosen.ha
 function picker() {
   const found = matches(), size = chosenSize(), over = size > pick.limit || pick.chosen.size > PICKS;
   return `<fieldset class="picker"><legend class="field"><b>Files the workers can read</b></legend>
-    <p class="small">Choose what they should change or match. They get a copy, so nothing changes in ${esc(pick.project)} until you save the result.</p>
+    <p class="small">Choose what they should read, change or match. They get a copy, so nothing changes in ${esc(pick.project)} until you save the result.</p>
     ${!pick.files ? '<div class="pl-skel skel"></div>' : !pick.files.length ? '<p class="muted">There are no text files in this project yet.</p>' : `<input class="pl-input" id="pick-find" type="search" placeholder="Find a file or folder" aria-label="Find a file or folder" value="${esc(pick.find)}">
     <div class="picks" data-scroll="picks">${found.slice(0, PICKS).map(f => `<label><input type="checkbox" id="pk-${esc(f.path)}" data-pick="${esc(f.path)}" ${pick.chosen.has(f.path) ? 'checked' : ''}><span>${esc(f.path)}</span><span class="small">${f.size < 1000 ? f.size : Math.round(f.size / 1000) + 'k'}</span></label>`).join('') || '<p class="small" style="padding:12px">No file matches.</p>'}</div>
     <div class="actions"><span class="small" id="pick-total" role="status">${pick.chosen.size ? `${plural(pick.chosen.size, 'file')} · ${size.toLocaleString()} of ${pick.limit.toLocaleString()} characters` : 'No files chosen'}${over ? '. Choose fewer, or the swarm can\'t start.' : ''}${found.length > PICKS ? ` · showing ${PICKS} of ${found.length.toLocaleString()}` : ''}</span>
@@ -439,10 +440,10 @@ async function choose(project, chosen = []) {
 function newPage() {
   const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
   const p = prefill || {};
-  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want made?</label></h1>
-    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: a welcome pack for our hiking club, with a greeting, a packing list and an index page.">${esc(p.goal || '')}</textarea>
-    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write text and files. They only see the project files you choose, and they can't run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
-    <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, make something new</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
+  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want done?</label></h1>
+    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: compare three ways to run our spring hike, with the cost and risk of each, and recommend one.">${esc(p.goal || '')}</textarea>
+    <p class="small" id="goal-hint">Good for writing, comparing, exploring ideas, planning or building. A lead splits up the work, a few workers each take a part, and a reviewer checks the result. They work from what you write here and the project files you choose. They can't browse the web or run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
+    <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, start fresh</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="versions">Versions</label><select class="pl-input pl-select" id="versions">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === (p.versions || 1) ? 'selected' : ''}>${n === 1 ? 'One' : n + ' to choose from'}</option>`).join('')}</select></div></div>
     ${pick.project ? picker() : ''}
     <div class="actions" role="group" aria-label="Examples" ${runs.length ? 'hidden' : ''}>${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
@@ -478,7 +479,7 @@ function page() {
     body += result();
     body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>
       <details data-key="review" ${run.accepted_by || Object.keys(outputs().files).length ? '' : 'hidden'}><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
-    body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
+    body += `<details data-key="plan"><summary>How it was done · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
   } else if (total) {
     body += plan();
     const { files } = outputs(), n = Object.keys(files).length, so = result();

@@ -58,8 +58,9 @@ def _tools(service):
                           project: str = "", context: list[str] | None = None, versions: int = 1, *,
                           state: Annotated[Any, InjectedState] = None) -> str:
         """Start a standalone swarm when the operator or a scheduled job asks for one. For work owned by a Project Manager,
-        use the board task assigned to "swarm". Workers draft answers or new text files,
-        then a reviewer checks the whole. Model names are optional qualified chat models.
+        use the board task assigned to "swarm". It suits any work that splits into parts: writing, comparing options,
+        exploring ideas, analysing given material, planning or building. Workers draft answers or new text files, then a
+        reviewer checks the whole. They have no web or tools, so look up the facts they need first and put them in goal. Model names are optional qualified chat models.
         To change an existing project, pass project and in context the files or folders workers must read
         (up to 96,000 characters). They get a copy and nothing else, so include every file they should change
         or match. Nothing reaches the project until swarm_save.

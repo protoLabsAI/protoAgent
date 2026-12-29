@@ -261,6 +261,10 @@ PLANNER = """Plan a bounded swarm. Answer only JSON {"title":"Hiking club welcom
 "title":"Packing list","prompt":"self-contained instructions and acceptance criteria","needs":[],"files":[],
 "requires":[]}]}. The first title names the deliverable in 2-6 words. Each task title names its output in 1-4 plain words.
 Use 2-5 distinct assignments with parallel work where possible, never exceeding max_tasks.
+The goal can be any kind of work: writing, comparing, exploring ideas, analysing given material, planning
+or building. Split it the way that work divides: by option, viewpoint, topic, section or file. When the goal wants
+an answer rather than files, every assignment uses files: [] and the host combines them into one answer.
+Workers cannot look anything up, so ask for reasoning and mark what needs checking, never for invented sources.
 Use one assignment if max_tasks is one. IDs start with a lowercase
 letter, then lowercase letters, digits, underscore or dash, at most 40 characters. needs lists
 prerequisite IDs, no cycles. Workers have no external tools. Give them concrete shared interfaces.

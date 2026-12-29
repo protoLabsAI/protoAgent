@@ -2,14 +2,14 @@ id: swarms
 name: Swarms
 version: 0.1.0
 description: >-
-  Run parallel workers for one board task or standalone request. Steer live
-  assignments and review a combined answer or ZIP of text files.
+  Split one request across parallel workers: writing, comparing, exploring ideas,
+  planning or building. Steer them live and get one reviewed answer or set of files.
 enabled: false
 capabilities:
   network: []
   filesystem: scoped
 views:
-  - { id: swarms, label: Swarms, icon: Network, path: /plugins/swarms/view }
+  - { id: swarms, label: Swarms, icon: Orbit, path: /plugins/swarms/view }
 # A framed page load carries no Authorization header. These routes serve a run's own files
 # only under a key that the gated run endpoint hands out. Anything else is a 404.
 public_paths:
