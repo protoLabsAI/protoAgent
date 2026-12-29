@@ -76,7 +76,7 @@ workers to run together. The third receives both results.
 | Field | Contract |
 | --- | --- |
 | `goal` | Required. 1–64,000 characters after trimming. |
-| `lead_model` | Optional chat model for the `swarm-planner` and `swarm-reviewer` roles. Defaults to the primary model. Role pins take precedence. |
+| `lead_model` | Optional chat model for the `swarm-planner`, `swarm-repair` and `swarm-reviewer` roles. Defaults to the primary model. Role pins take precedence. |
 | `worker_model` | Optional chat model override for the `swarm-worker` role. A configured role pin wins. With neither, workers use the auxiliary model or the primary model. |
 | `concurrency` | 1–8 workers per run. Defaults to 3. |
 | `peer_checks` | Boolean, off by default. Enables one bounded exchange among assignments without prerequisites. |
@@ -155,7 +155,7 @@ this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
 | `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
 | `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments`. `prompt` adds your direction to each rerun assignment. It is required when the failure was in the content, because the same input would fail again. |
 | `accept` | Keep a complete draft that the reviewer sent back. The run becomes `done` with `accepted_by` set to `operator`. |
-| `extend` | `budget` raises the dispatch limit of a run that ran out, up to 64. The run continues and finished assignments stay. |
+| `extend` | `budget` raises the dispatch limit of a run that ran out, up to 64. The run continues and finished assignments stay. Failed external work still needs its own confirmed `retry`. Every other change also accepts `budget` to raise the limit along with it. |
 | `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
 | `cancel` | Stop an active or blocked run. Cancellation is terminal. A finished run refuses it and keeps its result. |
 
@@ -185,6 +185,23 @@ and the assignment errors before retrying.
 - `GET /api/plugins/swarms/runs/{id}/files?unreviewed=true` returns the files
   finished so far on a run that the reviewer has not accepted.
 - Worker and reviewer summaries allow 24,000 characters each.
+- Each instance permits eight active swarms. Each model call uses a
+  [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
+  (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
+  Each dispatch has a four-minute timeout once it acquires a slot.
+  `used` counts reserved dispatches, including retries and
+  interrupted attempts. The budget does not cap tokens or spending.
+- Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
+  Saving settings keeps the coordinator running. Inactive records, including blocked
+  runs and their files, expire after 30 days at startup or the next hourly sweep
+  triggered by listing or starting work. Download anything you need to keep.
+  After a restart, unfinished generation can consume another dispatch. Keep
+  the run ID when investigating interrupted work.
+- HTTP 404 indicates an unknown run on an enabled instance. HTTP 409 indicates
+  a conflict such as a stale revision, exhausted budget, unavailable capacity
+  or download before acceptance. Read `detail` and fetch the latest run
+  before retrying a stale edit. HTTP 422 indicates invalid input, including
+  an invalid dependency graph or conflicting file paths.
 
 ### Automatic repair
 
@@ -206,23 +223,6 @@ Transport errors and timeouts require an explicit retry. The host never
 repeats external work automatically, so runs with delegates skip the review
 redo. Runs owned by a parent repair themselves the same way and then return
 one result.
-- Each instance permits eight active swarms. Each model call uses a
-  [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
-  (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
-  Each dispatch has a four-minute timeout once it acquires a slot.
-  `used` counts reserved dispatches, including retries and
-  interrupted attempts. The budget does not cap tokens or spending.
-- Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
-  Saving settings keeps the coordinator running. Inactive records, including blocked
-  runs and their files, expire after 30 days at startup or the next hourly sweep
-  triggered by listing or starting work. Download anything you need to keep.
-  After a restart, unfinished generation can consume another dispatch. Keep
-  the run ID when investigating interrupted work.
-- HTTP 404 indicates an unknown run on an enabled instance. HTTP 409 indicates
-  a conflict such as a stale revision, exhausted budget, unavailable capacity
-  or download before acceptance. Read `detail` and fetch the latest run
-  before retrying a stale edit. HTTP 422 indicates invalid input, including
-  an invalid dependency graph or conflicting file paths.
 
 ## Inspection
 

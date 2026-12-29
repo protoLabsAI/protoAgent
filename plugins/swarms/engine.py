@@ -90,15 +90,18 @@ class Row(BaseModel):
     ended: float | None = None
 
     def reset(self, feedback="", *, independent=False):
+        # After an outage the worker still needs the reason its own reply was refused.
+        outage = self.kind and self.kind not in CONTENT
+        own = (self.feedback if self.rejected and not self.draft else "") if outage else self.error
         if independent and self.draft:
             self.rejected = None  # written after reading other workers' findings
         if independent:
             # A prior check and collective feedback can contain other workers' findings.
             # A rejected reply's own error cannot, and the retry needs it.
-            self.previous, self.feedback = None, self.error
+            self.previous, self.feedback = None, own
         else:
             self.previous = self.result or self.previous
-            self.feedback = self.error or feedback or self.feedback
+            self.feedback = own or feedback or self.feedback
         self.collect = self.kind = ""
         self.correcting = self.repaired = False
         self.draft, self.check_note = None, ""
@@ -261,8 +264,7 @@ class Run(RunOptions):
         failed = {k for k, row in self.rows.items() if row.state == "failed"} | set(self.failed_assignments)
         if change.action == "retry" and self.state == "blocked" and not change.prompt:
             targets = {key} if key else failed
-            if targets & failed and all(self.rows[k].kind in CONTENT or k in self.failed_assignments
-                                        for k in targets & self.rows.keys()):
+            if any(self.rows[k].kind in CONTENT or k in self.failed_assignments for k in targets & failed):
                 raise Conflict("Trying again with the same instructions will not help. Add a note that says what to change.")
         if change.action == "accept":
             if self.state != "blocked" or not self.rows or any(row.state != "done" for row in self.rows.values()):
@@ -274,6 +276,8 @@ class Run(RunOptions):
             return set()
         if change.action == "extend":
             return self.extend(change.budget)
+        if change.budget and change.budget > self.budget:
+            self.budget = change.budget  # the operator allowed more attempts along with this change
         self.revision += 1
         self.problem, self.redone, self.accepted_by = {}, False, ""
         feedback, self.summary, self.verdict = self.summary, "", ""
@@ -346,11 +350,16 @@ class Run(RunOptions):
         self.revision += 1
         self.budget, self.problem = budget, {}
         self.record("extended", budget=budget)
-        for row in self.rows.values():
-            if row.state == "failed" and row.kind in CONTENT and not row.spec.delegate:
-                # Continue the repair that the limit interrupted.
-                row.state, row.error = ("repair" if row.correcting else "pending"), ""
-                row.correcting = True
+        peers = self.peers()
+        for key, row in self.rows.items():
+            if row.state != "failed" or row.spec.delegate:
+                continue  # external work needs its own confirmed retry
+            if row.kind not in CONTENT:
+                row.reset(independent=key in peers)
+                continue
+            # Continue the correction or repair that the limit interrupted.
+            repair = row.correcting and not row.repaired
+            row.state, row.feedback, row.error, row.correcting = "repair" if repair else "pending", row.error, "", True
         affected = set()
         if self.failed_assignments:
             self.redone = True
@@ -424,6 +433,13 @@ def worker_input(run: Run, key: str):
     return data, Delivery
 
 
+def kept_reply(result):
+    """The worker's own refused reply, unless it is too big to be worth sending back."""
+    if isinstance(result, Delivery) and result.size <= 2 * FILE_LIMIT:
+        return Delivery(summary=result.summary, files=result.files)
+    return None
+
+
 async def dispatch(run: Run, key: str, external):
     """Run every phase through the same ledger, tool fence and usage accounting."""
     if key == PLAN:
@@ -472,29 +488,25 @@ async def dispatch(run: Run, key: str, external):
         result = decode(text, contract)
         if isinstance(result, Delivery):
             result.check(run.rows[key].spec)
-            others = sum((r.result or r.draft).size for k, r in run.rows.items() if k != key and (r.result or r.draft))
-            if result.size + others > RUN_LIMIT:
-                raise too_long(result.size, max(1, RUN_LIMIT - others))
+        if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
+            raise ValueError("Only the operator can authorize a room or delegate. Leave out ask and delegate.")
+        if isinstance(result, Verdict):
+            if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
+                raise ValueError(f"failed_assignments must be empty when accepted, or use only these IDs: {list(run.rows)}")
+            if not result.accepted and not result.failed_assignments:
+                result.failed_assignments = list(run.rows)
     except ValueError as exc:
-        if key in run.rows and not run.rows[key].spec.delegate:
-            kind = getattr(exc, "kind", "unreadable")
-            problem = str(exc) if result is not None else f"The reply was not in the expected format ({error_message(exc)[:200]})"
-            # Return the worker's own reply unless it is too big to be worth sending back.
-            reply = Delivery(summary=result.summary, files=result.files) if result is not None and result.size <= 2 * FILE_LIMIT else None
-            raise InvalidReply(problem[:600], kind, reply) from exc
-        raise
-    if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
-        raise ValueError("Only the operator can authorize a room or delegate")
+        if key in run.rows and run.rows[key].spec.delegate:
+            raise
+        kind = getattr(exc, "kind", "unreadable")
+        problem = str(exc) if result is not None else f"The reply was not in the expected format ({error_message(exc)[:200]})"
+        raise InvalidReply(problem[:600], kind, kept_reply(result)) from exc
+    # An unauthorized recipient is a refusal, not a format error to correct.
     if isinstance(result, QuestionDraft) and result.question:
         address, question = parse_mention(result.question) or ("", "")
         if address != run.rows[key].spec.ask or not question:
             raise ValueError("Question must address the authorized recipient")
         result.question = question
-    if isinstance(result, Verdict):
-        if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
-            raise ValueError("Review returned inconsistent assignment IDs")
-        if not result.accepted and not result.failed_assignments:
-            result.failed_assignments = list(run.rows)
     return result
 
 
@@ -837,6 +849,13 @@ class Swarms:
         del self.jobs[slot]
         # Disjoint work can commit across changes. Always merge into the latest revision.
         run = self.runs[snapshot.id].model_copy(deep=True)
+        if isinstance(value, Delivery) and key in run.rows:
+            # Siblings may have finished since this call started.
+            work = [r.result or r.draft for k, r in run.rows.items() if k != key]
+            others = sum(w.size for w in work if w)
+            if value.size + others > RUN_LIMIT:
+                kind, error = "too_long", str(too_long(value.size, max(1, RUN_LIMIT - others)))
+                invalid, reply = not run.rows[key].spec.delegate, kept_reply(value)
         if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
             kind, error = "attempts", "The plan needs more attempts than this swarm is allowed."
         run.attempt(key)["state"] = "failed" if error else "finished"
@@ -854,7 +873,7 @@ class Swarms:
         if error and slot_error:
             setattr(run, slot_error, "")
             run.summary = error
-            run.block("attempts" if kind == "attempts" else "temporary" if key == REVIEW else "planning", [], error)
+            run.block("attempts" if kind == "attempts" or run.used >= run.budget else "temporary" if key == REVIEW else "planning", [], error)
             self._save(run)
             return
         if key == PLAN:
@@ -873,12 +892,17 @@ class Swarms:
                 return
             else:
                 parts = run.failed_assignments
-                short = parts and not run.redone and not any(run.rows[k].spec.delegate for k in parts)
+                short = parts and not run.redone and not any(row.spec.delegate for row in run.rows.values())
                 run.block("attempts" if short else "direction", parts, run.verdict or run.summary[:400])
             self._save(run)
             return
         elif isinstance(value, Repair) or run.rows[key].state == "repairing":
             row = run.rows[key]
+            if error and not invalid:
+                # An outage says nothing about the work. Keep the reason it needs repair for the next attempt.
+                row.state, row.error, row.kind, row.ended = "failed", error, kind, time.time()
+                self._pump(run)
+                return
             try:
                 if not isinstance(value, Repair):
                     raise ValueError(error)

@@ -213,7 +213,7 @@ function rowState(key) {
   return run.state === 'cancelled' ? ['', 'Stopped', "Didn't start"] : ['hollow', 'Up next', run.state === 'blocked' ? "Hasn't started" : 'Starts when a worker is free'];
 }
 function steps() {
-  const depth = {}, level = (k, seen = []) => depth[k] ??= seen.includes(k) ? 0 :
+  const depth = Object.create(null), level = (k, seen = []) => depth[k] ??= seen.includes(k) ? 0 :
     Math.max(-1, ...[...run.rows[k].spec.needs, ...(run.rows[k].spec.ask ? [run.rows[k].spec.ask] : [])].filter(n => run.rows[n]).map(n => level(n, [...seen, k]))) + 1;
   const cols = [];
   for (const key of Object.keys(run.rows)) (cols[level(key)] ??= []).push(key);
@@ -229,13 +229,13 @@ function plan(heading = true) {
     run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
   const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
     <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
-  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.used < run.budget ? btn('Add a part', 'add', 'ghost') : ''}</div>
+  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() ? btn('Add a part', 'add', 'ghost') : ''}</div>
     <div class="plan" data-scroll="plan">${cols}<section class="step"><div><h3>Review</h3><span class="small">Checks everything together</span></div><ol>${rowHtml('The reviewer', review)}</ol></section></div></section>`;
 }
 
 /* ---------- the result ---------- */
 function outputs() {
-  const files = {}, answers = [];
+  const files = Object.create(null), answers = [];
   for (const [key, row] of Object.entries(run.rows)) {
     const work = row.result || row.draft;
     if (!work) continue;
@@ -262,7 +262,9 @@ function result() {
       <div class="actions">${btn('Copy', 'copy', 'ghost')}${editable() ? btn('Change this file', 'worker', 'ghost', `data-key="${files[file].key}" data-focus="change"`) : ''}</div></div>
     <div class="body" role="tabpanel" tabindex="0" aria-label="${esc(file)}" data-scroll="file-${esc(file)}">${md && !source ? markdown(texts[file], texts) : `<pre>${esc(texts[file])}</pre>`}</div></div>` : '';
   // The last step holds the final answer. Earlier answers are its ingredients.
-  const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k)), shown = done && final.length ? final : answers;
+  const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k));
+  // An accepted answer is the reviewer's synthesis, the same text the download contains.
+  const shown = done && !run.accepted_by ? [['', run.summary]] : done && final.length ? final : answers;
   const prose = !all.length ? shown.map(([k, text]) => `<div class="files"><div class="body">${shown.length > 1 ? `<h3>${esc(nameOf(k))}</h3>` : ''}${markdown(text)}</div></div>`).join('') : '';
   return `<section class="stack"><div class="bar end">${done ? '<h2 class="sr">The result</h2>' : ''}<div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
 }
@@ -294,27 +296,31 @@ function blocked() {
   if (kind === 'attempts') {
     const need = suggested();
     const text = `<p>It used ${run.used} of the ${run.budget} it was allowed${keys.length ? `, and ${esc(names(keys))} still need${keys.length > 1 ? '' : 's'} work` : ''}. It can continue from here.</p>${safe}`;
-    return !Object.keys(run.rows).length || need <= run.budget ? callout('warning', 'This swarm ran out of attempts', text.replace(' It can continue from here.', ' Start again with a smaller goal or more attempts.'), btn('Start again', 'again', 'primary'))
+    return need <= run.budget ? callout('warning', 'This swarm ran out of attempts', text.replace(' It can continue from here.', ' Start again with a smaller goal or more attempts.'), btn('Start again', 'again', 'primary'))
       : callout('warning', 'This swarm ran out of attempts', text, btn(`Allow ${need - run.budget} more and continue`, 'extend', 'primary', `data-budget="${need}"`));
   }
   if (kind === 'temporary') {
     if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn(confirming === 'accept' ? 'Press again to accept it unreviewed' : 'Accept it without a review', 'accept'));
     return callout('error', `${names(keys)} couldn't finish`, keys.every(k => REASONS[run.rows[k].kind]) ? `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind]))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`
       : `<p class="prose">${esc([...new Set(keys.map(k => run.rows[k].error))].join('\n'))}</p>${safe}`,
-      btn('Try again', 'retry', 'primary'));
+      btn(more([], 'Try again'), 'retry', 'primary'));
   }
   if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
     `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
      <details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>${noteBox('What should change?', 'For example: Keep the search box, but drop the import feature.')}`,
-    confirming === 'accept' ? '<span>Use it even though the reviewer objected?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn('Send and redo', 'direct', 'primary') + btn('Accept it as it is', 'accept'));
+    confirming === 'accept' ? '<span>Use it even though the reviewer objected?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn(more(keys, 'Send and redo'), 'direct', 'primary') + btn('Accept it as it is', 'accept'));
   return callout('warning', `${names(keys)} need${keys.length > 1 ? '' : 's'} your direction`, `<p>The swarm already tried to fix this itself. Doing the same again won't help.</p>
     ${keys.map(k => { const t = tried(k); return `<div>${keys.length > 1 ? `<b>${esc(nameOf(k))}</b>` : ''}<ul class="tried">${t.slice(-6).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`; }).join('')}
-    ${safe}${noteBox('What should it do differently?', 'For example: Leave out the settings screen and keep the styling simple.')}`, btn('Send and continue', 'direct', 'primary') + (keys.length === 1 ? btn('Edit its instructions', 'edit', 'ghost', `data-key="${keys[0]}"`) : ''));
+    ${safe}${noteBox('What should it do differently?', 'For example: Leave out the settings screen and keep the styling simple.')}`, btn(more(keys, 'Send and continue'), 'direct', 'primary') + (keys.length === 1 ? btn('Edit its instructions', 'edit', 'ghost', `data-key="${keys[0]}"`) : ''));
 }
-function suggested() {
-  const rows = Object.values(run.rows), left = rows.filter(r => r.state !== 'done').length + run.failed_assignments.length;
-  return Math.min(64, Math.max(run.used, run.budget) + Math.max(4, left * 3 + 2));
+/** Attempts to finish: each affected part, one fix each, and the reviews. */
+function suggested(keys = []) {
+  const affected = new Set([...keys, ...run.failed_assignments, ...Object.keys(run.rows).filter(k => run.rows[k].state !== 'done')].filter(k => run.rows[k]).flatMap(dependents));
+  return Math.min(64, run.used + Math.max(3, affected.size * (run.peer_checks ? 3 : 2) + 2));
 }
+/** A change can need more than is left. Say so on its button, and send the new limit with it. */
+const more = (keys, label) => suggested(keys) > run.budget ? `${label} (allows ${suggested(keys) - run.budget} more attempts)` : label;
+const allow = keys => suggested(keys) > run.budget ? { budget: suggested(keys) } : {};
 
 /* ---------- pages ---------- */
 function topBar() {
@@ -370,7 +376,7 @@ function page() {
   if (run.state === 'done') {
     body += result();
     body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>
-      <details data-key="review"><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
+      <details data-key="review" ${run.accepted_by || Object.keys(outputs().files).length ? '' : 'hidden'}><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
     body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
   } else if (total) {
     body += plan();
@@ -403,11 +409,11 @@ function panel(key) {
     return `<b>${seen.get(e)}</b> · ${state || esc((REASONS[e.kind] || "didn't pass").toLowerCase()) + (e.error ? `<br><span class="small">${esc(e.error)}</span>` : '')}`;
   });
   const section = (title, body) => `<section><h3>${title}</h3>${body}</section>`;
-  const can = editable() && run.used < run.budget;
+  const can = editable();
   return `<aside class="panel" aria-labelledby="pname" data-scroll="panel">${btn('Back to the swarm', 'close', 'ghost', 'data-back').replace('class="', 'class="back ')}
     <div class="bar"><h2 id="pname" tabindex="-1">${esc(nameOf(key))}</h2>${btn('Close', 'close', 'ghost')}</div>
     <p class="actions">${dot(tone, pulse)}<span>${word}</span></p><p class="muted">${esc(line)}</p>
-    ${can ? `<section>${noteBox(`Tell ${nameOf(key)} what to change`, 'For example: Use metric units.', 'change')}<p class="small">${esc(impact(key))}</p><div class="actions wide">${btn('Send change', 'steer', 'primary')}</div></section>` : ''}
+    ${can ? `<section>${noteBox(`Tell ${nameOf(key)} what to change`, 'For example: Use metric units.', 'change')}<p class="small">${esc(impact(key))}</p><div class="actions wide">${btn(more([key], 'Send change'), 'steer', 'primary')}</div></section>` : ''}
     ${work ? section(row.result ? 'What it delivered' : 'Its draft', `<div>${markdown(work.summary)}</div><div class="actions">${Object.keys(work.files).map(f => `<button type="button" class="pl-chip" data-act="file" data-file="${esc(f)}">${esc(f)}</button>`).join('')}</div>`) : ''}
     ${row.error ? section('What went wrong', `<p class="prose">${esc(row.error)}</p>`) : ''}
     ${s.delegate ? section('Handed off to', esc(s.delegate)) : ''}
@@ -424,12 +430,12 @@ function form(key) {
   return `<aside class="panel" aria-labelledby="pname" data-scroll="form"><div class="bar"><h2 id="pname" tabindex="-1">${key ? 'Edit ' + esc(nameOf(key)) : 'Add a part'}</h2></div>
     <form class="stack" id="edit"><div class="field"><label for="f-title">Name</label><input class="pl-input" id="f-title" maxlength="80" required value="${esc(key ? nameOf(key) : '')}" placeholder="Sign-up sheet"></div>
     <div class="field"><label for="f-prompt">Instructions</label><textarea class="pl-input pl-textarea" id="f-prompt" rows="9" maxlength="6000" required>${esc(s.prompt)}</textarea></div>
-    ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
+    ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" id="need-${k}" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
     <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
     <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
     ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
     <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
-    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${key ? 'Save and redo' : 'Add part'}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
+    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${more(key ? [key] : [], key ? 'Save and redo' : 'Add part')}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
 }
 
 /* ---------- drawing ---------- */
@@ -518,11 +524,12 @@ async function send(data, creating, focus = 'title') {
   } catch (err) { showError(err); scrollTo(0, 0); return false; } finally { sending = false; }
 }
 async function download() {
+  const name = (runTitle(run).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || run.id) + '.zip';
   const res = await kit.apiFetch(`${path}/${run.id}/files?revision=${run.revision}${run.state === 'done' ? '' : '&unreviewed=true'}`);
   if (!res.ok) throw Error('This changed while you were looking at it. Try again.');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(await res.blob());
-  a.download = (runTitle(run).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || run.id) + '.zip';
+  a.download = name;
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 async function copy(text, button, label) {
@@ -553,23 +560,23 @@ const actions = {
   add: () => { worker = null; mode = 'add'; draw('f-title'); },
   edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
   'cancel-edit': () => { mode = 'view'; draw('pname'); },
-  file: d => { file = d.file; draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
+  file: d => { file = d.file; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
   source: d => { source = !!d.source; draw(); },
   copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
   'copy-id': (d, b) => copy(run.id, b, 'Copy run ID'),
   details: () => parent.postMessage({ type: 'protoagent:run:open', run_id: run.id }, location.origin),
   download,
   save: async () => { await request(`${path}/${run.id}/artifact?revision=${run.revision}`, {}); run = null; await refresh(); },
-  retry: () => send({ action: 'retry' }),
+  retry: () => send({ action: 'retry', ...(Object.keys(run.rows).length ? allow([]) : {}) }),
   review: () => send({ action: 'review' }),
   accept: () => confirm2('accept', () => send({ action: 'accept' })),
   cancel: () => confirm2('cancel', () => send({ action: 'cancel' })),
   unconfirm: () => { confirming = ''; draw(); },
   extend: d => send({ action: 'extend', budget: Number(d.budget) }),
-  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text }); },
+  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]) }); },
   'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
-  steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text }); },
-  remove: () => send({ action: 'remove', target: worker }),
+  steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text, ...allow([worker]) }); },
+  remove: () => send({ action: 'remove', target: worker, ...allow([]) }),
 };
 $('sw').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
@@ -593,7 +600,7 @@ $('sw').addEventListener('submit', e => {
   const old = mode === 'edit' ? worker : null, title = value('f-title');
   let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
   if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
-  send({ action: old ? 'replace' : 'add', ...(old ? { target: old } : {}), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'),
+  send({ action: old ? 'replace' : 'add', ...(old ? { target: old, ...allow([old]) } : allow([])), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'),
     needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
 });
 addEventListener('keydown', e => {

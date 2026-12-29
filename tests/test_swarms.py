@@ -30,6 +30,10 @@ async def swarm(tmp_path, monkeypatch):
     h = SimpleNamespace(calls=[], accepted=True, plan=[task("one"), task("two")])
 
     async def worker(name, prompt, **kwargs):
+        # The host wraps every role's reply, so every role's parser must accept it.
+        return f"[{name} completed: item]\n\n" + await reply(name, prompt)
+
+    async def reply(name, prompt):
         data = json.loads(prompt)
         if name == "swarm-planner":
             return json.dumps(dict(tasks=h.plan))
@@ -45,7 +49,7 @@ async def swarm(tmp_path, monkeypatch):
         if "room" in data:
             return json.dumps(await h.room(data))
         result = await h.check(data) if "peer_findings" in data else await h.respond(data["assignment"])
-        return "[swarm-worker completed: item]\n\n" + json.dumps(result)
+        return json.dumps(result)
 
     async def respond(item):
         return {"summary": item["prompt"], "files": {p: item["prompt"] for p in item["files"]}}
@@ -1012,3 +1016,130 @@ async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swar
     # Its limit has changed since, so the same work is worth another try.
     assert (await h.change("retry")).is_success
     assert (await h.wait("done"))["rows"]["two"]["attempt"] == 1
+
+
+async def test_an_outage_during_repair_keeps_the_reason_the_work_was_refused(swarm, monkeypatch):
+    h = swarm
+    h.respond = oversized(h, 3)
+    work, down = sdk.run_subagent, [True]
+
+    async def flaky(name, prompt, **kwargs):
+        if name == "swarm-repair" and down[0]:
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("big", files=["a.md"])])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "temporary" and "ConnectionError" in run["rows"]["big"]["error"]
+    down[0] = False
+    assert (await h.change("retry")).is_success
+    await h.wait("done")
+    assert "65,000" in h.calls[2]["feedback"] and "rejected_reply" in h.calls[2]
+
+
+@pytest.mark.parametrize("budget", [3, 4])
+async def test_extending_never_loses_the_problem(swarm, budget):
+    h = swarm
+    h.respond = oversized(h, 3)
+    await h.start(tasks=[task("big", files=["a.md"])], budget=budget)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "attempts"
+    assert (await h.change("extend", budget=9)).is_success
+    await h.wait("done")
+    assert all("65,000" in c["feedback"] for c in h.calls[1:])
+
+
+async def test_out_of_attempts_covers_outages_and_reviews(swarm, monkeypatch):
+    h = swarm
+    work, down = sdk.run_subagent, ["swarm-reviewer"]
+
+    async def flaky(name, prompt, **kwargs):
+        if name in down:
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("one"), task("two")], budget=3)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "attempts"
+    down.clear()
+    args = dict(run_id=h.url.split("/")[-1], revision=1, action="extend", state={"operator_chat_turn": True})
+    await h.tools["swarm_change"].ainvoke(dict(**args, budget=6))
+    assert (await h.wait("done"))["used"] == 4
+    down.append("swarm-worker")
+    await h.start(tasks=[task("one"), task("two")], budget=3)
+    await h.wait("blocked")
+    down.clear()
+    assert (await h.change("retry")).status_code == 409  # one attempt left for three calls
+    assert (await h.change("retry", budget=8)).is_success
+    await h.wait("done")
+
+
+async def test_mixed_failures_still_need_direction(swarm, monkeypatch):
+    h = swarm
+    work = sdk.run_subagent
+
+    async def flaky(name, prompt, **kwargs):
+        if name == "swarm-worker" and json.loads(prompt)["assignment"]["id"] == "two":
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")])
+    assert (await h.wait("blocked"))["problem"]["kind"] == "direction"
+    assert "Add a note" in (await h.change("retry")).json()["detail"]
+
+
+async def test_a_note_can_allow_the_attempts_it_needs(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"])], budget=6)
+    run = await h.wait("blocked")
+    h.respond = oversized(h, 0)
+    refused = await h.change("retry", prompt="Smaller", budget=run["used"] + 1)
+    assert refused.status_code == 409 and (await h.wait("blocked"))["budget"] == 6
+    assert (await h.change("retry", prompt="Smaller", budget=12)).is_success
+    assert (await h.wait("done"))["budget"] == 12
+
+
+async def test_parallel_files_cannot_exceed_the_run_limit(swarm):
+    h = swarm
+    gate = asyncio.Barrier(5)
+    h.manager._sem = asyncio.Semaphore(5)
+
+    async def respond(item):
+        first = sum(c["assignment"]["id"] == item["id"] for c in h.calls) == 1
+        if first:
+            await gate.wait()
+        return dict(summary="Done", files={p: "x" * (60_000 if first else 10_000) for p in item["files"]})
+
+    h.respond = respond
+    await h.start(tasks=[task(k, files=[k + ".md"]) for k in "abcde"], concurrency=5)
+    run = await h.wait("done")
+    assert sum(len(t) for r in run["rows"].values() for t in r["result"]["files"].values()) <= 288_000
+    assert [e["kind"] for e in run["events"] if e.get("error")] == ["too_long"]
+
+
+async def test_a_plan_or_review_that_breaks_a_rule_is_corrected_once(swarm):
+    h = swarm
+    h.plan = [task("one", ask="two"), task("two")]
+    await h.start()
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "planning" and run["used"] == 2
+    h.plan = [task("one"), task("two")]
+    h.accepted, h.failed = False, ["nobody"]
+    await h.start()
+    run = await h.wait("blocked")
+    assert "only these IDs" in h.review["validation_error"] and run["problem"]["kind"] == "temporary"
+
+
+async def test_a_rejection_beside_external_work_asks_for_direction(swarm, monkeypatch):
+    async def send(target, prompt, **kwargs):
+        return '{"summary":"ready"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h = swarm
+    h.config["allowed_delegates"] = ["a2a:checker"]
+    h.accepted, h.failed = False, ["one"]
+    await h.start(tasks=[task("one"), task("two", delegate="a2a:checker")])
+    assert (await h.wait("blocked"))["problem"]["kind"] == "direction"

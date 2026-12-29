@@ -66,7 +66,7 @@ increase both time and token use.
 
 Choose **Run details** in the console to inspect attempts, durations, models and
 recorded costs. If **Org Chart** is enabled, look for `swarm-planner`,
-`swarm-worker` and `swarm-reviewer` in its activity feed. Multiple workers
+`swarm-worker`, `swarm-repair` and `swarm-reviewer` in its activity feed. Multiple workers
 share the same role. The activity descriptions identify the assignment,
 revision and attempt.
 

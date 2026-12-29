@@ -224,7 +224,7 @@ def error_message(exc: ValueError) -> str:
 def decode(text: str, contract: type[Contract]):
     # sdk.run_subagent envelopes successful replies. Never accept partial or
     # hard-stopped output even when a JSON object happens to be present in it.
-    text = re.sub(r"^\[swarm-(?:worker|planner|reviewer) completed: [^\n]*\]\n\n", "", text.strip())
+    text = re.sub(r"^\[swarm-(?:worker|planner|reviewer|repair) completed: [^\n]*\]\n\n", "", text.strip())
     match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S)
     return contract.model_validate_json(match[1] if match else text)
 

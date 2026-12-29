@@ -59,19 +59,21 @@ def _tools(service):
 
     @tool
     async def swarm_change(run_id: str, revision: int, action: str, target: str = "", prompt: str = "",
-                           task: dict | None = None, *, state: Annotated[Any, InjectedState] = None) -> str:
+                           task: dict | None = None, budget: int = 0, *, state: Annotated[Any, InjectedState] = None) -> str:
         """Change a swarm at the revision returned by swarm_status. Use add with task
         {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
         and a full task of the same ID to change dependencies or checks, remove with target ID,
         review to recheck unchanged results, accept to keep a draft the reviewer sent back, or cancel for the whole swarm.
         Use retry with an optional target after a temporary failure. For any other failure put what to change in prompt.
+        If it ran out of attempts, use extend with budget, the new total up to 64. Ask the operator before raising it.
         Steering reruns affected tasks. A swarm repairs rejected work itself before it stops.
         Replacing a task preserves its room permission. Only the operator can change it.
         For runs with external delegates, use chat to cancel and the Swarms view for edits or retries."""
         if not _access(state):
             return denied
         try:
-            command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task)
+            command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task,
+                             budget=budget or None)
             if command.task:
                 row = service.runs[run_id].rows.get(command.target)
                 allowed = row.spec.ask if row and command.action == "replace" else None
