@@ -1,7 +1,8 @@
 # Start and steer a swarm
 
-Use a swarm to split one deliverable across workers and steer their assignments
-as they work. You need a running protoAgent instance with background execution
+Use a swarm to split one request across workers and steer them as they work. It suits
+writing, comparing options, exploring ideas, analysing material you supply, planning and building.
+You need a running protoAgent instance with background execution
 enabled, the bundled **Swarms** plugin and a
 [connected chat model](/guides/model-connections). If you're starting from
 source, [build the console and start the server](/tutorials/first-agent#_1-install-and-start)
@@ -38,7 +39,8 @@ When the run shows **Ready**, the files open first. Choose
 answer, and its download contains `answer.md`.
 
 By default, workers use the information you supply and their prerequisite results. They
-see only the project files you choose, and cannot run code or publish a pull request.
+see only the project files you choose, and cannot browse the web, run code or publish a pull request. For research, ask your agent in a
+chat: it can look things up first and give the findings to the swarm.
 Review generated files before using them.
 
 ## Put a result in a project
@@ -98,7 +100,7 @@ increase both time and token use.
 2. Start the run. Workers without prerequisites draft independently. Each can
    share a short finding with supporting evidence or pass. Workers that receive
    evidence get one more turn to check it against their own inputs.
-3. Open **How it was made** and select each worker. Read **Finding it shared**
+3. Open **How it was done** and select each worker. Read **Finding it shared**
    and **What it checked**.
    Look for 15 seats on Red and 10 on Blue. Confirm the reviewer reports 25.
    The lead can block a run if a disagreement remains unresolved.
@@ -227,24 +229,27 @@ contains `answer.md`. After a change, review the new result before saving
 another version. Artifact storage and retention limits apply. You can
 still use **Download all files** when Artifact is disabled.
 
-## Ask a configured delegate to inspect something
+## Bring in another agent
 
-For standalone work, enable **Delegates** and configure a trusted
-[delegate](/guides/delegates). Explicitly allow its typed name in your
-instance configuration and restart.
+Any [agent you've connected](/guides/delegates) with ACP or A2A can do one part of a swarm. Name it in your
+request:
+
+> Ask reader to list the API routes in its repository. Then write a one-page guide
+> to them in api.md.
+
+Or choose it yourself: add or edit a part, open **More options** and pick the agent under **Who does it**.
+It receives the goal, any project files you chose and the finished parts this one waits for.
+
+To limit which agents swarms can use, list them in your instance configuration and restart.
+An empty list turns this off.
 
 ```yaml
 swarms:
   allowed_delegates: ["acp:reader"]
 ```
 
-In **Swarms**, add a part or edit an existing one. Under **More options**,
-enter `acp:reader` in **Hand off to another agent**. Describe the inspection and request
-a text summary. Check what the worker will receive first. The goal,
-assignment, feedback and prerequisite results leave the coordinator.
-
 ACP uses a fresh session with a read-only permission ceiling. This relies on
-the configured client honoring the ceiling. A separately allowed A2A peer
-such as `a2a:analyst` uses its own tools and permissions. Only allow a peer
+the configured client honoring the ceiling. An A2A agent
+such as `a2a:analyst` uses its own tools and permissions. Only connect one
 you trust with that data and those actions. Cancellation prevents a late
 answer from changing the result. It cannot undo external actions.

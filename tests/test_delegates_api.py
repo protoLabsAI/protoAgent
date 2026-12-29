@@ -779,3 +779,20 @@ def test_rename_keeps_the_stored_secret_under_the_new_name(fake_io):
     assert fake_io["secrets"]["delegate_secrets"]["opus2.api_key"] == "K"
     merged = {d["name"]: d for d in store.merged_delegates()}
     assert set(merged) == {"opus2"} and merged["opus2"]["api_key"] == "K"
+
+
+def test_the_roster_service_lists_delegates_without_credentials(monkeypatch):
+    """Swarms offers these to its lead, so a token must never be among them."""
+    import plugins.delegates as delegates
+    from graph.plugins.testkit import FakeRegistry
+    from runtime.state import STATE
+
+    entry = dict(name="desk", type="a2a", description="Front desk", url="http://127.0.0.1:9/a2a",
+                 auth=dict(scheme="bearer", token="s3cret"))
+    monkeypatch.setattr(delegates, "_load_delegates_config", lambda: [entry])
+    monkeypatch.setattr(STATE, "delegate_registry", None, raising=False)
+    reg = FakeRegistry(plugin_id="delegates")
+    delegates.register(reg)
+    assert reg.services["delegates.roster"]() == [
+        dict(name="desk", type="a2a", description="Front desk", url="http://127.0.0.1:9/a2a")
+    ]

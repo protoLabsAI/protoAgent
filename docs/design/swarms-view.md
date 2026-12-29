@@ -6,7 +6,7 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
 ## What the view answers
 
 1. **Is it done, and what did I get?** A finished run opens on its files or
-   answer. The verdict sits below. The plan is closed under **How it was made**.
+   answer. The verdict sits below. The plan is closed under **How it was done**.
 2. **What is happening?** A running run opens on its plan as steps. Each worker
    has a dot, a name and one sentence. Waiting is said in words, with no arrows.
    Org Chart owns the graph.
@@ -38,6 +38,9 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
   unreviewed files are each one click away.
 - Repairs are normal progress, so they show in the row and raise no alert.
 - Stopping a run and overruling the reviewer take a second press.
+
+- Swarms are for any work that splits into parts, not only building. Copy and examples show
+  writing, comparing and exploring as well, and say plainly what workers can't do.
 
 ## Words
 

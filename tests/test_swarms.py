@@ -410,7 +410,7 @@ async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swa
     assert (await h.wait("done"))["used"] == 10
 
 
-async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_chat(swarm):
+async def test_chat_can_let_workers_ask_and_a_replacement_keeps_it(swarm):
     h = swarm
     tasks = [task("writer", ask="source"), task("source")]
     conflict = await h.client.post(RUNS, json=dict(goal="test", tasks=tasks, peer_checks=True))
@@ -420,12 +420,16 @@ async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_cha
     context = dict(run_id=run["id"], state={"operator_chat_turn": True})
     change = h.tools["swarm_change"]
     edit = dict(**context, revision=1, action="replace")
-    denied = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
-    assert "Authorize" in denied
+    circle = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
+    assert "Cyclic" in circle
     reply = await change.ainvoke(dict(**edit, target="writer", task=task("writer")))
     assert json.loads(reply)["revision"] == 2
-    status = json.loads(await h.tools["swarm_status"].ainvoke(context))
-    assert status["assignments"][0]["ask"] == "source"
+    status = lambda: h.tools["swarm_status"].ainvoke(context)  # noqa: E731
+    assert json.loads(await status())["assignments"][0]["ask"] == "source"
+    await h.wait("done")
+    edit["revision"] = 2
+    assert json.loads(await change.ainvoke(dict(**edit, target="writer", task=task("writer", ask=None))))["revision"] == 3
+    assert json.loads(await status())["assignments"][0]["ask"] is None
 
 
 async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkeypatch):
@@ -439,19 +443,60 @@ async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkey
     assert len(swarm.calls) == 2
 
 
-async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
+async def test_the_lead_can_plan_a_question_and_a_stray_one_is_dropped(swarm):
     h = swarm
-    h.plan = [task("first", ask="second"), task("second")]
-    await h.start()
-    assert "authorize" in (await h.wait("blocked"))["summary"]
+    h.plan = [task("first", ask="second"), task("second"), task("third")]
+    asked = []
 
     async def draft(item):
-        return dict(summary="draft", **({"question": "@other hello"} if item["ask"] else {}))
+        return dict(summary="draft", **({"question": h.question} if item["ask"] else {}))
 
-    h.respond = draft
-    await h.start(tasks=h.plan)
-    run = await h.wait("blocked")
-    assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
+    async def room(data):
+        asked.append(data["room"])
+        return dict(answer="42") if "answer" in data["output_template"] else dict(summary="final")
+
+    h.respond, h.room = draft, room
+    for question, heard in {"@second how many?": 2, "how many?": 2, "@third hello": 0, "@nobody hello": 0}.items():
+        h.question = question
+        asked.clear()
+        await h.start()
+        run = await h.wait("done")
+        assert len(asked) == heard, question
+        assert run["rows"]["first"]["question"] == ("how many?" if heard else "")
+
+
+async def test_questions_give_way_when_attempts_are_short(swarm):
+    h = swarm
+    h.plan = [task("first", ask="second"), task("second")]
+    await h.start(budget=4)
+    run = await h.wait("done")
+    assert run["used"] == 4 and run["rows"]["first"]["spec"]["ask"] is None
+
+
+async def test_every_configured_agent_can_help_unless_the_list_is_narrowed(swarm, monkeypatch):
+    h = swarm
+    sent = []
+
+    async def send(target, prompt, **kwargs):
+        sent.append(target)
+        return '{"summary":"Checked by hand"}'
+
+    roster = [dict(name="reader", type="acp", description="Reads the repo"), dict(name="desk", type="a2a", description=""),
+              dict(name="chat", type="openai", description="Not an agent")]
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send, "delegates.roster": lambda: roster}.get)
+    places = lambda: h.client.get("/api/plugins/swarms/projects")  # noqa: E731
+    assert [a["id"] for a in (await places()).json()["agents"]] == ["acp:reader", "a2a:desk"]
+    h.plan = [task("look", delegate="acp:reader"), task("write", needs=["look"])]
+    await h.start()
+    run = await h.wait("done")
+    assert sent == ["acp:reader"] and run["rows"]["look"]["result"]["summary"] == "Checked by hand"
+    # A task that belongs to a board card stays with its own workers.
+    assert not (await h.execute("kit", owner="board:1"))["ok"] and sent == ["acp:reader"]
+    h.config["allowed_delegates"] = ["a2a:desk"]
+    assert [a["id"] for a in (await places()).json()["agents"]] == ["a2a:desk"]
+    await h.start()
+    assert "acp:reader is not available" in (await h.wait("blocked"))["summary"]
+    assert (await h.client.post(RUNS, json=dict(goal="g", tasks=h.plan))).status_code == 409
 
 
 async def test_prose_export_refusals_and_edit_lock(swarm, monkeypatch):
@@ -541,6 +586,7 @@ async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm
     monkeypatch.setattr(reg, "collect_background_task", collect)
     monkeypatch.setattr(sdk, "service", {"delegates.assignment": reg.assignment}.get)
     body = dict(goal="Inspect", tasks=[task("one", delegate=target)])
+    h.config["allowed_delegates"] = []
     assert (await h.client.post(RUNS, json=body)).status_code == 409
     h.config["allowed_delegates"] = [target]
     if timeout:
@@ -584,7 +630,7 @@ async def test_delegate_changes_require_live_authorization_and_current_confirmat
     chat = h.tools["swarm_change"]
     context = dict(run_id=run["id"], state={"operator_chat_turn": True})
     refusal = await chat.ainvoke(dict(**context, action="retry", target="one", revision=1))
-    assert "Swarms view" in refusal
+    assert "confirm in the Swarms view" in refusal and len(calls) == 1
     invalid = await h.change("add", task=task("two", ask="one"))
     assert invalid.status_code == 422
     stale = await h.change("retry", target="one", confirm_attempts=["stale"])
@@ -599,6 +645,60 @@ async def test_delegate_changes_require_live_authorization_and_current_confirmat
     assert json.loads(stopped)["state"] == "cancelled"
     assert len(set(calls)) == 2
 
+
+
+@pytest.mark.parametrize("path", ["replace", "remove"])
+async def test_external_work_needs_confirmation_after_a_detour(swarm, monkeypatch, path):
+    """Taking a part away from another agent and giving it back must not send the work twice."""
+    h = swarm
+    calls = []
+
+    async def send(name, prompt, *, task_id, record, **kwargs):
+        calls.append(task_id)
+        record("peer-1", "m1")
+        return '{"summary":"ok","files":{}}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    handed, local = task("one", delegate="a2a:desk"), task("one")
+    await h.start(tasks=[handed, task("two")])
+    await h.wait("done")
+    if path == "replace":
+        assert (await h.change("replace", target="one", task=local)).is_success
+        await h.wait("done")
+        back = dict(action="replace", revision=2, target="one", task=handed)
+    else:
+        assert (await h.change("remove", target="one")).is_success
+        await h.wait("done")
+        back = dict(action="add", revision=2, task=handed)
+    refused = await h.change(**back)
+    assert refused.status_code == 409 and len(calls) == 1, refused.text
+    assert refused.json()["detail"]["attempts"] == [dict(target="one", task_id=calls[0], peer_task_id="peer-1")]
+    await h.restart()
+    assert (await h.change(**back)).status_code == 409
+    assert (await h.change(**back, confirm_attempts=calls)).is_success
+    await h.wait("done")
+    assert len(set(calls)) == 2
+
+
+async def test_versions_can_use_agents_and_impossible_questions_are_dropped(swarm, monkeypatch):
+    h = swarm
+    sent = []
+
+    async def send(target, prompt, **kwargs):
+        sent.append(target)
+        return '{"summary":"mine"}'
+
+    roster = [dict(name="reader", type="acp", description="", url="")]
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send, "delegates.roster": lambda: roster}.get)
+    h.plan = [task("bold", delegate="acp:reader"), task("calm")]
+    await h.start(versions=2)
+    assert (await h.wait("done"))["used"] == 4 and sent == ["acp:reader"]
+    h.plan = [task("bold", ask="calm"), task("calm")]
+    for options in dict(versions=2), dict(peer_checks=True):
+        await h.start(**options)
+        run = await h.wait("done")
+        assert run["rows"]["bold"]["spec"]["ask"] is None
+        assert not [e for e in run["events"] if e["action"] == "correcting"]
 
 
 async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):
@@ -1124,7 +1224,7 @@ async def test_parallel_files_cannot_exceed_the_run_limit(swarm):
 
 async def test_a_plan_or_review_that_breaks_a_rule_is_corrected_once(swarm):
     h = swarm
-    h.plan = [task("one", ask="two"), task("two")]
+    h.plan = [task("one", delegate="acp:stranger"), task("two")]
     await h.start()
     run = await h.wait("blocked")
     assert run["problem"]["kind"] == "planning" and run["used"] == 2

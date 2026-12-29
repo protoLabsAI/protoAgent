@@ -277,21 +277,22 @@ the run's turns. The topology omits prompts, results and conversation history.
 
 ## Targeted questions
 
-Set `ask` to one other assignment ID in an explicit plan or operator edit.
+The lead can let one worker ask another a single question when it needs a detail that the other decides.
+You can set it yourself: put another assignment's ID in `ask`, in a plan, the view or `swarm_change`.
+If the run is short of attempts, planned questions are left out.
 The combined graph of `needs` and `ask` must be acyclic and have no repeated
 edge. Choose either peer checks or targeted questions. Allow up to two extra
 dispatches per permission, one answer and one revision by the asker.
 
 A valid draft can include one `@recipient question` of up to 400 characters.
 Only the designated recipient gets that message, after finishing its own work.
-The private exchange uses Rooms addressing and catch-up bounds. A reply
+A question to anyone else is dropped and the draft stands. The private exchange uses Rooms addressing and catch-up bounds. A reply
 of up to 400 characters goes only to the asker. An empty mailbox triggers
 no calls. The draft task ID is the message ID. A checkpoint records the
 current phase before sending, so recovery can repeat interrupted generation
 without applying a reply twice. Editing either side invalidates the exchange
-and dependent work. A model-generated plan or chat edit cannot grant contact.
-`swarm_status` reports the permitted recipient. A chat replacement keeps
-the current permission. Use the operator view or API to change or clear it.
+and dependent work. `swarm_status` reports the recipient. A chat replacement keeps
+it unless the new task sets `ask`.
 
 ## Save to a project
 
@@ -330,14 +331,17 @@ publishes externally.
 
 ## Delegate permissions and recovery
 
-An explicit standalone assignment can set `delegate` to an entry in
-`swarms.allowed_delegates` (empty by default). The value includes the
-connection type, for example `acp:reader` or `a2a:analyst`. Both the
-allowlist and the live Delegates roster must match. Supply no URLs, paths,
-credentials or permission overrides. Chat and generated plans cannot assign
-delegates. Chat can still cancel a run with delegates. Use the Swarms view
-or operator API for other changes to these runs, including retries.
+Every ACP and A2A agent set up in **Delegates** can take an assignment. The
+lead uses one when the goal asks for that agent, or for something only it can do. You or
+your agent can also set `delegate` on an assignment. The value includes the
+connection type, for example `acp:reader` or `a2a:analyst`. Supply no URLs, paths,
+credentials or permission overrides. `GET /api/plugins/swarms/projects` lists the usable
+ones in `agents`. To narrow them, list names in `swarms.allowed_delegates` (default `["*"]`).
+An empty list turns delegates off. A run owned by a board task cannot use them.
 External runs exclude peer checks and targeted questions.
+
+The external agent receives the goal, its assignment, any project files chosen for
+it, feedback and prerequisite results.
 
 The `delegates.assignment` service uses the existing adapter and ledger.
 It disables managed Git, requests a fresh read-only ACP session, and records

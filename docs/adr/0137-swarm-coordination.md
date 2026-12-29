@@ -107,7 +107,7 @@ unreviewed edits with the operator's own, and a second editor, diff or variation
    A run filter in Org Chart should isolate simultaneous runs and distinguish
    cancelled, superseded and failed attempts without duplicating the ledger.
 5. **Expand only with measured need.** Reuse Rooms addressing and bounded
-   catch-up for targeted questions. Require explicit recipient permissions,
+   catch-up for targeted questions. Name the one permitted recipient in the plan. Require
    idempotent delivery, revision checks and no model calls while idle. Add
    artifact references, then permission-aware ACP and A2A execution. Reconcile
    external handles after a crash before permitting a retry. Evaluate reusable
@@ -115,7 +115,7 @@ unreviewed edits with the operator's own, and a second editor, diff or variation
 
 ## Consequences
 
-An opt-in exchange costs latency and potentially one extra call per participant.
+An exchange between workers costs latency and potentially one extra call per participant.
 Bound the group, the payload and the budget. A silent group can still succeed.
 An independent check may disagree. The final reviewer must resolve or surface
 that conflict. The board's verifier retains final authority on a managed task.
@@ -193,7 +193,8 @@ difference to retries alone.
 save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
 
-Two opt-in experiments ship turned off. [Targeted questions](/reference/swarms#targeted-questions)
-use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
-run only on standalone work, and a remote peer controls its own permissions.
-Neither was measured here, so both stay off until a run asks for them.
+Two extensions are on by default, as the operator decided on 2026-12-29. [Targeted questions](/reference/swarms#targeted-questions)
+let the lead plan one bounded question between two workers. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
+let it hand a part to an agent the operator has connected, on standalone work only. A remote peer controls its own permissions.
+An external call whose outcome is unknown is still never repeated without the operator's confirmation.
+Neither was measured here.

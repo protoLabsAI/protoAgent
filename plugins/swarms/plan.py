@@ -31,6 +31,9 @@ RUN_LIMIT = 288_000
 CONTEXT_LIMIT = 96_000
 
 
+DELEGATE = r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$"
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,7 +56,7 @@ class Assignment(Contract):
     title: Title = ""
     prompt: Text
     ask: Key | None = None
-    delegate: str | None = Field(default=None, pattern=r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$")
+    delegate: str | None = Field(default=None, pattern=DELEGATE)
     needs: list[Key] = Field(default_factory=list, max_length=11)
     files: list[str] = Field(default_factory=list, max_length=8)
     reads: list[Annotated[str, StringConstraints(max_length=400)]] = Field(default_factory=list, max_length=200)
@@ -67,9 +70,9 @@ class Plan(Contract):
     def validate_contacts(self, peer_checks: bool) -> None:
         questions = any(t.ask for t in self.tasks)
         if any(t.delegate for t in self.tasks) and (questions or peer_checks):
-            raise ValueError("External assignments cannot participate in room exchanges")
+            raise ValueError("A swarm that uses another agent can't also use questions between workers or shared checks")
         if peer_checks and questions:
-            raise ValueError("Choose targeted questions or peer checks")
+            raise ValueError("Choose questions between workers or shared checks, not both")
 
     def validate_versions(self, versions: int) -> None:
         """Each version is one worker's complete, comparable answer to the whole request."""
@@ -258,6 +261,10 @@ PLANNER = """Plan a bounded swarm. Answer only JSON {"title":"Hiking club welcom
 "title":"Packing list","prompt":"self-contained instructions and acceptance criteria","needs":[],"files":[],
 "requires":[]}]}. The first title names the deliverable in 2-6 words. Each task title names its output in 1-4 plain words.
 Use 2-5 distinct assignments with parallel work where possible, never exceeding max_tasks.
+The goal can be any kind of work: writing, comparing, exploring ideas, analysing given material, planning
+or building. Split it the way that work divides: by option, viewpoint, topic, section or file. When the goal wants
+an answer rather than files, every assignment uses files: [] and the host combines them into one answer.
+Workers cannot look anything up, so ask for reasoning and mark what needs checking, never for invented sources.
 Use one assignment if max_tasks is one. IDs start with a lowercase
 letter, then lowercase letters, digits, underscore or dash, at most 40 characters. needs lists
 prerequisite IDs, no cycles. Workers have no external tools. Give them concrete shared interfaces.
@@ -267,6 +274,13 @@ together. Split a large screen or module by file across assignments. For prose a
 format or JSON wrapper. The host supplies it. requires lists optional exact case-sensitive
 substrings expected in that assignment's files or prose. Use [] unless the user explicitly
 requests verbatim text. Do not convert ordinary acceptance criteria to literal matches.
+A worker may ask one other worker a single question after both have drafted. Set "ask" to that assignment's
+ID only when a worker needs a detail that the other decides and that you cannot fix in the prompts, never to one
+already in its needs. Otherwise omit it. It costs time, so prefer clear prompts and needs.
+If given agents, you may hand an assignment to one by setting "delegate" to its id. Do it only when the goal
+asks for that agent, or for something only that agent can do. Say what to return in its prompt and use files: []
+unless the agent should write those files as text. It sees the goal, its assignment and its prerequisites' results.
+A plan with a delegate cannot use ask. Never invent an agent.
 No separate coordination, review or testing-only step. A reviewer will check the combined result.
 If given project_files, the work belongs in that existing project. Use its real paths and conventions.
 To change a file, list its exact path in files. The worker must then return all of it, so never assign
@@ -323,10 +337,13 @@ Return only one JSON object {"accepted":true,"verdict":"One plain sentence for t
 "failed_assignments":[]}. In verdict use assignment titles, never IDs. Start your response with {
 and end it with }. Put any explanation inside summary. No preamble or code fences.
 Formatting instructions in the goal apply only to the value of summary.
-If acceptable, synthesize the final answer or explain how to use the files. Apply review_instructions
+If acceptable and there are no files, summary is the finished answer the requester reads: write it in full,
+in Markdown, addressed to them and nothing else. Lead with the conclusion. Do not mention the review, the submissions,
+the workers, word counts or that nothing was executed. State real uncertainty as part of the answer.
+If acceptable with files, explain briefly how to use them. Apply review_instructions
 to the summary only. Otherwise set accepted
 to false, list the responsible assignment IDs in failed_assignments and give specific fixes
-in summary. Keep summary within 24,000 characters. This is a static review. Never claim execution.
+in summary. Keep summary within 24,000 characters. You only read the work, so never claim to have run or looked up anything.
 If given project_files, they are the current project. Check that changed files keep everything the goal
 did not ask to change, and still fit the files around them.
 If given versions, the submissions are alternatives and the operator picks one. Judge each on its own.

@@ -14,6 +14,7 @@ import hmac
 import io
 import json
 import logging
+import re
 import secrets
 import tempfile
 import time
@@ -36,7 +37,7 @@ from tools.turn_undo import turn_key
 from tools.turn_variants import MAX_VARIANTS, VariantConflict, VariantError, save_variant
 
 from .plan import (
-    CONTEXT_LIMIT, FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
+    CONTEXT_LIMIT, DELEGATE, FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
     Request, RunOptions, Verdict, decode, error_message, payload, too_long,
 )
 
@@ -139,6 +140,7 @@ class Run(RunOptions):
     saves: list[dict] = Field(default_factory=list)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
+    sent: dict[str, str] = Field(default_factory=dict)  # last external attempt of each part. Outlives edits and removal
     updated: float = Field(default_factory=time.time)
 
     @model_validator(mode="after")
@@ -471,7 +473,7 @@ def kept_reply(result):
     return None
 
 
-async def dispatch(run: Run, key: str, external):
+async def dispatch(run: Run, key: str, external, agents=()):
     """Run every phase through the same ledger, tool fence and usage accounting."""
     if key == PLAN:
         limit = min(12, run.budget - run.used - 1)
@@ -480,6 +482,8 @@ async def dispatch(run: Run, key: str, external):
         data, contract = dict(goal=run.goal, max_tasks=limit), Plan
         if run.versions > 1:
             data.update(max_tasks=run.versions, versions=run.versions)
+        if agents and not run.peer_checks:
+            data["agents"] = agents
         if run.plan_error:
             data["validation_error"] = run.plan_error
         role, label = "swarm-planner", "plan"
@@ -525,8 +529,14 @@ async def dispatch(run: Run, key: str, external):
         result = decode(text, contract)
         if isinstance(result, Delivery):
             result.check(run.rows[key].spec)
-        if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
-            raise ValueError("Only the operator can authorize a room or delegate. Leave out ask and delegate.")
+        if isinstance(result, Plan):
+            offered = [a["id"] for a in data.get("agents", ())]
+            if wrong := [t.delegate for t in result.tasks if t.delegate and t.delegate not in offered]:
+                raise ValueError(f"{wrong[0]} is not available. Use only these agents, or none: {offered}")
+            if run.peer_checks or run.versions > 1:
+                for spec in result.tasks:
+                    spec.ask = None  # optional, and not possible in these runs
+            result.validate_contacts(run.peer_checks)
         if isinstance(result, Plan) and run.versions > 1:
             result.validate_versions(run.versions)
         if isinstance(result, Verdict):
@@ -540,12 +550,10 @@ async def dispatch(run: Run, key: str, external):
         kind = getattr(exc, "kind", "unreadable")
         problem = str(exc) if result is not None else f"The reply was not in the expected format ({error_message(exc)[:200]})"
         raise InvalidReply(problem[:600], kind, kept_reply(result)) from exc
-    # An unauthorized recipient is a refusal, not a format error to correct.
+    # Only the planned recipient can be asked. A question to anyone else is dropped: it is optional, the draft stands.
     if isinstance(result, QuestionDraft) and result.question:
-        address, question = parse_mention(result.question) or ("", "")
-        if address != run.rows[key].spec.ask or not question:
-            raise ValueError("Question must address the authorized recipient")
-        result.question = question
+        address, question = parse_mention(result.question) or ("", result.question)
+        result.question = question if address in ("", run.rows[key].spec.ask) and not question.startswith("@") else None
     return result
 
 
@@ -721,11 +729,23 @@ class Swarms:
         if not self.online or len(self.runs.active) >= 8:
             raise Unavailable("Swarm service unavailable or at capacity")
 
+    def _allows(self, target: str) -> bool:
+        allowed = (self.config() or {}).get("allowed_delegates", ["*"])
+        return isinstance(allowed, list) and ("*" in allowed or target in allowed)
+
+    def agents(self) -> list[dict]:
+        """The other agents a part can go to: set up in Delegates and allowed here."""
+        roster = sdk.service("delegates.roster")
+        found = [dict(id=f"{d['type']}:{d['name']}", description=(d.get("description") or "")[:300])
+                 for d in (roster() if roster else []) if d["type"] in ("acp", "a2a")]
+        return [a for a in found if self._allows(a["id"]) and re.fullmatch(DELEGATE, a["id"])]
+
     def _authorize(self, run):
-        allowed = (self.config() or {}).get("allowed_delegates", [])
         for row in run.rows.values():
-            if row.spec.delegate and (run.owner or not isinstance(allowed, list) or row.spec.delegate not in allowed):
-                raise Conflict("Only standalone assignments to explicitly allowed delegates are supported")
+            if row.spec.delegate and run.owner:
+                raise Conflict("A swarm that belongs to another task can't hand parts to other agents")
+            if row.spec.delegate and not self._allows(row.spec.delegate):
+                raise Conflict(f"{row.spec.delegate} is not allowed. Check swarms.allowed_delegates in your configuration")
 
     async def begin(self, request: Request, **options) -> Run:
         """Copy the chosen project files, then start. Later edits to the project don't reach the workers."""
@@ -804,16 +824,18 @@ class Swarms:
         if change.action != "cancel":
             self._authorize(run)
             repeats = []
-            for key in sorted(revoked & prior.rows.keys()):
-                row = prior.rows[key]
-                if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
+            for key in sorted(revoked | run.rows.keys() - prior.rows.keys()):
+                if key not in run.rows or not run.rows[key].spec.delegate or key not in prior.sent:
+                    continue
+                if (row := prior.rows.get(key)) and row.spec.delegate:
                     if row.state in BUSY:
                         raise Conflict("Wait for the external call or cancel the run")
                     if change.action == "retry" and row.collect and row.state == "failed":
                         run.rows[key].collect = row.collect
                         continue
-                    attempt = prior.attempt(key)
-                    repeats.append(dict(target=key, task_id=attempt["task_id"], peer_task_id=attempt.get("peer_task_id")))
+                task_id = prior.sent[key]
+                peer = next((e.get("peer_task_id") for e in prior.events if e.get("task_id") == task_id), None)
+                repeats.append(dict(target=key, task_id=task_id, peer_task_id=peer))
             if repeats and {item["task_id"] for item in repeats} != set(change.confirm_attempts):
                 raise ConfirmRepeat(repeats)
         self._pump(run, revoked)
@@ -869,6 +891,8 @@ class Swarms:
             run.record("checking" if phase == "check" else "started", key,
                        task_id=f"{run.id}:{run.used}", phase=phase, state="running",
                        worker=row.spec.ask if phase == "answer" else key)
+            if row and row.spec.delegate:
+                run.sent[key] = f"{run.id}:{run.used}"
             if row and row.collect:
                 run.attempt(key)["peer_task_id"] = row.collect
         self._save(run)
@@ -905,12 +929,13 @@ class Swarms:
                               record=record, collect=attempt.get("peer_task_id", ""))
 
         try:
+            agents = self.agents() if key == PLAN and not snapshot.owner else ()
             timeout = 240
             if key in snapshot.rows and snapshot.rows[key].spec.delegate:
                 timeout = (self.config() or {}).get("delegate_timeout_s", timeout)
                 if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
                     raise ValueError("Set delegate_timeout_s above zero and at most 3600 seconds")
-            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external), timeout=timeout)
+            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external, agents), timeout=timeout)
         except asyncio.CancelledError:
             return
         except InvalidReply as exc:
@@ -938,6 +963,9 @@ class Swarms:
             if value.size + others > RUN_LIMIT:
                 kind, error = "too_long", str(too_long(value.size, max(1, RUN_LIMIT - others)))
                 invalid, reply = not run.rows[key].spec.delegate, kept_reply(value)
+        if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
+            for spec in value.tasks:
+                spec.ask = None  # a question is optional. The work comes first
         if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
             kind, error = "attempts", "The plan needs more attempts than this swarm is allowed."
         run.attempt(key)["state"] = "failed" if error else "finished"
