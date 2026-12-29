@@ -141,3 +141,11 @@ can still incur charges without a usage record.
 See [Swarms API and limits](/reference/swarms) for exact limits, model routing
 and how to supply your own plan. For a saved sequence you can run repeatedly,
 see [Reusable workflows](/guides/workflows).
+
+## Trace one swarm
+
+In **Org Chart**, change **Fleet** to the run ID from **Swarms**. Lines
+between assignments show prerequisites. A moving handoff from the coordinator
+shows work in progress. Select a worker for its attempts, including interrupted
+or superseded work. **View run** opens Run Inspector for model calls and usage.
+Switch back to **Fleet** to see other activity.

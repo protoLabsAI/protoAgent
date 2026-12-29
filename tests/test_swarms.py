@@ -55,6 +55,7 @@ async def swarm(tmp_path, monkeypatch):
         reg = PluginRegistry("swarms", tmp_path)
         swarms.register(reg)
         h.execute = reg.services["swarms.execute"]
+        h.topology = reg.services["swarms.topology"]
         h.work = reg.work_providers["swarms:swarms"]
         app = FastAPI()
         for route in reg.routers:
@@ -143,6 +144,8 @@ async def test_parent_cancel_and_failures_return_control_without_detached_retrie
     await h.restart()
     [run] = (await h.client.get(RUNS)).json()["runs"]
     assert run["state"] == "cancelled"
+    attempts = h.topology(run["id"])["attempts"]
+    assert {a["state"] for a in attempts if a["phase"] == "draft"} == {"cancelled"}
     h.respond = work
     failure = await h.execute("Kit", owner=owner, tasks=[task("kit", requires=["missing"])])
     assert not failure["ok"] and "Missing required text" in failure["error"]
@@ -173,6 +176,8 @@ async def test_ready_work_advances_independently_and_live_edits_survive_restart(
     await h.restart()
     run = await h.wait("done")
     assert run["rows"]["slow"]["attempt"] == 2
+    history = h.topology(run["id"])["attempts"]
+    assert [a["state"] for a in history if a["target"] == "slow"] == ["interrupted", "finished"]
     assert run["rows"]["search"]["attempt"] == 1
     attempts = {k: row["attempt"] for k, row in run["rows"].items()}
     with zipfile.ZipFile(io.BytesIO((await h.client.get(h.url + "/files")).content)) as archive:
@@ -205,7 +210,11 @@ async def test_revoked_worker_cannot_overwrite_replacement(swarm):
     await h.wait("done")
     late.set()
     await asyncio.sleep(0)
-    assert (await h.wait("done"))["rows"]["first"]["result"]["summary"] == "new"
+    run = await h.wait("done")
+    assert run["rows"]["first"]["result"]["summary"] == "new"
+    old, new, _ = h.topology(run["id"])["attempts"]
+    assert (old["state"], new["state"]) == ("superseded", "finished")
+    assert old["task_id"] != new["task_id"]
 
 
 async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_download(swarm):
@@ -332,6 +341,20 @@ async def test_silent_peers_do_not_spend_a_check_or_start_chat_jobs(swarm):
     run = await swarm.wait("done")
     assert run["used"] == 4
     assert not swarm.manager.store.list()
+
+
+async def test_topology_is_private_and_joins_only_the_selected_run(swarm):
+    h = swarm
+    await h.start(tasks=[task("first")])
+    first = await h.wait("done")
+    await h.start(tasks=[task("second"), task("third", needs=["second"])])
+    run = await h.wait("done")
+    chart = h.topology(run["id"])
+    assert set(chart.pop("runs")) == {first["id"], run["id"]}
+    assert chart["tasks"]["third"]["needs"] == ["second"]
+    assert [e["target"] for e in chart["attempts"]] == ["second", "third", "@review"]
+    assert len({e["task_id"] for e in chart["attempts"]}) == 3
+    assert first["id"] not in str(chart) and "Create second" not in str(chart)
 
 
 async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):

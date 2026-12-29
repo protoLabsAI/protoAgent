@@ -197,3 +197,13 @@ and the assignment errors before retrying.
   or download before acceptance. Read `detail` and fetch the latest run
   before retrying a stale edit. HTTP 422 indicates invalid input, including
   an invalid dependency graph or conflicting file paths.
+
+## Inspection
+
+Org Chart resolves the optional local service `swarms.topology(run_id)`
+from its gated `GET /api/plugins/orgchart/swarms?run_id=…` route. Without
+a matching ID it returns only the run IDs. Each reservation in `attempts`
+joins the live or completed delegation on `task_id`. A reservation can
+wait for capacity before a ledger edge exists. Its state describes submission
+validity, which can differ from the transport outcome. Count usage once from
+the run's turns. The topology omits prompts, results and conversation history.
