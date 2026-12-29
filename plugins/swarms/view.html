@@ -295,7 +295,7 @@ function rowHtml(name, [tone, word, line, pulse], key) {
 function plan(heading = true) {
   const total = Object.keys(run.rows).length;
   const review = run.accepted_by ? ['', 'Overruled', 'You accepted the result as it is.'] : run.state === 'done' ? ['success', 'Done', 'Accepted'] : run.state === 'reviewing' ? ['info', 'Working', `Checking ${total > 1 ? `all ${total} parts together` : 'the result'}`, true] :
-    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
+    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.state === 'testing' ? ['hollow', 'Waiting', 'Starts when the tests are done'] : run.problem.kind === 'tests' ? ['hollow', 'Waiting', 'Starts when the tests pass'] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
   const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
     <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
   return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.versions < 2 ? btn('Add a part', 'add', 'ghost') : ''}</div>
@@ -394,8 +394,9 @@ function blocked() {
       : `<p class="prose">${esc([...new Set(keys.map(k => run.rows[k].error))].join('\n'))}</p>${safe}`,
       btn(more([], 'Try again'), 'retry', 'primary'));
   }
-  if (kind === 'tests') return callout('warning', "The project's tests still fail", `<p>${run.fixes ? `The workers tried to fix it ${run.fixes > 1 ? run.fixes + ' times' : 'once'}, and it still doesn't pass. ` : ''}Your project hasn't changed.</p>${tested()}
-    ${noteBox('What should they do differently?', 'For example: The test is out of date. Keep the new price and update the test.')}`,
+  if (kind === 'tests') return callout('warning', "The project's tests still fail", `<p>${run.fixes ? `The workers tried to fix it ${run.fixes > 1 ? 'twice' : 'once'}, and it still doesn't pass. ` : ''}Your project hasn't changed.</p>${tested()}
+    ${noteBox('What should they do differently?', 'For example: The test is out of date. Keep the new price.')}
+    ${run.problem.tests?.length ? `<label class="check"><input type="checkbox" id="free-tests"> Let them change ${esc(run.problem.tests.join(', '))} too</label>` : ''}`,
     confirming === 'accept' ? '<span>Use it with failing tests?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn(more(keys, 'Send and redo'), 'direct', 'primary') + btn('Accept it as it is', 'accept'));
   if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
     `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
@@ -474,7 +475,7 @@ function tested() {
     skipped: ['warning', 'Not tested. ' + t.note],
   }[t.status];
   return `<div class="stack"><p class="said">${dot(tone)}<span>${esc(line)}${t.status !== 'skipped' && t.note ? '. ' + esc(t.note) : ''}</span></p>
-    ${t.edited.length ? `<p class="said">${dot('warning')}<span>The swarm changed ${esc(t.edited.join(', '))}, which the tests depend on. Check that it still tests the same thing.</span></p>` : ''}
+    ${t.edited.length ? `<p class="said">${dot('warning')}<span>The swarm changed ${esc(t.edited.join(', '))}, which the tests depend on. Check that you agree with the change.</span></p>` : ''}
     ${n ? `<ul class="tried">${t.failing.slice(0, 8).map(f => `<li>${esc(f)}</li>`).join('')}${n > 8 ? `<li>and ${n - 8} more</li>` : ''}</ul>` : ''}
     ${t.output ? `<details data-key="tests"><summary>Show the test output</summary><pre class="error">${esc(t.command)}\n\n${esc(t.output)}</pre></details>` : ''}</div>`;
 }
@@ -776,7 +777,7 @@ const actions = {
   cancel: () => confirm2('cancel', () => send({ action: 'cancel' })),
   unconfirm: () => { confirming = ''; draw(); },
   extend: d => send({ action: 'extend', budget: Number(d.budget) }),
-  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]) }); },
+  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]), ...($('free-tests')?.checked ? { tests: run.problem.tests } : {}) }); },
   'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
   steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text, ...allow([worker]) }); },
   remove: () => send({ action: 'remove', target: worker, ...allow([]) }),

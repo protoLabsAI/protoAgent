@@ -72,6 +72,17 @@ Alternatives use the same plan. One worker makes each complete version, and savi
 the workspace's variations. Rejected: workers that edit the project directly, which would mix concurrent
 unreviewed edits with the operator's own, and a second editor, diff or variation picker in the Swarms view.
 
+### Testing a result
+
+A swarm that starts from a project runs that project's own tests on a temporary copy before the review. The host
+runs one command that the operator approved for the project. Workers get no shell. New failures return to the parts that
+own the affected files, twice at most, then the run stops for the operator. The same command on an unchanged copy decides which failures are new.
+
+This runs model-written code as the server's user. The copy leaves out secrets, the environment is cleaned and every
+process it starts is stopped, but it is not a sandbox. `filesystem.allow_run` remains the switch that turns it off.
+Rejected: a Git worktree, which misses uncommitted work and installed packages and writes to the operator's repository,
+and giving workers a shell, which would let each of them run anything at any time.
+
 ## Options considered
 
 - Independent background tasks work well for separable requests. They leave

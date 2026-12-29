@@ -332,6 +332,12 @@ class Run(RunOptions):
             return self.extend(change.budget)
         if change.budget and change.budget > self.budget:
             self.budget = change.budget  # the operator allowed more attempts along with this change
+        if change.tests:
+            parts = [k for k in self.problem.get("parts", ()) if k in self.rows]
+            if change.action != "retry" or not parts or not set(change.tests) <= set(self.problem.get("tests", ())):
+                raise Conflict("Only the failing test files offered for this swarm can be handed over")
+            spec = self.rows[parts[0]].spec
+            self.rows[parts[0]].spec = Assignment.model_validate({**spec.model_dump(), "files": [*spec.files, *change.tests]})
         self.revision += 1
         self.problem, self.redone, self.accepted_by, self.fixes = {}, False, "", 0
         feedback, self.summary, self.verdict = self.summary, "", ""
@@ -1038,6 +1044,10 @@ class Swarms:
         else:
             run.failed_assignments, run.summary = parts, notes
             run.block("tests", parts, notes)
+            if run.versions < 2:
+                owned = {name for row in run.rows.values() for name in row.spec.files}
+                room = 8 - len(run.rows[parts[0]].spec.files)
+                run.problem["tests"] = [n for n in run.base if checks.is_test(n) and n in notes and n not in owned][:max(0, room)]
             self._save(run)
 
     def _explain(self, run, result, config) -> str:

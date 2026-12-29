@@ -170,6 +170,8 @@ class Change(Contract):
     prompt: Text | None = None
     task: Assignment | None = None
     budget: int | None = Field(default=None, ge=3, le=64)
+    # With retry after failing tests: the offered test files that the workers may now change.
+    tests: list[Annotated[str, StringConstraints(max_length=400)]] = Field(default_factory=list, max_length=30)
 
 
 class Delivery(Contract):

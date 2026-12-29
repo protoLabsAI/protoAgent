@@ -42,6 +42,9 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
 - Swarms are for any work that splits into parts, not only building. Copy and examples show
   writing, comparing and exploring as well, and say plainly what workers can't do.
 
+- Test results sit under the verdict in one line: how many passed, what newly failed or why it was not tested. The output is
+  one click away. A finished project change always says if it was not tested.
+
 ## Words
 
 | Data | In the view |

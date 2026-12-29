@@ -47,11 +47,15 @@ TEST_FILE = re.compile(
 DOCS = (".md", ".txt", ".rst")
 
 
+def is_test(name: str) -> bool:
+    """A file of tests, not the settings they run with."""
+    return bool(TEST_FILE.search(name) and ".config." not in name and re.search(r"\.(py|[cm]?[jt]sx?|go|rs|rb|java|kt|php|vue|svelte)$", name))
+
+
 def related_tests(listed: list[dict], chosen: dict[str, str], room: int) -> list[str]:
     """The project's test files that fit in ``room`` characters, those named after a chosen file first."""
     stems = {Path(name).stem.lower() for name in chosen}
-    tests = [f for f in listed if TEST_FILE.search(f["path"]) and f["path"] not in chosen
-             and re.search(r"\.(py|[cm]?[jt]sx?|go|rs|rb|java|kt|php|vue|svelte)$", f["path"]) and ".config." not in f["path"]]
+    tests = [f for f in listed if is_test(f["path"]) and f["path"] not in chosen]
     tests.sort(key=lambda f: (not any(s in f["path"].lower() for s in stems), f["size"]))
     picked = []
     for f in tests:

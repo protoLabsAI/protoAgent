@@ -1593,6 +1593,21 @@ async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested)
     assert (await h.change("accept", revision=run["revision"])).json()["state"] == "done"
 
 
+async def test_an_outdated_test_can_be_handed_to_the_workers(tested, app_project):
+    h = tested
+    (app_project / "index.test.js").write_text("old")
+    h.said = [verdict("failed", ["index.test.js > title"])]
+    await h.begin(context=["index.html"], tasks=[task("page", files=["index.html"])])
+    run = await h.wait("blocked")
+    assert run["problem"]["tests"] == ["index.test.js"]
+    retry = dict(revision=run["revision"], prompt="The test is out of date")
+    assert (await h.change("retry", tests=["package.json"], **retry)).status_code == 409
+    h.said = [verdict()]
+    assert (await h.change("retry", tests=["index.test.js"], **retry)).is_success
+    await h.wait("done")
+    assert set(h.runs[-1][1]) == {"index.html", "index.test.js"}
+
+
 async def test_short_attempts_can_be_extended_after_a_failing_test(tested):
     h = tested
     h.said = [verdict("failed", ["index.html"]), verdict()]
