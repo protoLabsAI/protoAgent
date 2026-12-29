@@ -1,0 +1,1 @@
+- **Share background capacity.** Plugins can run bounded work inside a parent job. An optional task ID connects each subagent attempt to its ledger entry.

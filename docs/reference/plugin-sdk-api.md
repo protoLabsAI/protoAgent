@@ -39,7 +39,7 @@ the module's own.
 
 **Goal-driven recurring loop (the OODA pattern)** — [`clear_watch()`](#sdk-clear-watch), [`create_watch()`](#sdk-create-watch), [`list_watches()`](#sdk-list-watches), [`run_in_session()`](#sdk-run-in-session), [`start_goal_loop()`](#sdk-start-goal-loop), [`stop_goal_loop()`](#sdk-stop-goal-loop), [`update_watch()`](#sdk-update-watch)
 
-**Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)** — [`background_status()`](#sdk-background-status), [`spawn_background()`](#sdk-spawn-background)
+**Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)** — [`background_status()`](#sdk-background-status), [`run_background_step()`](#sdk-run-background-step), [`spawn_background()`](#sdk-spawn-background)
 
 **Reactive rules (ADR 0039 events → one-shot turns)** — [`react_on()`](#sdk-react-on)
 
@@ -202,10 +202,12 @@ quality. This API adds no telemetry storage or workflow policy.
 ### `sdk.run_subagent` {#sdk-run-subagent}
 
 ```python
-await sdk.run_subagent(subagent_type: str, prompt: str, *, description: str, extra_tools: Any = None, truncate: int | None = None, turn_model: str | None = None, profile: str | None = None, check_prompt_tools: bool = True, session_id: str = '') -> str
+await sdk.run_subagent(subagent_type: str, prompt: str, *, description: str, extra_tools: Any = None, truncate: int | None = None, turn_model: str | None = None, profile: str | None = None, check_prompt_tools: bool = True, session_id: str = '', task_id: str = '') -> str
 ```
 
 Run a subagent to completion and return its text output.
+
+A unique optional `task_id` joins this invocation to its live and durable ledger edge.
 
 Pulls the config + knowledge store + scheduler from runtime state, so a plugin
 tool only supplies the subagent + prompt. This is the capability the workflows
@@ -718,6 +720,20 @@ Call it from a watch `on_met` hook (the self-retiring pattern in
 `start_goal_loop`'s example), a stop tool, or when winding down.
 
 ## Background jobs (ADR 0050 spawn + ADR 0070 results pipeline)
+
+### `sdk.run_background_step` {#sdk-run-background-step}
+
+```python
+await sdk.run_background_step(work, *, timeout: float | None = None)
+```
+
+Await a zero-argument async callable under the instance background limit.
+
+For a coordinator that already owns the run, calls outside a background
+slot and needs the typed result directly. The timeout in seconds starts
+after admission. Cancellation propagates. No separate job, notification
+or retry is created. Raises RuntimeError if background work is disabled.
+For an independently tracked report use `spawn_background`.
 
 ### `sdk.spawn_background` {#sdk-spawn-background}
 

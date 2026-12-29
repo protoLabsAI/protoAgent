@@ -290,6 +290,16 @@ class BackgroundManager:
 
     # ── deterministic work jobs (ADR 0050 — non-subagent background) ──────────
 
+    async def run_step(self, work, *, timeout: float | None = None):
+        """Await a child of a managed run under the shared background limit.
+
+        The caller owns the checkpoint and the only delivery. Never start a
+        second chat turn for an intermediate result. Cancellation propagates
+        while queued and while executing.
+        """
+        async with self._sem, asyncio.timeout(timeout):
+            return await work()
+
     async def spawn_work(
         self,
         *,

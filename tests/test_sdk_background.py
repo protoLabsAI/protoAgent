@@ -150,3 +150,47 @@ def test_background_status_degrades_without_a_manager(monkeypatch):
     monkeypatch.setattr(sdk.STATE, "background_mgr", None, raising=False)
     out = sdk.background_status("bg-x")
     assert out["ok"] is False and out["status"] == "unknown" and "unavailable" in out["message"]
+
+
+@pytest.mark.asyncio
+async def test_parent_steps_share_background_admission_and_cancel_without_an_extra_report(tmp_path, monkeypatch):
+    import asyncio
+
+    from background import BackgroundManager
+    from graph import sdk
+
+    manager = BackgroundManager(agent_name="a", invoke_url="http://localhost:0", max_concurrency=1,
+                                store=BackgroundStore(str(tmp_path / "steps.db")))
+    monkeypatch.setattr(sdk.STATE, "background_mgr", manager)
+    occupied, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        occupied.set()
+        await release.wait()
+        return "one result"
+
+    started = []
+
+    async def step():
+        started.append(True)
+        return {"result": 7}
+
+    job = await manager.spawn_work(origin_session="chat", kind="test", description="hold", work=hold)
+    try:
+        await asyncio.wait_for(occupied.wait(), 1)
+        queued = asyncio.create_task(sdk.run_background_step(step))
+        await asyncio.sleep(0)
+        assert not started
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+    finally:
+        release.set()
+        await manager.wait_work(job, timeout=2)
+    assert await asyncio.wait_for(sdk.run_background_step(step), 1) == {"result": 7}
+    assert [row.result for row in manager.store.drain_pending("chat")] == ["one result"]
+    with pytest.raises(TimeoutError):
+        await sdk.run_background_step(asyncio.Event().wait, timeout=0.01)
+    monkeypatch.setattr(sdk.STATE, "background_mgr", None)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await sdk.run_background_step(step)

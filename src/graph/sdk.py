@@ -220,8 +220,11 @@ async def run_subagent(
     profile: str | None = None,
     check_prompt_tools: bool = True,
     session_id: str = "",
+    task_id: str = "",
 ) -> str:
     """Run a subagent to completion and return its text output.
+
+    A unique optional ``task_id`` joins this invocation to its live and durable ledger edge.
 
     Pulls the config + knowledge store + scheduler from runtime state, so a plugin
     tool only supplies the subagent + prompt. This is the capability the workflows
@@ -275,6 +278,7 @@ async def run_subagent(
         turn_model=current_turn_model() if turn_model is None else turn_model,
         check_prompt_tools=check_prompt_tools,
         ledger_session_id=session_id,
+        ledger_task_id=task_id,
         profile=profile,
         incognito=not tracing.io_allowed(),
     )
@@ -1136,6 +1140,21 @@ def stop_goal_loop(*, plugin_id: str, loop_id: str) -> dict:
 # results pipeline for free: push-resume nudge into ``origin_session`` at completion,
 # KB-indexed report (``source_type="background_report"``), the console report card, and
 # the ``GET /api/background/{id}`` route.
+
+
+async def run_background_step(work, *, timeout: float | None = None):
+    """Await a zero-argument async callable under the instance background limit.
+
+    For a coordinator that already owns the run, calls outside a background
+    slot and needs the typed result directly. The timeout in seconds starts
+    after admission. Cancellation propagates. No separate job, notification
+    or retry is created. Raises RuntimeError if background work is disabled.
+    For an independently tracked report use :func:`spawn_background`.
+    """
+    mgr = STATE.background_mgr
+    if mgr is None:
+        raise RuntimeError("Background execution is unavailable")
+    return await mgr.run_step(work, timeout=timeout)
 
 
 async def spawn_background(
