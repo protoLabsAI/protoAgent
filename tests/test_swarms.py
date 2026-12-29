@@ -569,7 +569,9 @@ async def test_delegate_changes_require_live_authorization_and_current_confirmat
     assert "Swarms view" in refusal
     invalid = await h.change("add", task=task("two", ask="one"))
     assert invalid.status_code == 422
-    assert (await h.change("retry", target="one", confirm_attempts=["stale"])).status_code == 409
+    stale = await h.change("retry", target="one", confirm_attempts=["stale"])
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["attempts"] == [dict(target="one", task_id=calls[0], peer_task_id=None)]
     h.config["allowed_delegates"] = []
     assert (await h.change("retry", target="one", confirm_attempts=calls)).status_code == 409
     h.config["allowed_delegates"] = [target]
@@ -697,3 +699,22 @@ async def test_invalid_external_delivery_never_triggers_automatic_resend(swarm, 
     await swarm.start(tasks=[task("one", delegate="a2a:checker")])
     assert (await swarm.wait("blocked"))["used"] == 1
     assert calls == ["a2a:checker"]
+
+
+async def test_repeat_confirmation_only_names_invalidated_external_submissions(swarm, monkeypatch):
+    calls = []
+
+    async def send(target, prompt, *, task_id, **kwargs):
+        calls.append(task_id)
+        return '{"summary":"ready"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    swarm.config["allowed_delegates"] = ["acp:reader"]
+    await swarm.start(tasks=[task("a"), task("b", delegate="acp:reader", needs=["a"]), task("c", delegate="acp:reader")])
+    await swarm.wait("done")
+    assert (await swarm.change("add", task=task("d"))).is_success
+    await swarm.wait("done")
+    refusal = await swarm.change("steer", revision=2, target="a", prompt="Update")
+    assert refusal.status_code == 409
+    assert [a["target"] for a in refusal.json()["detail"]["attempts"]] == ["b"]
+    assert len(calls) == 2

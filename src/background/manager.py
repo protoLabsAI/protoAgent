@@ -56,13 +56,6 @@ def track_peer_dispatch(record):
 
 _SLOT = contextvars.ContextVar("background_slot", default=None)
 
-# The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
-# — set by ``_run_work`` so code deep inside the work (an A2A delegate adapter) can record
-# what the peer called the request without the job id being threaded through it (#5053).
-_CURRENT_WORK_JOB: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
-    "protoagent_background_work_job", default=None
-)
-
 
 def note_peer_dispatch(peer_task_id: str, peer_message_id: str = "") -> None:
     """Record a remote task as soon as it is accepted, before polling for its result."""

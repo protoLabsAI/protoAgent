@@ -258,5 +258,7 @@ read of a known peer task is automatic. Missing handles and unconfirmed
 outcomes require operator attention. Inspect the prior invocation and any
 side effects before repeating it. Include the last `task_id` of each
 affected external assignment in the change's `confirm_attempts` array.
-A stale confirmation fails with HTTP 409. To abandon external work, cancel
+If confirmation is missing or stale, HTTP 409 returns `detail.attempts`
+with the affected targets, task IDs and any known peer IDs. Verify those
+outcomes before resubmitting the same revision with exactly those task IDs. To abandon external work, cancel
 the run and check any remaining peer activity separately.
