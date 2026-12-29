@@ -129,6 +129,18 @@
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-everything"]
       }
+    },
+    {
+      "id": "healthvietnam",
+      "name": "Health Vietnam",
+      "category": "Research",
+      "tagline": "Zero-auth read-only educational health guides, 60 clinical calculators, 52 quiz methodologies & 12 MCP tools across 8 live languages (not medical advice).",
+      "docs": "https://github.com/healthvietnam/healthvietnam.com",
+      "template": {
+        "name": "healthvietnam",
+        "transport": "http",
+        "url": "https://healthvietnam.com/mcp"
+      }
     }
   ]
 }
