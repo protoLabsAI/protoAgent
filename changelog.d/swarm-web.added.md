@@ -1,0 +1,1 @@
+- **Let swarm workers use the web.** Workers can search and read pages when a task needs current facts, and results link their sources.

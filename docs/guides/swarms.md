@@ -39,8 +39,10 @@ When the run shows **Ready**, the files open first. Choose
 answer, and its download contains `answer.md`.
 
 By default, workers use the information you supply and their prerequisite results. They
-see only the project files you choose, and cannot browse the web, run code or publish a pull request. For research, ask your agent in a
-chat: it can look things up first and give the findings to the swarm.
+can search the web and read pages when the work depends on facts you did not supply, and they link their
+sources. They see only the project files you choose, and cannot run code or publish a pull request.
+Web searches use your [search provider](/reference/configuration#web). To keep workers offline, disable
+`web_search` and `fetch_url` for the agent.
 Review generated files before using them.
 
 ## Put a result in a project

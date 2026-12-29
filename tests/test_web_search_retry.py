@@ -118,6 +118,18 @@ async def test_first_fails_then_retry_succeeds(monkeypatch, no_sleep):
     assert calls[0]["thread"] != threading.get_ident()
 
 
+async def test_links_that_cannot_be_opened_are_dropped(monkeypatch, no_sleep):
+    broken = {"title": "Redirect", "href": "/go/v1/AUgB", "body": ""}
+    good = {"title": "Docs", "href": "https://example.com/d", "body": ""}
+    calls: list[dict] = []
+    monkeypatch.setattr("ddgs.DDGS", _make_ddgs([[broken, good], [broken], [good], [broken], [broken]], calls))
+    search = lambda: web_search.ainvoke({"query": "q"})  # noqa: E731
+    mixed = await search()
+    assert "1. Docs" in mixed and "/go/v1" not in mixed and len(calls) == 1
+    assert "1. Docs" in await search() and len(calls) == 3  # nothing usable, so it tried the other backend
+    assert (await search()).startswith("Error:")
+
+
 async def test_both_attempts_ratelimited(monkeypatch, no_sleep):
     calls: list[dict] = []
     behaviors = [

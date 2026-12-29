@@ -930,9 +930,9 @@ class Swarms:
 
         try:
             agents = self.agents() if key == PLAN and not snapshot.owner else ()
-            timeout = 240
+            timeout = 420 if key in snapshot.rows else 240  # a worker may read several slow pages
             if key in snapshot.rows and snapshot.rows[key].spec.delegate:
-                timeout = (self.config() or {}).get("delegate_timeout_s", timeout)
+                timeout = (self.config() or {}).get("delegate_timeout_s", 240)
                 if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
                     raise ValueError("Set delegate_timeout_s above zero and at most 3600 seconds")
             value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external, agents), timeout=timeout)

@@ -30,7 +30,7 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
 - Versions are switched above the result. File names never show the version's folder.
 - Files from an existing project are marked **new** or **changed**.
 - Refreshing never discards text, focus, scroll position or open sections.
-- Model output is escaped. Only links between the run's own files are live.
+- Model output is escaped. Links between the run's own files open here. Web links open in a new tab. Nothing else is live.
 - Use worker titles. Show IDs only for support, under **Copy run ID**.
 - Runs owned by a board card are read-only once delivered.
 
