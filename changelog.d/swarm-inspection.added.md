@@ -1,0 +1,1 @@
+- **Inspect swarm assignments in Org Chart.** Filter by run, follow dependencies and open individual attempts in Run Inspector.

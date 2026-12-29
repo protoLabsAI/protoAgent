@@ -1286,6 +1286,7 @@ async def _run_subagent(
     usage_sink: list[dict] | None = None,
     session_id: str = "",
     ledger_session_id: str | None = None,
+    ledger_task_id: str = "",
     turn_model: str = "",
     profile: str | None = None,
     incognito: bool = False,
@@ -1322,6 +1323,7 @@ async def _run_subagent(
         what=description,
         session_id=(ledger.current_session_id() or ledger_session_id) if ledger_session_id is not None else session_id,
         parent_task_id=parent_task_id or "",
+        task_id=ledger_task_id,
         origin="task",
     ) as edge:
         try:
@@ -1836,6 +1838,7 @@ async def run_manual_subagent(
     reload_callback=None,
     session_id: str = "",
     ledger_session_id: str | None = None,
+    ledger_task_id: str = "",
     turn_model: str = "",
     profile: str | None = None,
     check_prompt_tools: bool = True,
@@ -1938,6 +1941,7 @@ async def run_manual_subagent(
         truncate=truncate,
         session_id=session_id,
         ledger_session_id=ledger_session_id,
+        ledger_task_id=ledger_task_id,
         turn_model=turn_model,
         profile=profile,
         incognito=incognito,

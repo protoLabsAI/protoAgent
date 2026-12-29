@@ -212,6 +212,11 @@
       "decision": "text",
       "reason": "No first-wave asset justified by the structural screen; retain executable steps and cross-links. Reassess with reader feedback."
     },
+    "guides/swarms.md": {
+      "journey": "automate",
+      "decision": "text",
+      "reason": "The worked example and control table show how one edit affects dependent assignments. Readers can check the downloaded files directly."
+    },
     "reference/workflow-tool-receipts.md": {
       "journey": "automate",
       "decision": "text",
@@ -556,6 +561,11 @@
       "journey": "reference",
       "decision": "text",
       "reason": "Keep searchable signatures, fields, and examples in text; illustrate the related task guide instead of duplicating captures."
+    },
+    "reference/swarms.md": {
+      "journey": "reference",
+      "decision": "text",
+      "reason": "Copyable requests and searchable tables cover the endpoint contract and limits."
     },
     "reference/a2a-endpoints.md": {
       "journey": "reference",

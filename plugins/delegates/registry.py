@@ -87,6 +87,7 @@ class DelegateRegistry:
         fresh_session: bool = False,
         summary: str = "",
         join_task_id: str | None = None,
+        ledger_task_id: str = "",
     ) -> str:
         """Dispatch ``query`` to the named delegate.
 
@@ -208,6 +209,7 @@ class DelegateRegistry:
             what=query,
             session_id=origin_session_id or "",
             origin="delegate_to",
+            task_id=ledger_task_id,
         ):
             try:
                 reply = await ADAPTERS[d.type].dispatch(
@@ -313,6 +315,29 @@ class DelegateRegistry:
         except Exception:  # noqa: BLE001 — best-effort cleanup, never the caller's problem
             logger.exception("[delegates] forgetting session %r conversations failed", session_id)
             return 0
+
+    async def assignment(self, target: str, prompt: str, *, task_id: str, record, collect: str = "") -> str:
+        """One explicit named ACP or A2A operation. Collection never sends the prompt."""
+        from background.manager import track_peer_dispatch
+        from graph import ledger
+
+        from .a2a import mark_delegation_detached
+
+        kind, _, name = target.partition(":")
+        delegate = self.get(name)
+        if kind not in {"acp", "a2a"} or not delegate or delegate.type != kind:
+            raise ValueError("Configured delegate unavailable or type changed")
+        if collect:
+            ok, reply = await self.collect_background_task(name, collect)
+            if not ok:
+                raise ValueError("Cannot confirm the previous peer result")
+            return reply
+        if kind == "a2a":
+            mark_delegation_detached()
+        with track_peer_dispatch(record), ledger.describing(f"Assignment {task_id}"):
+            return await self.dispatch(name, prompt, raw=True, fresh_session=True,
+                                       permissions="readonly" if kind == "acp" else None,
+                                       ledger_task_id=task_id)
 
     async def collect_background_task(self, name: str, task_id: str) -> tuple[bool, str]:
         """Recover a detached delegation by handle only. Never enter dispatch, even for a park."""

@@ -31,6 +31,7 @@ Use [configuration](/reference/configuration) for saved settings, [environment v
 
 - [Operator REST API](/reference/operator-api)
 - [Automation APIs and integration](/reference/automation)
+- [Swarms API and limits](/reference/swarms)
 - [A2A endpoints](/reference/a2a-endpoints)
 - [A2A conformance](/reference/a2a-conformance)
 - [Agent card](/reference/agent-card)

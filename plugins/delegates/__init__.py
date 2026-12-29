@@ -1456,6 +1456,8 @@ def register(registry) -> None:
     if host is not None:
         host.invoke_delegate = _invoke_delegate
     _STATE.delegate_registry = reg  # live roster for @-delegate chat dispatch (S1)
+    if register_service := getattr(registry, "register_service", None):
+        register_service("assignment", reg.assignment, description="Run or collect one isolated named delegation.")
     registry.register_tool(_build_delegate_to(reg))
     registry.register_tool(_build_list_agents(reg))
     _register_propose()

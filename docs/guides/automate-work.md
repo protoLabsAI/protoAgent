@@ -11,6 +11,7 @@ Teach reusable procedures, schedule work, and delegate tasks. Choose the smalles
 | React when an external condition changes | [Watch](/guides/watches) |
 | Keep working until a completion check passes | [Goal](/guides/goal-mode) |
 | Run a saved sequence of specialist steps | [Workflow](/guides/workflows) |
+| Split a goal across workers and revise assignments as they run | [Swarm](/guides/swarms) |
 | Give a focused task to a local specialist | [Subagent](/guides/subagents) |
 | Use another agent or coding CLI | [Delegate](/guides/delegates) |
 
@@ -37,6 +38,7 @@ For coding work, [connect and test a coding delegate](/guides/coding-agents), th
 - [Delegate coding work](/guides/coding-agents)
 - [Talk to delegates in a room](/guides/rooms)
 - [Configure subagents](/guides/subagents)
+- [Start and steer a swarm](/guides/swarms)
 - [Reusable workflows](/guides/workflows)
 - [Workflow tool receipts](/reference/workflow-tool-receipts)
 - [Verify coding outcomes](/guides/coder)

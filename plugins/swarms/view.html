@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarms</title>
+<script>
+  const base = location.pathname.split('/plugins/')[0];
+  const css = document.createElement('link');
+  css.rel = 'stylesheet'; css.href = base + '/_ds/plugin-kit.css';
+  document.head.append(css);
+</script>
+<style>
+/* Layout only. Colour, type and controls come from the design system kit. Design: docs/design/swarms-view.md */
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; background:var(--pl-color-bg); color:var(--pl-color-fg); font:var(--pl-font-size-sm)/1.55 var(--pl-font-sans) }
+h1,h2,h3,p,ol,ul { margin:0; overflow-wrap:anywhere }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.muted { color:var(--pl-color-fg-muted) }
+.small { font-size:var(--pl-font-size-xs); color:var(--pl-color-fg-muted) }
+.actions { display:flex; flex-wrap:wrap; gap:var(--pl-space-2); align-items:center }
+.stack { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+button.pl-link { background:none; border:0; padding:0; font:inherit; cursor:pointer; justify-self:start }
+.pl-btn { white-space:normal }
+#sw { container:sw / inline-size; min-height:100vh }
+.top { position:sticky; top:0; z-index:5; display:flex; gap:var(--pl-space-2); align-items:center; padding:var(--pl-space-3) var(--pl-space-4);
+  background:var(--pl-color-bg); border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.runs { flex:1; min-width:0; max-width:460px; justify-content:space-between; text-align:left }
+.runs span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.top .actions { margin-left:auto; flex-wrap:nowrap }
+.pop { position:absolute; z-index:6; top:calc(100% + 4px); left:var(--pl-space-4); width:min(440px,calc(100% - 32px)); max-height:70vh;
+  overflow:auto; padding:var(--pl-space-3); display:grid; gap:var(--pl-space-3) }
+.pop.right { left:auto; right:var(--pl-space-4); width:220px; padding:4px; gap:0 }
+.pop h3 { font-size:var(--pl-font-size-2xs); color:var(--pl-color-fg-muted); font-weight:var(--pl-font-weight-medium); padding:0 var(--pl-space-2) }
+.pop .pl-menu__item { width:100%; text-align:left; white-space:normal; border:0; background:none; font:inherit; color:inherit; cursor:pointer }
+.pop .pl-menu__item--destructive { color:var(--pl-color-status-error) }
+.pop .pl-menu__item:hover,.pop .pl-menu__item[aria-current=true] { background:var(--pl-color-bg-hover) }
+.run { display:grid !important; grid-template-columns:auto minmax(0,1fr); gap:0 var(--pl-space-2) !important; align-items:center }
+.run > :last-child { grid-column:2 }
+.run b { font-weight:var(--pl-font-weight-medium); overflow-wrap:anywhere }
+.wrap { display:grid; grid-template-columns:minmax(0,1fr); align-items:start }
+.wrap.split { grid-template-columns:minmax(0,1fr) 380px }
+.main { padding:var(--pl-space-5) var(--pl-space-4) var(--pl-space-12); min-width:0 }
+.inner { width:100%; max-width:860px; margin:auto; display:grid; gap:var(--pl-space-5); grid-template-columns:minmax(0,1fr) }
+.head { display:grid; gap:var(--pl-space-2) }
+.head h1 { font-size:var(--pl-font-size-xl); line-height:1.3 }
+.said { display:flex; gap:var(--pl-space-2); align-items:baseline }
+.said .pl-dot { flex:none; align-self:center }
+.plain { list-style:none; padding:0 }
+.end { justify-content:flex-end }
+.facts { padding:var(--pl-space-2); margin-top:var(--pl-space-1); border-top:var(--pl-border-width) solid var(--pl-color-border) }
+.bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--pl-space-2) }
+.bar h2 { font-size:var(--pl-font-size-base) }
+.shiki, .shiki span { color:var(--shiki-dark) }
+[data-theme=light] :is(.shiki, .shiki span) { color:var(--shiki-light) }
+@media (prefers-color-scheme:light) { :root:not([data-theme]) :is(.shiki, .shiki span) { color:var(--shiki-light) } }
+.app { display:block; width:100%; height:min(72vh,760px); border:0; background:#fff; color-scheme:light }
+#sw:has(.files[data-full]) { position:relative; height:100vh; overflow:hidden }
+.files[data-full] { position:absolute; inset:0; z-index:20; display:grid; grid-template-rows:auto auto minmax(0,1fr); background:var(--pl-color-bg); border-radius:0 }
+.files[data-full] .app { height:100% }
+.files[data-full] > .small { display:none }
+.files > .small { padding:var(--pl-space-2) var(--pl-space-3) }
+.pl-callout { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+.pl-callout h2 { font-size:var(--pl-font-size-base) }
+.tried { padding-left:var(--pl-space-5); display:grid; gap:var(--pl-space-1) }
+.plan { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(210px,1fr); gap:var(--pl-space-3); overflow-x:auto; padding:2px }
+.step { display:grid; gap:var(--pl-space-2); align-content:start; min-width:0 }
+.step h3 { font-size:var(--pl-font-size-sm) }
+.step ol { list-style:none; padding:0; display:grid; gap:var(--pl-space-2) }
+.row { width:100%; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:2px var(--pl-space-2); align-items:center; text-align:left; font:inherit;
+  color:inherit; background:var(--pl-color-bg-raised); border:var(--pl-border-width) solid var(--pl-color-border); border-radius:var(--pl-radius);
+  padding:var(--pl-space-2) var(--pl-space-3) }
+button.row { cursor:pointer }
+button.row:hover { border-color:var(--pl-color-border-strong) }
+.row[aria-current=true] { border-color:var(--pl-color-accent) }
+.row b { font-weight:var(--pl-font-weight-medium); overflow-wrap:anywhere }
+.row .line { grid-column:2 / 4; overflow-wrap:anywhere }
+.dot-hollow { background:transparent !important; border:1.5px solid var(--pl-color-fg-muted) }
+.files { border:var(--pl-border-width) solid var(--pl-color-border); border-radius:var(--pl-radius); background:var(--pl-color-bg-raised); min-width:0 }
+.tabs { display:flex; overflow-x:auto; border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.tabs .pl-tab { white-space:nowrap; font-family:var(--pl-font-mono); font-size:var(--pl-font-size-xs) }
+.tabs [aria-selected=true] { color:var(--pl-color-fg); border-bottom-color:var(--pl-color-accent) }
+.files .bar { padding:var(--pl-space-2) var(--pl-space-3); border-bottom:var(--pl-border-width) solid var(--pl-color-border) }
+.body { padding:var(--pl-space-4); max-height:520px; overflow:auto; font-size:var(--pl-font-size-base) }
+.body pre, pre.error { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:var(--pl-font-size-xs)/1.6 var(--pl-font-mono) }
+.md { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
+.md h3 { font-size:var(--pl-font-size-lg) } .md h4 { font-size:var(--pl-font-size-base); margin:0 }
+.md ul,.md ol { padding-left:var(--pl-space-5) }
+details > summary { cursor:pointer; color:var(--pl-color-fg-muted) }
+details[open] > summary { margin-bottom:var(--pl-space-3) }
+.panel { position:sticky; top:57px; max-height:calc(100vh - 57px); overflow:auto; min-height:calc(100vh - 57px); padding:var(--pl-space-4);
+  display:grid; gap:var(--pl-space-4); align-content:start; grid-template-columns:minmax(0,1fr);
+  background:var(--pl-color-bg-raised); border-left:var(--pl-border-width) solid var(--pl-color-border) }
+.panel h2 { font-size:var(--pl-font-size-lg) }
+.panel h3 { font-size:var(--pl-font-size-xs); color:var(--pl-color-fg-muted); font-weight:var(--pl-font-weight-medium) }
+.panel section { display:grid; gap:var(--pl-space-2); grid-template-columns:minmax(0,1fr) }
+.prose { white-space:pre-wrap; overflow-wrap:anywhere }
+.history { list-style:none; padding:0; display:grid; gap:var(--pl-space-2) }
+.history li { border-left:2px solid var(--pl-color-border-strong); padding-left:var(--pl-space-2) }
+.back { display:none }
+textarea { resize:vertical }
+.pl-input,.pl-select { width:100% }
+#goal { font-size:var(--pl-font-size-base) }
+.field { display:grid; gap:var(--pl-space-1) }
+.field > label,.field > b { font-weight:var(--pl-font-weight-medium) }
+.check { display:flex; gap:var(--pl-space-2); align-items:center }
+.skel { height:52px }
+dialog { max-width:480px; width:95%; padding:var(--pl-space-5); color:inherit; background:var(--pl-color-bg-raised);
+  border:var(--pl-border-width) solid var(--pl-color-border-strong); border-radius:var(--pl-radius-lg) }
+dialog::backdrop { background:var(--pl-color-overlay) }
+@container sw (max-width:768px) {
+  .wrap.split { grid-template-columns:minmax(0,1fr) }
+  .wrap.split .main { display:none }
+  .panel { border-left:0; position:static; max-height:none }
+  .back { display:inline-flex; justify-self:start }
+  .plan { grid-auto-flow:row; grid-auto-columns:auto; overflow:visible }
+  .top { flex-wrap:wrap }
+  .runs { flex-basis:100%; max-width:none }
+  .wide { display:grid; width:100% }
+  .wide .pl-btn { width:100%; min-height:44px; justify-content:center; text-align:center }
+  .pop { left:var(--pl-space-2); width:calc(100% - 16px) }
+  .pop.right { right:var(--pl-space-2) }
+}
+@media (prefers-reduced-motion:reduce) { *,*::before { animation:none !important; transition:none !important } }
+</style>
+</head>
+<body>
+<p id="error" class="pl-callout pl-callout--error" role="alert" hidden></p>
+<div id="sw"></div>
+<div id="live" class="sr" role="status"></div>
+<dialog id="repeat"><form method="dialog" class="stack">
+<h2>Send this outside work again?</h2>
+<p>An earlier request may already have gone through. Check the other agent first, so the work isn't done twice.</p>
+<p class="prose small" id="receipts"></p>
+<div class="actions"><button class="pl-btn pl-btn--primary" value="verified">I checked, send it again</button><button class="pl-btn" value="cancel" autofocus>Cancel</button></div>
+</form></dialog>
+<script type="module">
+const $ = id => document.getElementById(id);
+const showError = err => { $('error').textContent = err?.message || ''; $('error').hidden = !err; };
+const kit = await import(base + '/_ds/plugin-kit.js').catch(err => { showError(Error('This view could not load. Reload the page.')); throw err; });
+kit.initPluginView();
+
+const path = '/api/plugins/swarms/runs';
+const ACTIVE = ['planning', 'running', 'reviewing'];
+const EXAMPLES = [
+  ['Welcome pack for a hiking club', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
+  ['Free seats on two buses', 'Two buses go to a spring hike. Red has 26 seats, 14 reservations and 3 cancellations. Blue has 30 seats, 22 reservations and 1 cancellation. Have one worker count each bus, then give the total free seats in one short answer.'],
+];
+let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
+let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
+
+/* ---------- words ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const list = names => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);
+const plural = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+const first = s => (String(s || '').replace(/[*`#]/g, '').trim().match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] || String(s || '')).slice(0, 220);
+const runTitle = r => r.title || (r.goal.split(/\n|(?<=[.!?])\s/)[0] || r.goal).slice(0, 90);
+const nameOf = key => { const s = run.rows[key]?.spec; return !s ? key : s.title || (s.files.length === 1 ? s.files[0] : s.id); };
+const names = keys => list(keys.map(nameOf));
+const when = at => { const d = new Date(at * 1000), t = d.toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+  return d.toDateString() === new Date().toDateString() ? 'today ' + t : d.toLocaleDateString([], { month:'short', day:'numeric' }) + ' ' + t; };
+const REASONS = {
+  too_long: 'It was too long', wrong_files: 'It returned the wrong files', empty: 'A file came back empty',
+  missing_text: 'Required text was missing', unreadable: "The reply couldn't be read", timeout: 'It took too long to answer',
+  model: "The model couldn't be reached", setup: "It couldn't start",
+};
+const btn = (label, act, style = '', data = '') => `<button type="button" class="pl-btn ${style && 'pl-btn--' + style}" data-act="${act}" ${data}>${esc(label)}</button>`;
+const dot = (tone, pulse) => `<span aria-hidden="true" class="pl-dot ${tone === 'hollow' ? 'dot-hollow' : tone ? 'pl-dot--' + tone : ''} ${pulse ? 'pl-dot--pulse' : ''}"></span>`;
+
+/** Prose from a model. Everything is escaped, and only links to this run's files are live. */
+/** Code shows plain at once. Colour follows when the highlighter is ready, and is kept for redraws. */
+const coloured = new Map();
+let highlighter;
+function code(text, lang) {
+  const key = lang + '\n' + text;
+  if (coloured.has(key)) return coloured.get(key) || `<pre>${esc(text)}</pre>`;
+  highlighter ??= import(base + '/plugins/swarms/highlight.js').catch(() => null);
+  highlighter.then(async mod => {
+    if (coloured.has(key)) return;
+    await new Promise(done => setTimeout(done));
+    if (coloured.size > 60) coloured.clear();
+    let html = null;
+    try { html = mod?.highlight(text, lang)?.replace(' tabindex="0"', '') || null; } catch { /* plain is fine */ }
+    coloured.set(key, html);
+    if (html) draw();
+  });
+  return `<pre>${esc(text)}</pre>`;
+}
+function markdown(text, files = {}) {
+  const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => { const f = href.replace(/^\.\//, '');
+      return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>` : `${label} (${href})`; });
+  const out = []; let items = [], tag = '', block = null, lang = '', para = [];
+  const flush = () => {
+    if (items.length) out.push(`<${tag}>${items.map(i => `<li>${i}</li>`).join('')}</${tag}>`);
+    if (para.length) out.push(`<p>${para.join('<br>')}</p>`);
+    items = []; para = [];
+  };
+  for (const line of String(text).split('\n')) {
+    if (/^\s*```/.test(line)) { if (block) { out.push(code(block.join('\n'), lang)); block = null; } else { flush(); block = []; lang = line.trim().slice(3).trim().toLowerCase(); } continue; }
+    if (block) { block.push(line); continue; }
+    const head = line.match(/^(#{1,6})\s+(.*)/), item = line.match(/^\s*(?:([-*+])|\d+[.)])\s+(.*)/);
+    if (head) { flush(); const h = head[1].length === 1 ? 'h3' : 'h4'; out.push(`<${h}>${inline(head[2])}</${h}>`); }
+    else if (item) { const next = item[1] ? 'ul' : 'ol'; if (para.length || (items.length && tag !== next)) flush(); tag = next;
+      items.push(inline(item[2]).replace(/^\[( |x)\] /i, (_, x) => x === ' ' ? '☐ ' : '☑ ')); }
+    else if (!line.trim()) flush();
+    else { if (items.length) flush(); para.push(inline(line)); }
+  }
+  if (block) out.push(code(block.join('\n'), lang));
+  flush();
+  return `<div class="md">${out.join('')}</div>`;
+}
+
+/* ---------- what each worker is doing ---------- */
+const editable = () => run && run.state !== 'cancelled' && (!run.owner || ACTIVE.includes(run.state));
+const eventsFor = key => run.events.filter(e => e.target === key);
+function rowState(key) {
+  const row = run.rows[key], s = row.spec, events = eventsFor(key);
+  const unmet = s.needs.filter(k => run.rows[k]?.state !== 'done');
+  const changed = events.some(e => e.action === 'directed' && e.revision === run.revision);
+  const making = s.files.length ? 'Writing ' + (s.files.length > 2 ? plural(s.files.length, 'file') : list(s.files)) : 'Working on the answer';
+  const redo = run.redone && row.feedback && !row.correcting && !row.repaired;
+  switch (row.state) {
+    case 'done': return ['success', 'Done', first(row.result.summary) || 'Done'];
+    case 'failed': return ['error', "Couldn't finish", (REASONS[row.kind] || "It couldn't finish") + '.'];
+    case 'cancelled': return ['', 'Stopped', 'Stopped'];
+    case 'repair': case 'repairing': return ['info', 'Being fixed', 'The lead is rewriting this part so it can succeed.', true];
+    case 'checking': return ['info', 'Working', 'Checking what other workers found', true];
+    case 'answering': return ['info', 'Working', `Getting an answer from ${nameOf(s.ask)}`, true];
+    case 'revising': return ['info', 'Working', 'Finishing with the answer it got', true];
+    case 'waiting': return ['info', 'Paused', run.state === 'blocked' ? 'Draft done and kept' : 'Draft done. Waiting for the others to finish theirs.'];
+    case 'asking': return ['info', 'Paused', `Waiting to ask ${nameOf(s.ask)} a question`];
+    case 'running': return ['info', 'Working', row.correcting && row.kind === 'too_long' ? 'Its files were too long. Shortening them.' :
+      row.correcting ? `${REASONS[row.kind] || 'Its reply was rejected'}. Fixing it.` : row.repaired ? making + ' with new instructions from the lead' :
+      redo ? "Redoing it with the reviewer's notes" : changed ? 'Redoing it with your change' : making, true];
+  }
+  if (unmet.length && run.state !== 'cancelled') return ['hollow', 'Waiting', unmet.length > 2 ?
+    `Waits for ${s.needs.length} parts · ${s.needs.length - unmet.length} ready` : 'Waits for ' + names(unmet)];
+  return run.state === 'cancelled' ? ['', 'Stopped', "Didn't start"] : ['hollow', 'Up next', run.state === 'blocked' ? "Hasn't started" : 'Starts when a worker is free'];
+}
+function steps() {
+  const depth = Object.create(null), level = (k, seen = []) => depth[k] ??= seen.includes(k) ? 0 :
+    Math.max(-1, ...[...run.rows[k].spec.needs, ...(run.rows[k].spec.ask ? [run.rows[k].spec.ask] : [])].filter(n => run.rows[n]).map(n => level(n, [...seen, k]))) + 1;
+  const cols = [];
+  for (const key of Object.keys(run.rows)) (cols[level(key)] ??= []).push(key);
+  return cols.filter(Boolean);
+}
+function rowHtml(name, [tone, word, line, pulse], key) {
+  const inside = `${dot(tone, pulse)}<b>${esc(name)}</b><span class="small">${word}</span><span class="small line">${esc(line)}</span>`;
+  return `<li>${key ? `<button type="button" class="row" id="row-${key}" data-act="worker" data-key="${key}" aria-current="${worker === key}">${inside}</button>` : `<div class="row">${inside}</div>`}</li>`;
+}
+function plan(heading = true) {
+  const total = Object.keys(run.rows).length;
+  const review = run.accepted_by ? ['', 'Overruled', 'You accepted the result as it is.'] : run.state === 'done' ? ['success', 'Done', 'Accepted'] : run.state === 'reviewing' ? ['info', 'Working', `Checking ${total > 1 ? `all ${total} parts together` : 'the result'}`, true] :
+    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
+  const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
+    <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
+  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() ? btn('Add a part', 'add', 'ghost') : ''}</div>
+    <div class="plan" data-scroll="plan">${cols}<section class="step"><div><h3>Review</h3><span class="small">Checks everything together</span></div><ol>${rowHtml('The reviewer', review)}</ol></section></div></section>`;
+}
+
+/* ---------- the result ---------- */
+function outputs() {
+  const files = Object.create(null), answers = [];
+  for (const [key, row] of Object.entries(run.rows)) {
+    const work = row.result || row.draft;
+    if (!work) continue;
+    for (const [name, text] of Object.entries(work.files)) files[name] = { text, key };
+    if (!Object.keys(work.files).length) answers.push([key, work.summary]);
+  }
+  return { files, answers };
+}
+function result() {
+  const { files, answers } = outputs(), all = Object.keys(files), done = run.state === 'done';
+  if (!all.length && !answers.length) return '';
+  // A website opens running. Anything else opens on its README.
+  if (!files[file]) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
+  const saved = run.artifacts[run.revision];
+  const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
+      (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
+    : btn(all.length ? 'Download finished files' : 'Download finished work', 'download');
+  const note = done ? '' : `<p class="small">Finished, but the reviewer hasn't accepted ${all.length === 1 || !all.length ? 'it' : 'them'} yet.</p>`;
+  const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file), app = /\.html?$/i.test(file);
+  const viewer = all.length ? `<div class="files" ${app && !source && full ? 'data-full' : ''}><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
+      `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(f)}</button>`).join('')}</div>
+    <div class="bar">${md || app ? `<div class="pl-segmented" role="group" aria-label="Show as">${[['Preview', false], ['Source', true]].map(([t, v]) =>
+      `<button type="button" class="pl-seg ${source === v ? 'pl-seg--active' : ''}" data-act="source" data-source="${v ? 1 : ''}" aria-pressed="${source === v}">${t}</button>`).join('')}</div>` :
+      `<span class="small">${texts[file].length.toLocaleString()} characters</span>`}
+      <div class="actions">${app && !source ? btn(full ? 'Exit full view' : 'Full view', 'full', 'ghost') : btn('Copy', 'copy', 'ghost')}${editable() ? btn('Change this file', 'worker', 'ghost', `data-key="${files[file].key}" data-focus="change"`) : ''}</div></div>
+    ${app && !source ? `<iframe class="app" id="app" title="${esc(runTitle(run))}, running" src="${esc(base + '/plugins/swarms/' + run.preview + file.split('/').map(encodeURIComponent).join('/'))}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups" allow="fullscreen"></iframe>
+    <p class="small">Runs on its own here. Anything you type into it is cleared when you leave.</p></div>` : `<div class="body" role="tabpanel" tabindex="0" aria-label="${esc(file)}" data-scroll="file-${esc(file)}">${md && !source ? markdown(texts[file], texts) : code(texts[file], file.split('.').pop().toLowerCase())}</div></div>`}` : '';
+  // The last step holds the final answer. Earlier answers are its ingredients.
+  const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k));
+  // An accepted answer is the reviewer's synthesis, the same text the download contains.
+  const shown = done && !run.accepted_by ? [['', run.summary]] : done && final.length ? final : answers;
+  const prose = !all.length ? shown.map(([k, text]) => `<div class="files"><div class="body">${shown.length > 1 ? `<h3>${esc(nameOf(k))}</h3>` : ''}${markdown(text)}</div></div>`).join('') : '';
+  return `<section class="stack"><div class="bar end">${done ? '<h2 class="sr">The result</h2>' : ''}<div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
+}
+
+/* ---------- when it stops ---------- */
+function tried(key) {
+  const lines = [];
+  for (const e of eventsFor(key)) {
+    if (e.error) lines.push(e.phase === 'repair' ? "The lead's new instructions didn't work out." : `${REASONS[e.kind] || "It didn't pass"}. ${e.kind === 'too_long' ? e.error : ''}`);
+    if (e.action === 'repaired') lines.push('The lead changed the instructions: ' + (e.note || 'narrower scope') + (e.parts.length > 1 ? ` It is now ${e.parts.length} parts.` : ''));
+    if (e.action === 'directed') lines.push(`You said: “${e.note}”`);
+  }
+  // The same rejection in a row is one fact with a count.
+  return lines.reduce((out, line) => { const last = out.at(-1); if (last?.line === line) last.n++; else out.push({ line, n: 1 }); return out; }, [])
+    .map(({ line, n }) => n > 1 ? `${line} (${n} times)` : line);
+}
+const noteBox = (label, hint, id = 'note') => `<div class="field"><label for="${id}">${esc(label)}</label><textarea class="pl-input pl-textarea" id="${id}" rows="3" maxlength="4000" placeholder="${esc(hint)}"></textarea></div>`;
+function callout(tone, title, body, buttons = '') {
+  return `<section class="pl-callout pl-callout--${tone}" id="callout" tabindex="-1"><h2>${esc(title)}</h2>${body}${buttons && `<div class="actions wide">${buttons}</div>`}</section>`;
+}
+function blocked() {
+  const { kind, message } = run.problem, keys = (run.problem.parts || []).filter(k => run.rows[k]);
+  const kept = Object.keys(run.rows).filter(k => run.rows[k].state === 'done' && !keys.includes(k));
+  const safe = kept.length ? `<p class="muted">${esc(names(kept))} ${kept.length > 1 ? 'are' : 'is'} done and stay${kept.length > 1 ? '' : 's'}.</p>` : '';
+  const complete = Object.values(run.rows).every(r => r.state === 'done');
+  const error = `<details data-key="error"><summary>Show the full error</summary><pre class="error">${esc(message || run.summary)}</pre></details>`;
+  if (kind === 'planning') return callout('error', "The lead couldn't make a plan", `<p>It tried and didn't return a plan the swarm can use. Trying again asks for a fresh plan. A shorter or clearer goal often helps.</p>${error}`,
+    btn('Change the goal', 'again', 'primary') + btn('Ask for a new plan', 'retry'));
+  if (kind === 'attempts') {
+    const need = suggested();
+    const text = `<p>It used ${run.used} of the ${run.budget} it was allowed${keys.length ? `, and ${esc(names(keys))} still need${keys.length > 1 ? '' : 's'} work` : ''}. It can continue from here.</p>${safe}`;
+    return need <= run.budget ? callout('warning', 'This swarm ran out of attempts', text.replace(' It can continue from here.', ' Start again with a smaller goal or more attempts.'), btn('Start again', 'again', 'primary'))
+      : callout('warning', 'This swarm ran out of attempts', text, btn(`Allow ${need - run.budget} more and continue`, 'extend', 'primary', `data-budget="${need}"`));
+  }
+  if (kind === 'temporary') {
+    if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn(confirming === 'accept' ? 'Press again to accept it unreviewed' : 'Accept it without a review', 'accept'));
+    return callout('error', `${names(keys)} couldn't finish`, keys.every(k => REASONS[run.rows[k].kind]) ? `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind]))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`
+      : `<p class="prose">${esc([...new Set(keys.map(k => run.rows[k].error))].join('\n'))}</p>${safe}`,
+      btn(more([], 'Try again'), 'retry', 'primary'));
+  }
+  if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
+    `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
+     <details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>${noteBox('What should change?', 'For example: Keep the search box, but drop the import feature.')}`,
+    confirming === 'accept' ? '<span>Use it even though the reviewer objected?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn(more(keys, 'Send and redo'), 'direct', 'primary') + btn('Accept it as it is', 'accept'));
+  return callout('warning', `${names(keys)} need${keys.length > 1 ? '' : 's'} your direction`, `<p>The swarm already tried to fix this itself. Doing the same again won't help.</p>
+    ${keys.map(k => { const t = tried(k); return `<div>${keys.length > 1 ? `<b>${esc(nameOf(k))}</b>` : ''}<ul class="tried">${t.slice(-6).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`; }).join('')}
+    ${safe}${noteBox('What should it do differently?', 'For example: Leave out the settings screen and keep the styling simple.')}`, btn(more(keys, 'Send and continue'), 'direct', 'primary') + (keys.length === 1 ? btn('Edit its instructions', 'edit', 'ghost', `data-key="${keys[0]}"`) : ''));
+}
+/** Attempts to finish: each affected part, one fix each, and the reviews. */
+function suggested(keys = []) {
+  const affected = new Set([...keys, ...run.failed_assignments, ...Object.keys(run.rows).filter(k => run.rows[k].state !== 'done')].filter(k => run.rows[k]).flatMap(dependents));
+  return Math.min(64, run.used + Math.max(3, affected.size * (run.peer_checks ? 3 : 2) + 2));
+}
+/** A change can need more than is left. Say so on its button, and send the new limit with it. */
+const more = (keys, label) => suggested(keys) > run.budget ? `${label} (allows ${suggested(keys) - run.budget} more attempts)` : label;
+const allow = keys => suggested(keys) > run.budget ? { budget: suggested(keys) } : {};
+
+/* ---------- pages ---------- */
+function topBar() {
+  const group = r => ACTIVE.includes(r.state) ? 'Working' : r.state === 'blocked' && !r.owner ? 'Needs you' : 'Earlier';
+  const meta = r => ({ planning: 'planning', running: `${r.done ?? 0} of ${r.total} parts done`, reviewing: 'in review', done: 'ready · ' + when(r.updated), blocked: 'stopped · ' + when(r.updated), cancelled: 'stopped by you · ' + when(r.updated) }[r.state]) + (r.owner ? ' · from ' + r.owner.replace(/^[a-z_]*board:/, 'board card ') : '');
+  const tone = r => ACTIVE.includes(r.state) ? 'info' : { done: 'success', blocked: 'warning' }[r.state] || '';
+  const groups = ['Needs you', 'Working', 'Earlier'].map(g => [g, runs.filter(r => group(r) === g)]).filter(([, rs]) => rs.length);
+  return `<nav class="top" aria-label="Swarms">${runs.length ? `<button type="button" class="pl-btn runs" id="b-runs" data-act="pop" data-pop="runs" aria-expanded="${pop === 'runs'}"><span><span class="muted">Runs · </span>${esc(run ? runTitle(run) : 'New swarm')}</span><span aria-hidden="true">▾</span></button>` : ''}
+    <div class="actions">${selected ? btn('New swarm', 'new') : ''}${run && selected ? `<button type="button" class="pl-btn pl-btn--ghost" id="b-more" data-act="pop" data-pop="more" aria-expanded="${pop === 'more'}">More</button>` : ''}</div>
+    <div class="pl-menu pop" ${pop === 'runs' ? '' : 'hidden'}>${runs.length > 6 ? '<input class="pl-input" id="find" type="search" placeholder="Find a run" aria-label="Find a run">' : ''}
+      ${groups.map(([g, rs]) => `<div role="group" aria-label="${g}"><h3>${g}</h3>${rs.map(r => `<button type="button" class="pl-menu__item run" data-act="run" data-id="${r.id}" data-find="${esc((runTitle(r) + ' ' + r.goal).toLowerCase())}" aria-current="${r.id === selected}">${dot(tone(r))}<b>${esc(runTitle(r))}</b><span class="small">${esc(meta(r))}</span></button>`).join('')}</div>`).join('')}
+      <p class="small">Runs are kept for 30 days after their last change.</p></div>
+    <div class="pl-menu pop right" ${pop === 'more' ? '' : 'hidden'}>${run ? `${ACTIVE.includes(run.state) || (run.state === 'blocked' && !run.owner) ? `<button type="button" class="pl-menu__item pl-menu__item--destructive" data-act="cancel">${confirming === 'cancel' ? 'Stop for good? Press again' : 'Stop swarm'}</button>` : ''}
+      ${editable() && run.state === 'done' ? '<button type="button" class="pl-menu__item" data-act="review-note">Change the result</button>' : ''}
+      <button type="button" class="pl-menu__item" data-act="again">Start a new one from this</button>${window.parent !== window ? '<button type="button" class="pl-menu__item" data-act="details">Run details</button>' : ''}<button type="button" class="pl-menu__item" data-act="copy-id">Copy run ID</button>
+      <p class="small facts">${run.used} of ${run.budget} attempts used${usage ? '<br>' + esc(usage) : ''}</p>` : ''}</div></nav>`;
+}
+function newPage() {
+  const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
+  const p = prefill || {};
+  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want made?</label></h1>
+    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: a welcome pack for our hiking club, with a greeting, a packing list and an index page.">${esc(p.goal || '')}</textarea>
+    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write new text and files. They can't see your project or run code.</p></div>
+    <div class="actions" role="group" aria-label="Examples" ${runs.length ? 'hidden' : ''}>${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
+    <details data-key="options"><summary>Options</summary><div class="stack">
+      <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="worker_model">Workers</label><select class="pl-select" id="worker_model">${opt('Default for workers', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="concurrency">Work at the same time</label><select class="pl-select" id="concurrency">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}" ${n === (p.concurrency || 3) ? 'selected' : ''}>${plural(n, 'worker')}</option>`).join('')}</select></div>
+      <div class="field"><label for="budget">Attempts allowed</label><input class="pl-input" id="budget" type="number" min="3" max="64" required value="${p.budget || 24}" aria-describedby="budget-hint">
+        <p class="small" id="budget-hint">Planning, each worker, each fix and the review use one each. If it runs out, you can allow more.</p></div>
+      <div class="field"><label class="check"><input type="checkbox" id="peer_checks" ${p.peer_checks ? 'checked' : ''}> Let workers check each other's findings</label>
+        <p class="small">Useful when parts share facts, like two counts that must add up. Adds up to one attempt per worker.</p></div></div></details>
+    <div class="actions wide"><button class="pl-btn pl-btn--primary">Start</button>${runs.length ? btn('Cancel', 'cancel-new', 'ghost') : ''}</div></form></main>`;
+}
+function status() {
+  const rows = Object.values(run.rows), total = rows.length, done = rows.filter(r => r.state === 'done').length;
+  const fixing = rows.filter(r => ['repair', 'repairing'].includes(r.state) || (r.correcting && r.state !== 'done' && r.state !== 'failed')).length;
+  const board = run.owner.replace(/^[a-z_]*board:/, 'board card ');
+  return { planning: ['info', 'The lead is making a plan', true], reviewing: ['info', total > 1 ? `The reviewer is checking all ${total} parts together` : 'The reviewer is checking the result', true],
+    running: ['info', `Working · ${done} of ${total} parts done${fixing ? ` · fixing ${fixing > 1 ? fixing + ' parts' : 'one part'}` : ''}`, true],
+    done: ['success', `Ready · ${run.accepted_by ? 'you accepted it' : 'checked by the reviewer'} · ${when(run.updated)}`],
+    blocked: run.owner ? ['', `Stopped · ${board} decides what happens next`] : ['warning', 'Stopped · needs you'], cancelled: ['', 'You stopped this swarm. Nothing more will run.'] }[run.state];
+}
+function page() {
+  const [tone, line, pulse] = status(), total = Object.keys(run.rows).length, active = ACTIVE.includes(run.state);
+  const lastChange = run.events.findLast(e => e.revision === run.revision && ['directed', 'redoing'].includes(e.action));
+  let body = '';
+  if (run.owner && !active) body += callout('info', 'This belongs to ' + run.owner.replace(/^[a-z_]*board:/, 'board card '), '<p>Accept it or send it back on the board. Sending it back starts a fresh swarm.</p>');
+  if (run.state === 'planning') body += `<section class="stack" aria-busy="true"><ol class="plain">${rowHtml('The lead', ['info', 'Working', 'Reading your request and splitting it into parts', true])}</ol><div class="pl-skel skel"></div><div class="pl-skel skel"></div></section>`;
+  if (run.state === 'blocked' && !run.owner) body += blocked();
+  if (active && lastChange) body += callout('info', lastChange.action === 'redoing' ? `The reviewer sent ${names(lastChange.parts)} back` : 'Working on your change',
+    `<p>${esc(lastChange.action === 'redoing' ? 'It is being redone with these notes: ' : 'You asked: ')}“${esc(lastChange.note)}”</p>`);
+  if (run.state === 'done') {
+    body += result();
+    body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>
+      <details data-key="review" ${run.accepted_by || Object.keys(outputs().files).length ? '' : 'hidden'}><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
+    body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
+  } else if (total) {
+    body += plan();
+    const { files } = outputs(), n = Object.keys(files).length, so = result();
+    if (so) body += `<details data-key="sofar"><summary>${n ? 'Files' : 'Work'} so far${n ? ` · ${n}` : ''} · not reviewed</summary>${so}</details>`;
+  }
+  return `${topBar()}<div class="wrap ${worker || mode === 'add' ? 'split' : ''}"><main class="main"><div class="inner"><header class="head">
+      <h1 id="title" tabindex="-1">${esc(runTitle(run))}</h1><p class="said muted">${dot(tone, pulse)}<span>${esc(line)}</span></p>
+      ${run.goal.trim() === runTitle(run) ? '' : `<details data-key="request"><summary>Your request</summary><p class="prose">${esc(run.goal)}</p></details>`}</header>
+    ${body}
+    </div></main>${mode === 'add' ? form() : worker && run.rows[worker] ? mode === 'edit' ? form(worker) : panel(worker) : ''}</div>`;
+}
+
+/* ---------- one worker ---------- */
+function dependents(key) {
+  const out = new Set([key]);
+  for (let grew = true; grew;) { grew = false; for (const [k, r] of Object.entries(run.rows)) if (!out.has(k) && [...r.spec.needs, r.spec.ask].some(n => out.has(n))) { out.add(k); grew = true; } }
+  return [...out];
+}
+function impact(key) { const keys = dependents(key); return `${names(keys)} will redo ${keys.length > 1 ? 'their' : 'its'} work. Then the reviewer checks again.`; }
+function panel(key) {
+  const row = run.rows[key], s = row.spec, [tone, word, line, pulse] = rowState(key), work = row.result || row.draft;
+  const users = Object.keys(run.rows).filter(k => [...run.rows[k].spec.needs, run.rows[k].spec.ask].includes(key));
+  const seen = new Map(); let n = 0;
+  for (const e of eventsFor(key)) if (e.task_id) { if (e.phase !== 'repair') n++; seen.set(e, e.phase === 'repair' ? 'The lead' : 'Try ' + n); }
+  const history = run.events.filter(e => seen.has(e) || (e.target === key && ['repaired', 'directed'].includes(e.action))).reverse().map(e => {
+    if (e.action === 'repaired') return `<b>The lead changed this part.</b> ${esc(e.note)}`;
+    if (e.action === 'directed') return `<b>You said:</b> “${esc(e.note)}”`;
+    const state = { running: 'working now', finished: 'done', superseded: 'replaced by a later change', cancelled: 'stopped' }[e.state];
+    return `<b>${seen.get(e)}</b> · ${state || esc((REASONS[e.kind] || "didn't pass").toLowerCase()) + (e.error ? `<br><span class="small">${esc(e.error)}</span>` : '')}`;
+  });
+  const section = (title, body) => `<section><h3>${title}</h3>${body}</section>`;
+  const can = editable();
+  return `<aside class="panel" aria-labelledby="pname" data-scroll="panel">${btn('Back to the swarm', 'close', 'ghost', 'data-back').replace('class="', 'class="back ')}
+    <div class="bar"><h2 id="pname" tabindex="-1">${esc(nameOf(key))}</h2>${btn('Close', 'close', 'ghost')}</div>
+    <p class="actions">${dot(tone, pulse)}<span>${word}</span></p><p class="muted">${esc(line)}</p>
+    ${can ? `<section>${noteBox(`Tell ${nameOf(key)} what to change`, 'For example: Use metric units.', 'change')}<p class="small">${esc(impact(key))}</p><div class="actions wide">${btn(more([key], 'Send change'), 'steer', 'primary')}</div></section>` : ''}
+    ${work ? section(row.result ? 'What it delivered' : 'Its draft', `<div>${markdown(work.summary)}</div><div class="actions">${Object.keys(work.files).map(f => `<button type="button" class="pl-chip" data-act="file" data-file="${esc(f)}">${esc(f)}</button>`).join('')}</div>`) : ''}
+    ${row.error ? section('What went wrong', `<p class="prose">${esc(row.error)}</p>`) : ''}
+    ${s.delegate ? section('Handed off to', esc(s.delegate)) : ''}
+    ${row.question ? section(`Question for ${esc(nameOf(s.ask))}`, `<p class="prose">“${esc(row.question)}”</p><p class="prose">${row.reply ? 'Reply: “' + esc(row.reply) + '”' : 'Waiting for a reply.'}</p>`) : ''}
+    ${row.draft?.finding ? section('Finding it shared', `<p class="prose">${esc(row.draft.finding.claim)}</p><p class="prose muted">${esc(row.draft.finding.evidence)}</p>`) : ''}
+    ${row.check_note ? section('What it checked', `<p class="prose">${esc(row.check_note)}</p>`) : ''}
+    <section><details data-key="instructions-${key}"><summary>Its instructions</summary><p class="prose">${esc(s.prompt)}</p>${s.requires.length ? `<p class="small">Must include: ${esc(s.requires.join(' · '))}</p>` : ''}</details></section>
+    ${history.length ? section('What happened', `<ol class="history">${history.map(h => `<li>${h}</li>`).join('')}</ol>`) : ''}
+    ${can ? `<div class="actions">${btn('Edit instructions', 'edit', '', `data-key="${key}"`)}${Object.keys(run.rows).length > 1 ? users.length ? `<span class="small">${esc(names(users))} need${users.length > 1 ? '' : 's'} this part, so it can't be removed.</span>` : btn('Remove from the plan', 'remove', 'ghost') : ''}</div>` : ''}</aside>`;
+}
+function form(key) {
+  const s = key ? run.rows[key].spec : { prompt: '', needs: [], files: [], requires: [], title: '' };
+  const blockedBy = key ? dependents(key) : [], others = Object.keys(run.rows).filter(k => k !== key);
+  return `<aside class="panel" aria-labelledby="pname" data-scroll="form"><div class="bar"><h2 id="pname" tabindex="-1">${key ? 'Edit ' + esc(nameOf(key)) : 'Add a part'}</h2></div>
+    <form class="stack" id="edit"><div class="field"><label for="f-title">Name</label><input class="pl-input" id="f-title" maxlength="80" required value="${esc(key ? nameOf(key) : '')}" placeholder="Sign-up sheet"></div>
+    <div class="field"><label for="f-prompt">Instructions</label><textarea class="pl-input pl-textarea" id="f-prompt" rows="9" maxlength="6000" required>${esc(s.prompt)}</textarea></div>
+    ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" id="need-${k}" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
+    <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
+    <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
+    ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
+    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${more(key ? [key] : [], key ? 'Save and redo' : 'Add part')}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
+}
+
+/* ---------- drawing ---------- */
+let drawn = '';
+function draw(focus) {
+  const html = !loaded ? '' : selected && run ? page() : selected ? topBar() : newPage();
+  if (html !== drawn) {
+    const root = $('sw'), keep = {}, open = new Set(), closed = new Set(), scroll = {};
+    for (const el of root.querySelectorAll('input[id],textarea[id],select[id]')) keep[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    for (const el of root.querySelectorAll('details[data-key]')) (el.open ? open : closed).add(el.dataset.key);
+    for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
+    const active = document.activeElement, id = active?.id, act = active?.dataset?.act, range = active?.selectionStart != null && [active.selectionStart, active.selectionEnd];
+    const same = draw.key === [selected, worker, mode].join();
+    drawn = html;
+    // Patching keeps a running app alive while the text around it updates.
+    if (same && $('app')) { const next = root.cloneNode(false); next.innerHTML = html; patch(root, next); } else root.innerHTML = html;
+    if (same) {
+      for (const [k, v] of Object.entries(keep)) { const el = $(k); if (el) el.type === 'checkbox' ? el.checked = v : el.value = v; }
+    }
+    for (const el of root.querySelectorAll('details[data-key]')) if (open.has(el.dataset.key)) el.open = true;
+    for (const el of root.querySelectorAll('[data-scroll]')) if (scroll[el.dataset.scroll]) [el.scrollTop, el.scrollLeft] = scroll[el.dataset.scroll];
+    const back = (id && $(id)) || (act && root.querySelector(`[data-act="${act}"]`));
+    if (back && active !== document.body && !focus) { back.focus({ preventScroll: true }); if (range && back.setSelectionRange) try { back.setSelectionRange(...range); } catch { /* number inputs */ } }
+    draw.key = [selected, worker, mode].join();
+  }
+  if (focus) $(focus)?.focus();
+  const say = run && selected ? `${runTitle(run)}: ${status()[1]}` : '';
+  if (say !== announced) { announced = say; $('live').textContent = say; }
+}
+/** Make `now` match `next` and touch only what differs. */
+function patch(now, next) {
+  const old = [...now.childNodes], want = [...next.childNodes];
+  want.forEach((b, i) => {
+    const a = old[i];
+    if (!a) return now.append(b);
+    if (a.isEqualNode(b)) return;
+    if (a.nodeName !== b.nodeName || a.nodeType !== 1) return a.replaceWith(b);
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    patch(a, b);
+  });
+  old.slice(want.length).forEach(n => n.remove());
+}
+/* ---------- server ---------- */
+async function request(url, data) {
+  const res = await kit.apiFetch(url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = body.detail, err = Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || 'The server did not answer. Try again in a moment.');
+    if (res.status === 409) err.attempts = detail?.attempts;
+    throw err;
+  }
+  return body;
+}
+async function refresh(focus) {
+  const stamp = ++sequence, got = await request(path);
+  if (stamp !== sequence) return;
+  runs = got.runs;
+  if (selected === null) selected = (runs.find(r => r.state === 'blocked' && !r.owner && Date.now() / 1000 - r.updated < 86400) || runs[0])?.id || '';
+  const brief = runs.find(r => r.id === selected);
+  if (selected && !brief) { selected = runs[0]?.id || ''; run = null; }
+  if (selected && (run?.id !== selected || run.updated !== brief?.updated)) {
+    const next = await request(path + '/' + selected);
+    if (stamp !== sequence) return;
+    if (run?.id !== next.id) usage = '';
+    run = next;
+    if (worker && !run.rows[worker]) { worker = null; mode = 'view'; }
+    measure(next);
+  }
+  loaded = true;
+  draw(focus);
+}
+/** Turn costs, once. Ledger edge costs describe the same work. The ledger is optional. */
+function measure(of) {
+  request('/api/runs/' + of.id).then(({ turns }) => {
+    if (run !== of || !turns?.length) return;
+    const priced = turns.every(t => typeof t.cost_usd === 'number');
+    usage = [turns.reduce((n, t) => n + (t.total_tokens || 0), 0).toLocaleString() + ' tokens', priced && '$' + turns.reduce((n, t) => n + t.cost_usd, 0).toFixed(2),
+      [...new Set(turns.map(t => t.model).filter(Boolean))].join(', ')].filter(Boolean).join(' · ');
+    draw();
+  }).catch(() => {});
+}
+async function send(data, creating, focus = 'title') {
+  if (sending) return false;
+  sending = true; showError();
+  try {
+    const url = creating ? path : `${path}/${run.id}/change`, command = creating ? data : { ...data, revision: run.revision };
+    let res;
+    try { res = await request(url, command); } catch (err) {
+      if (!err.attempts?.length) throw err;
+      const dialog = $('repeat');
+      $('receipts').textContent = err.attempts.map(e => [run.rows[e.target] ? nameOf(e.target) : e.target, e.peer_task_id || e.task_id].filter(Boolean).join(' · ')).join('\n');
+      dialog.returnValue = ''; dialog.showModal();
+      await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+      if (dialog.returnValue !== 'verified') return false;
+      res = await request(url, { ...command, confirm_attempts: err.attempts.map(e => e.task_id) });
+    }
+    if (creating) prefill = null;
+    selected = res.id; run = null; worker = null; mode = 'view'; pop = ''; confirming = '';
+    await refresh(focus);
+    return true;
+  } catch (err) { showError(err); scrollTo(0, 0); return false; } finally { sending = false; }
+}
+async function download() {
+  const name = (runTitle(run).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || run.id) + '.zip';
+  const res = await kit.apiFetch(`${path}/${run.id}/files?revision=${run.revision}${run.state === 'done' ? '' : '&unreviewed=true'}`);
+  if (!res.ok) throw Error('This changed while you were looking at it. Try again.');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+async function copy(text, button, label) {
+  await navigator.clipboard.writeText(text);
+  button.textContent = 'Copied'; $('live').textContent = 'Copied';
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
+/** A direction is required, so an empty box points at itself instead of repeating the work. */
+function note(id) {
+  const box = $(id), text = box.value.trim();
+  if (!text) { box.setCustomValidity('Say what should change.'); box.reportValidity(); box.oninput = () => box.setCustomValidity(''); }
+  return text;
+}
+
+/* ---------- actions ---------- */
+const show = (focus) => { drawn = ''; draw(focus); };
+/** Ends or overrides the run, so it takes a second press in the same place. */
+const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; return act(); } confirming = what; draw(); };
+const actions = {
+  pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
+  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; full = false; pop = ''; await refresh('title'); },
+  new: () => { prefill = null; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks }; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
+  example: d => { $('goal').value = EXAMPLES[d.i][1]; $('goal').focus(); },
+  worker: d => { worker = d.key; mode = 'view'; draw(d.focus || 'pname'); },
+  close: () => { const key = worker; worker = null; mode = 'view'; draw(key ? 'row-' + key : 'title'); },
+  add: () => { worker = null; mode = 'add'; draw('f-title'); },
+  edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
+  'cancel-edit': () => { mode = 'view'; draw('pname'); },
+  file: d => { file = d.file; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
+  source: d => { source = !!d.source; full = false; draw(); },
+  full: () => { full = !full; if (full) scrollTo(0, 0); draw(); $('sw').querySelector('[data-act=full]')?.focus(); },
+  copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
+  'copy-id': (d, b) => copy(run.id, b, 'Copy run ID'),
+  details: () => parent.postMessage({ type: 'protoagent:run:open', run_id: run.id }, location.origin),
+  download,
+  save: async () => { await request(`${path}/${run.id}/artifact?revision=${run.revision}`, {}); run = null; await refresh(); },
+  retry: () => send({ action: 'retry', ...(Object.keys(run.rows).length ? allow([]) : {}) }),
+  review: () => send({ action: 'review' }),
+  accept: () => confirm2('accept', () => send({ action: 'accept' })),
+  cancel: () => confirm2('cancel', () => send({ action: 'cancel' })),
+  unconfirm: () => { confirming = ''; draw(); },
+  extend: d => send({ action: 'extend', budget: Number(d.budget) }),
+  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]) }); },
+  'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
+  steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text, ...allow([worker]) }); },
+  remove: () => send({ action: 'remove', target: worker, ...allow([]) }),
+};
+$('sw').addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]');
+  if (confirming && !['accept', 'cancel', 'unconfirm'].includes(b?.dataset.act)) { confirming = ''; if (!b) draw(); }
+  if (pop && !['pop', 'cancel'].includes(b?.dataset.act) && !(e.target.closest('.pop') && !b)) { pop = ''; if (!b || !['copy-id'].includes(b.dataset.act)) draw(); }
+  if (!b) return;
+  showError();
+  try { await actions[b.dataset.act](b.dataset, b); } catch (err) { showError(err); }
+});
+$('sw').addEventListener('input', e => {
+  if (e.target.id !== 'find') return;
+  const q = e.target.value.trim().toLowerCase();
+  for (const el of $('sw').querySelectorAll('.run')) el.hidden = !el.dataset.find.includes(q);
+  for (const el of $('sw').querySelectorAll('.pop [role=group]')) el.hidden = !el.querySelector('.run:not([hidden])');
+});
+$('sw').addEventListener('submit', e => {
+  e.preventDefault();
+  const value = id => $(id)?.value.trim() || '', lines = id => value(id).split('\n').map(s => s.trim()).filter(Boolean);
+  if (e.target.id === 'create') return send({ goal: value('goal'), lead_model: value('lead_model'), worker_model: value('worker_model'),
+    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked }, true);
+  const old = mode === 'edit' ? worker : null, title = value('f-title');
+  let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
+  if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
+  send({ action: old ? 'replace' : 'add', ...(old ? { target: old, ...allow([old]) } : allow([])), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'),
+    needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
+});
+addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'goal') return e.target.form.requestSubmit();
+  if ($('repeat').open) return;
+  if (e.key === 'Escape') {
+    if (full) return actions.full();
+    if (pop) { const from = 'b-' + pop; pop = ''; draw(from); }
+    else if (mode === 'edit') actions['cancel-edit']();
+    else if (worker || mode === 'add') actions.close();
+    return;
+  }
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (step && e.target.getAttribute?.('role') === 'tab') {
+    const tabs = [...$('sw').querySelectorAll('[role=tab]')], next = tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length];
+    e.preventDefault(); actions.file({ file: next.dataset.file });
+  }
+});
+
+request('/api/config/models/available').then(({ options }) => { models = options; if (loaded && !selected) draw(); }).catch(() => {});
+refresh().catch(showError);
+setInterval(() => { if (!document.hidden && !sending && !pop) refresh().catch(showError); }, 2000);
+</script>
+</body></html>

@@ -92,7 +92,7 @@
       "label": "Automate work",
       "nav_label": "Automate",
       "landing": "guides/automate-work.md",
-      "intro": "Teach reusable procedures, schedule work, and delegate tasks. Choose the smallest mechanism that fits:\n\n| What you need | Start here |\n| --- | --- |\n| Instructions for a recurring task, chosen by you or the agent | [Skill](/tutorials/first-skill) |\n| Run at a time or on a calendar cadence | [Schedule](/guides/scheduler) |\n| React when an external condition changes | [Watch](/guides/watches) |\n| Keep working until a completion check passes | [Goal](/guides/goal-mode) |\n| Run a saved sequence of specialist steps | [Workflow](/guides/workflows) |\n| Give a focused task to a local specialist | [Subagent](/guides/subagents) |\n| Use another agent or coding CLI | [Delegate](/guides/delegates) |\n\nVerify one small task before making it recurring or expanding to multiple agents. The individual guides explain permissions, stopping conditions, and where results appear.\n\nFor coding work, [connect and test a coding delegate](/guides/coding-agents), then [build a first feature](/guides/build-with-a-coding-agent). Use [coding verification](/guides/coder) when you need a completion check, and [portfolio coordination](/guides/portfolio) only when managing multiple project boards. Plugin authors can [react to lifecycle events](/guides/lifecycle-events).",
+      "intro": "Teach reusable procedures, schedule work, and delegate tasks. Choose the smallest mechanism that fits:\n\n| What you need | Start here |\n| --- | --- |\n| Instructions for a recurring task, chosen by you or the agent | [Skill](/tutorials/first-skill) |\n| Run at a time or on a calendar cadence | [Schedule](/guides/scheduler) |\n| React when an external condition changes | [Watch](/guides/watches) |\n| Keep working until a completion check passes | [Goal](/guides/goal-mode) |\n| Run a saved sequence of specialist steps | [Workflow](/guides/workflows) |\n| Split a goal across workers and revise assignments as they run | [Swarm](/guides/swarms) |\n| Give a focused task to a local specialist | [Subagent](/guides/subagents) |\n| Use another agent or coding CLI | [Delegate](/guides/delegates) |\n\nVerify one small task before making it recurring or expanding to multiple agents. The individual guides explain permissions, stopping conditions, and where results appear.\n\nFor coding work, [connect and test a coding delegate](/guides/coding-agents), then [build a first feature](/guides/build-with-a-coding-agent). Use [coding verification](/guides/coder) when you need a completion check, and [portfolio coordination](/guides/portfolio) only when managing multiple project boards. Plugin authors can [react to lifecycle events](/guides/lifecycle-events).",
       "groups": [
         {
           "label": "Learn with an example",
@@ -118,6 +118,7 @@
             "guides/coding-agents.md",
             "guides/rooms.md",
             "guides/subagents.md",
+            "guides/swarms.md",
             "guides/workflows.md",
             "reference/workflow-tool-receipts.md",
             "guides/coder.md",
@@ -272,6 +273,7 @@
           "pages": [
             "reference/operator-api.md",
             "reference/automation.md",
+            "reference/swarms.md",
             "reference/a2a-endpoints.md",
             "reference/a2a-conformance.md",
             "reference/agent-card.md",
@@ -453,6 +455,10 @@
     },
     "guides/subagents.md": {
       "title": "Configure subagents",
+      "status": "current"
+    },
+    "guides/swarms.md": {
+      "title": "Start and steer a swarm",
       "status": "current"
     },
     "reference/workflow-tool-receipts.md": {
@@ -681,6 +687,10 @@
     },
     "reference/automation.md": {
       "title": "Automation APIs and integration",
+      "status": "current"
+    },
+    "reference/swarms.md": {
+      "title": "Swarms API and limits",
       "status": "current"
     },
     "reference/operator-api.md": {

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 import logging
 import os
 import uuid
@@ -40,26 +40,31 @@ _DEFAULT_BATCH_JOIN_TIMEOUT_S = 900.0
 _RESUME_CONNECT_DELAYS_S = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0, 2.0)
 _TERMINAL_STATUSES = ("completed", "failed", "canceled")
 
-# The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
-# — set by ``_run_work`` so code deep inside the work (an A2A delegate adapter) can record
-# what the peer called the request without the job id being threaded through it (#5053).
-_CURRENT_WORK_JOB: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
-    "protoagent_background_work_job", default=None
-)
+# The owner of this operation persists the handle in its existing checkpoint.
+_PEER_RECORDER = contextvars.ContextVar("protoagent_peer_recorder", default=None)
+
+
+@contextmanager
+def track_peer_dispatch(record):
+    """Route peer receipts to the owner of an awaited operation."""
+    token = _PEER_RECORDER.set(record)
+    try:
+        yield
+    finally:
+        _PEER_RECORDER.reset(token)
+
+
+_SLOT = contextvars.ContextVar("background_slot", default=None)
 
 
 def note_peer_dispatch(peer_task_id: str, peer_message_id: str = "") -> None:
-    """Record, on the running background job, the task id a peer gave the message this
-    job sent it, and that message's id (#5053). A no-op outside a ``spawn_work`` job, so
-    foreground callers can call it unconditionally. Never raises."""
-    current = _CURRENT_WORK_JOB.get()
-    if current is None or not peer_task_id:
-        return
-    store, job_id = current
-    try:
-        store.set_peer_identity(job_id, str(peer_task_id), str(peer_message_id or ""))
-    except Exception:  # noqa: BLE001 — bookkeeping must never fail a delegation
-        log.exception("[background] could not record peer identity for %s", job_id)
+    """Record a remote task as soon as it is accepted, before polling for its result."""
+    record = _PEER_RECORDER.get()
+    if record and peer_task_id:
+        try:
+            record(str(peer_task_id), str(peer_message_id or ""))
+        except Exception:
+            log.exception("[background] could not record peer identity")
 
 
 def _accepted_send_error(exc: BaseException) -> bool:
@@ -144,6 +149,8 @@ class BackgroundManager:
                 )
             except ValueError:
                 self._max_concurrency = _DEFAULT_MAX_CONCURRENCY
+        # Contexts of the turns now holding a slot across the self-A2A hop (see holds_slot).
+        self._firing: set[str] = set()
         self._sem = asyncio.Semaphore(self._max_concurrency)
         # Straggler-join timeout (#1766). Env ``BACKGROUND_BATCH_JOIN_TIMEOUT_S``.
         if batch_join_timeout_s is not None:
@@ -290,6 +297,37 @@ class BackgroundManager:
 
     # ── deterministic work jobs (ADR 0050 — non-subagent background) ──────────
 
+    @asynccontextmanager
+    async def _slot(self):
+        async with self._sem:
+            token = _SLOT.set(self)
+            try:
+                yield
+            finally:
+                _SLOT.reset(token)
+
+    def holds_slot(self) -> bool:
+        """Whether this caller runs inside work that already occupies a slot.
+
+        In-process work carries the marker in its context. A fired turn crosses an HTTP
+        hop into a fresh context, so recognize it by the session the server scoped it to.
+        """
+        from graph import ledger
+
+        return _SLOT.get() is self or ledger.turn_session_id() in self._firing
+
+    async def run_step(self, work, *, timeout: float | None = None):
+        """Await a child of a managed run under the shared background limit.
+
+        The caller owns the checkpoint and the only delivery. Never start a
+        second chat turn for an intermediate result. Cancellation propagates
+        while queued and while executing.
+        """
+        if self.holds_slot():
+            raise RuntimeError("Cannot await another step inside a background slot")
+        async with self._slot(), asyncio.timeout(timeout):
+            return await work()
+
     async def spawn_work(
         self,
         *,
@@ -376,7 +414,7 @@ class BackgroundManager:
             self._track_work(job.id, task)
 
     async def _recover(self, job: BackgroundJob, delegates) -> None:
-        async with self._sem:
+        async with self._slot():
             if job.peer_task_id:
                 # GetTask spends no local resume attempt. Still check for a stop
                 # or settlement while this collector waited for a slot.
@@ -440,7 +478,7 @@ class BackgroundManager:
         from graph.delegate_progress import progress_sink
 
         # This task's own context (a copy made by create_task), so the binding never leaks.
-        _CURRENT_WORK_JOB.set((self.store, job_id))
+        _PEER_RECORDER.set(lambda task, message: self.store.set_peer_identity(job_id, task, message))
         adopted = job_id in self._adopted_jobs
         self._adopted_jobs.discard(job_id)
         if before is not None and not adopted:
@@ -451,7 +489,7 @@ class BackgroundManager:
                 raise
             except Exception:  # noqa: BLE001 — the wait is advisory; the work still runs
                 log.exception("[background] pre-start wait failed for %s — running it now", job_id)
-        async with (nullcontext() if adopted else self._sem):  # adopted work already started
+        async with (nullcontext() if adopted else self._slot()):  # adopted work already started
             try:
                 # A coding delegate this job dispatches reports its live progress onto the
                 # job's own `background.progress` lane (#3979) — never into the card of the
@@ -756,13 +794,15 @@ class BackgroundManager:
         # exactly the bound we want (concurrent running turns, not just in-flight requests).
         from background import fire_auth
 
-        async with self._sem:
+        async with self._slot():
+            context_id = fire_auth.context_for(job_id)
+            self._firing.add(context_id)
             try:
                 await self._send_a2a_message(
                     # Dedicated, isolated context per job — keeps the background turn's
                     # history out of the originating chat thread; the job id rides in
                     # the context so the terminal hook can map back without metadata.
-                    context_id=fire_auth.context_for(job_id),
+                    context_id=context_id,
                     text=prompt,
                     metadata={
                         "origin": "background",
@@ -797,6 +837,7 @@ class BackgroundManager:
                     cause = f"Background turn delivery error: {_exc_text(exc)}"
                     self.store.mark_complete(job_id, "failed", cause, error=cause)
             finally:
+                self._firing.discard(context_id)
                 fire_auth.discard(job_id)
 
     async def resume_origin(self, job) -> bool:

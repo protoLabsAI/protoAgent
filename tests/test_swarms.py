@@ -1,0 +1,1253 @@
+"""Observable Swarms behavior with the model boundary replaced."""
+
+import asyncio
+import io
+import json
+import threading
+import zipfile
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from background import BackgroundManager, BackgroundStore
+from graph import sdk
+from graph.plugins.registry import PluginRegistry
+from plugins import swarms
+
+# Checkpoints and artifact saves exercise the real filesystem across restarts.
+pytestmark = pytest.mark.platform_sensitive
+RUNS = "/api/plugins/swarms/runs"
+
+
+def task(name, **kwargs):
+    return dict(id=name, prompt="Create " + name, **kwargs)
+
+
+@pytest.fixture
+async def swarm(tmp_path, monkeypatch):
+    h = SimpleNamespace(calls=[], accepted=True, plan=[task("one"), task("two")])
+
+    async def worker(name, prompt, **kwargs):
+        # The host wraps every role's reply, so every role's parser must accept it.
+        return f"[{name} completed: item]\n\n" + await reply(name, prompt)
+
+    async def reply(name, prompt):
+        data = json.loads(prompt)
+        if name == "swarm-planner":
+            return json.dumps(dict(tasks=h.plan))
+        if name == "swarm-reviewer":
+            h.review = data
+            if getattr(h, "bad_review", False) and "validation_error" not in data:
+                return "malformed"
+            return json.dumps(dict(accepted=h.accepted, summary="Reviewed", failed_assignments=[] if h.accepted else getattr(h, "failed", [])))
+        if name == "swarm-repair":
+            h.repairs.append(data)
+            return json.dumps(h.fix(data))
+        h.calls.append(data)
+        if "room" in data:
+            return json.dumps(await h.room(data))
+        result = await h.check(data) if "peer_findings" in data else await h.respond(data["assignment"])
+        return json.dumps(result)
+
+    async def respond(item):
+        return {"summary": item["prompt"], "files": {p: item["prompt"] for p in item["files"]}}
+
+    def fix(data):
+        spec = data["assignment"]
+        return dict(note="Narrowed the scope.", parts=[dict(prompt="Smaller: " + spec["prompt"], files=spec["files"])])
+
+    h.respond, h.fix, h.repairs = respond, fix, []
+    monkeypatch.setattr(sdk, "plugin_store", lambda **_: tmp_path)
+    monkeypatch.setattr(sdk, "run_subagent", worker)
+    h.manager = BackgroundManager(agent_name="test", invoke_url="http://localhost:0",
+                                  store=BackgroundStore(str(tmp_path / "jobs.db")), max_concurrency=2)
+    monkeypatch.setattr(sdk.STATE, "background_mgr", h.manager)
+
+    async def boot():
+        reg = PluginRegistry("swarms", tmp_path)
+        h.config = reg.config
+        swarms.register(reg)
+        h.execute = reg.services["swarms.execute"]
+        h.topology = reg.services["swarms.topology"]
+        h.work = reg.work_providers["swarms:swarms"]
+        app = FastAPI()
+        for route in reg.routers:
+            app.include_router(**route)
+        h.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+        h.tools = {t.name: t for t in reg.tools}
+        await reg.surfaces[0]["start"]()
+        h.stop = reg.surfaces[0]["stop"]
+        h.surface = reg.surfaces[0]
+        h.reload = boot
+
+    async def restart():
+        await h.stop()
+        await h.client.aclose()
+        await boot()
+
+    async def start(**body):
+        res = await h.client.post(RUNS, json={"goal": "Demo", **body})
+        h.url = RUNS + "/" + res.raise_for_status().json()["id"]
+
+    async def wait(state):
+        async with asyncio.timeout(3):
+            while (run := (await h.client.get(h.url)).json())["state"] != state:
+                await asyncio.sleep(0)
+            return run
+
+    async def change(action, revision=1, **kw):
+        return await h.client.post(h.url + "/change", json=dict(action=action, revision=revision, **kw))
+
+    h.restart, h.start, h.wait, h.change = restart, start, wait, change
+    await boot()
+    try:
+        yield h
+    finally:
+        await h.stop()
+        await h.client.aclose()
+
+
+async def test_parent_owns_one_delivery_and_steering_is_live_only(swarm):
+    h = swarm
+    owner = "project_board:bd-42"
+    started = asyncio.Event()
+    work = h.respond
+
+    async def respond(item):
+        if "hat" not in item["prompt"]:
+            started.set()
+            await asyncio.Event().wait()
+        return await work(item)
+
+    h.respond = respond
+    delivery = asyncio.create_task(h.execute(
+        "Kit", owner=owner, tasks=[task("kit", files=["kit.md"])], review_instructions="Report ledger"
+    ))
+    await asyncio.wait_for(started.wait(), 2)
+    assert not (await h.execute("Kit", owner=owner))["ok"]
+    [run] = (await h.client.get(RUNS)).json()["runs"]
+    assert run["owner"] == owner and not h.work()
+    h.url = RUNS + "/" + run["id"]
+    assert (await h.change("steer", target="kit", prompt="Add a hat")).is_success
+    result = await asyncio.wait_for(delivery, 2)
+    assert result == dict(ok=True, id=run["id"], revision=2, summary="Reviewed", files=["kit.md"],
+                          file_contents={"kit.md": "Create kit\nOperator update: Add a hat"})
+    assert h.review["review_instructions"] == "Report ledger"
+    assert "Report ledger" not in json.dumps(h.calls)
+    await h.restart()
+    assert (await h.change("retry", 2, target="kit")).status_code == 409
+    assert (await h.client.get(h.url + "/files")).is_success
+
+
+async def test_parent_cancel_and_failures_return_control_without_detached_retries(swarm):
+    h = swarm
+    owner = "example:42"
+    started = asyncio.Event()
+
+    async def wait(item):
+        started.set()
+        await asyncio.Event().wait()
+
+    work, h.respond = h.respond, wait
+    delivery = asyncio.create_task(h.execute("Kit", owner=owner))
+    await asyncio.wait_for(started.wait(), 2)
+    delivery.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await delivery
+    await h.restart()
+    [run] = (await h.client.get(RUNS)).json()["runs"]
+    assert run["state"] == "cancelled"
+    attempts = h.topology(run["id"])["attempts"]
+    assert {a["state"] for a in attempts if a["phase"] == "draft"} == {"cancelled"}
+    h.respond = work
+    failure = await h.execute("Kit", owner=owner, tasks=[task("kit", requires=["missing"])])
+    assert not failure["ok"] and "Missing required text" in failure["error"]
+    assert not h.work()
+
+
+async def test_ready_work_advances_independently_and_live_edits_survive_restart(swarm):
+    h = swarm
+    slow, ready = asyncio.Event(), asyncio.Event()
+    work = h.respond
+
+    async def respond(item):
+        if item["id"] == "slow":
+            slow.set()
+            await asyncio.Event().wait()
+        if item["id"] == "search":
+            ready.set()
+        return await work(item)
+
+    h.respond = respond
+    h.plan = [task("slow"), task("data"), task("search", needs=["data"])]
+    await h.start(concurrency=2)
+    await asyncio.wait_for(asyncio.gather(slow.wait(), ready.wait()), 2)
+    assert h.calls[-1]["prerequisites"]["data"]["summary"] == "Create data"
+    assert (await h.change("add", task=task("icon", files=["art/icon.svg"]))).is_success
+    assert (await h.change("cancel")).status_code == 409  # stale page
+    h.respond = work
+    await h.restart()
+    run = await h.wait("done")
+    assert run["rows"]["slow"]["attempt"] == 2
+    history = h.topology(run["id"])["attempts"]
+    assert [a["state"] for a in history if a["target"] == "slow"] == ["interrupted", "finished"]
+    assert run["rows"]["search"]["attempt"] == 1
+    attempts = {k: row["attempt"] for k, row in run["rows"].items()}
+    with zipfile.ZipFile(io.BytesIO((await h.client.get(h.url + "/files")).content)) as archive:
+        assert archive.read("art/icon.svg") == b"Create icon"
+    assert (await h.change("steer", 2, target="data", prompt="Use dark mode")).is_success
+    run = await h.wait("done")
+    assert {k for k, row in run["rows"].items() if row["attempt"] != attempts[k]} == {"search", "data"}
+    assert h.calls[-2]["previous"]["summary"] == "Create data"
+    assert "dark mode" in h.calls[-1]["prerequisites"]["data"]["summary"]
+
+
+async def test_revoked_worker_cannot_overwrite_replacement(swarm):
+    h = swarm
+    entered, late = asyncio.Event(), asyncio.Event()
+
+    async def respond(item):
+        if "new" in item["prompt"]:
+            return {"summary": "new"}
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await late.wait()
+            return {"summary": "obsolete"}
+
+    h.respond = respond
+    await h.start(tasks=[task("first")])
+    await asyncio.wait_for(entered.wait(), 2)
+    assert (await h.change("steer", target="first", prompt="new")).is_success
+    await h.wait("done")
+    late.set()
+    await asyncio.sleep(0)
+    run = await h.wait("done")
+    assert run["rows"]["first"]["result"]["summary"] == "new"
+    old, new, _ = h.topology(run["id"])["attempts"]
+    assert (old["state"], new["state"]) == ("superseded", "finished")
+    assert old["task_id"] != new["task_id"]
+
+
+async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_download(swarm):
+    h = swarm
+    await h.start(tasks=[task("a", requires=["must"]), task("b", needs=["a"]), task("c")])
+    blocked = await h.wait("blocked")
+    rows = blocked["rows"]
+    assert [rows[k]["state"] for k in "abc"] == ["failed", "pending", "done"]
+    # One draft, one correction, the lead's rewrite and its correction. Then it needs a person.
+    assert blocked["problem"]["kind"] == "direction" and blocked["problem"]["parts"] == ["a"]
+    assert (rows["a"]["attempt"], rows["c"]["attempt"], len(h.repairs)) == (4, 1, 1)
+    h.accepted, h.failed = False, ["a"]
+    assert (await h.change("steer", target="a", prompt="must")).is_success
+    blocked = await h.wait("blocked")
+    assert blocked["summary"] == "Reviewed" and blocked["problem"]["kind"] == "direction"
+    # The rejection was already sent back once. Repeating it unchanged is refused.
+    assert [blocked["rows"][k]["attempt"] for k in "abc"] == [6, 2, 1]
+    assert "Add a note" in (await h.change("retry", 2)).json()["detail"]
+    assert (await h.client.get(h.url + "/files")).status_code == 409
+    h.accepted = True
+    assert (await h.change("retry", 2, prompt="Shorter")).is_success
+    done = await h.wait("done")
+    assert "Operator update: Shorter" in done["rows"]["a"]["spec"]["prompt"]
+    assert [done["rows"][k]["attempt"] for k in "abc"] == [7, 3, 1]
+    assert h.calls[-2]["feedback"] == "Reviewed"
+
+
+@pytest.mark.parametrize("tasks", [
+    [task("a", ask="b"), task("b", ask="a")],
+    [task("a", ask="b", needs=["b"]), task("b")],
+    [task("a", needs=["missing"])], [task("a"), task("a")],
+    [task("a", needs=["b"]), task("b", needs=["a"])],
+    [task("a", files=["../x"])], [task("a", files=["a", "A/test.md"])],
+    [task("a", files=["one"]), task("b", files=["ONE"])],
+])
+async def test_reject_unrunnable_or_unsafe_plan(swarm, tasks):
+    res = await swarm.client.post(RUNS, json=dict(goal="Demo", tasks=tasks))
+    assert res.status_code == 422
+    assert (await swarm.client.get(RUNS)).json()["runs"] == []
+
+
+async def test_budget_survives_retry_and_cancel_is_terminal(swarm):
+    h = swarm
+    h.accepted = False
+    await h.start(tasks=[task("one")], budget=3)
+    await h.wait("blocked")
+    assert (await h.change("retry")).status_code == 409
+    assert (await h.change("review")).is_success
+    assert (await h.wait("blocked"))["used"] == 3
+    assert len(h.calls) == 1
+    assert (await h.change("retry", 2)).status_code == 409
+    assert (await h.change("cancel", 2)).is_success
+    await h.restart()
+    assert (await h.wait("cancelled"))["used"] == 3
+
+
+async def test_incognito_and_delegated_turns_cannot_spawn_through_chat(swarm):
+    start = swarm.tools["swarm_start"]
+    for state in [None, {"operator_chat_turn": True, "incognito": True},
+                  {"operator_chat_turn": True, "subagent_fence": "child"}]:
+        assert "regular chat" in await start.ainvoke({"goal": "g", "state": state})
+    assert (await swarm.client.get(RUNS)).json()["runs"] == []
+    result = await start.ainvoke({"goal": "g", "state": {"operator_chat_turn": True}})
+    assert json.loads(result)["state"] == "planning"
+
+
+async def test_editing_contract_validates_before_replacing_accepted_results(swarm):
+    h = swarm
+    await h.start(tasks=[task("doc"), task("page", needs=["doc"])], budget=5)
+    await h.wait("done")
+    cyclic = await h.change("replace", target="doc", task=task("doc", needs=["page"]))
+    assert cyclic.status_code == 422
+    assert (await h.change("retry", target="doc")).status_code == 409
+    assert (await h.wait("done"))["revision"] == 1
+    changed = await h.change("replace", target="page", task=task("page", files=["page.md"]))
+    assert changed.is_success
+    assert (await h.wait("done"))["rows"]["page"]["result"]["files"] == {"page.md": "Create page"}
+
+
+async def test_independent_drafts_then_one_evidence_check_before_downstream(swarm):
+    h = swarm
+    finding = {"claim": "Total 7", "evidence": "Counting 3 red plus 4 blue gives 7."}
+
+    async def draft(item):
+        if item["id"] == "count":
+            return {"summary": "Unshared draft", "finding": finding}
+        return {"summary": "Six" if item["id"] == "audit" else "Combined"}
+
+    async def check(data):
+        assert data["peer_findings"] == {"count": finding}
+        assert "Unshared draft" not in json.dumps(data)
+        assert data["previous"]["summary"] == "Six"
+        return {"summary": "Seven", "check_note": "Counted back from 7 minus 4."}
+
+    h.respond, h.check = draft, check
+    tasks = [task("count"), task("audit"), task("combine", needs=["audit"])]
+    assert (await h.client.post(RUNS, json=dict(goal="Count", peer_checks=True, tasks=tasks, budget=5))).status_code == 422
+    await h.start(tasks=tasks, peer_checks=True, concurrency=1, budget=6)
+    run = await h.wait("done")
+    assert run["used"] == 5
+    assert [x["assignment"]["id"] for x in h.calls] == ["count", "audit", "audit", "combine"]
+    assert h.calls[-1]["prerequisites"]["audit"]["summary"] == "Seven"
+    assert run["rows"]["audit"]["check_note"] == "Counted back from 7 minus 4."
+
+
+async def test_steered_evidence_replaces_live_check_and_survives_restart(swarm):
+    h = swarm
+    checking = asyncio.Event()
+
+    async def draft(item):
+        if item["id"] == "fact":
+            return {"summary": "A", "finding": {"claim": item["prompt"], "evidence": "Input"}}
+        return {"summary": "B"}
+
+    async def check(data):
+        checking.set()
+        if "revised" not in data["peer_findings"]["fact"]["claim"]:
+            await asyncio.Event().wait()
+        return {"summary": "Updated", "check_note": "Rechecked revised input."}
+
+    h.respond, h.check = draft, check
+    await h.start(tasks=[task("fact"), task("reader")], peer_checks=True)
+    await asyncio.wait_for(checking.wait(), 2)
+    await h.restart()
+    assert (await h.change("steer", target="fact", prompt="revised")).is_success
+    run = await h.wait("done")
+    assert run["rows"]["reader"]["result"]["summary"] == "Updated"
+    assert sum(x["assignment"]["id"] == "reader" and "peer_findings" not in x for x in h.calls) == 1
+
+
+async def test_silent_peers_do_not_spend_a_check_or_start_chat_jobs(swarm):
+    await swarm.start(peer_checks=True)
+    run = await swarm.wait("done")
+    assert run["used"] == 4
+    assert not swarm.manager.store.list()
+
+
+async def test_topology_is_private_and_joins_only_the_selected_run(swarm):
+    h = swarm
+    await h.start(tasks=[task("first")])
+    first = await h.wait("done")
+    await h.start(tasks=[task("second"), task("third", needs=["second"])])
+    run = await h.wait("done")
+    chart = h.topology(run["id"])
+    assert set(chart.pop("runs")) == {first["id"], run["id"]}
+    assert chart["tasks"]["third"]["needs"] == ["second"]
+    assert [e["target"] for e in chart["attempts"]] == ["second", "third", "@review"]
+    assert len({e["task_id"] for e in chart["attempts"]}) == 3
+    assert first["id"] not in str(chart) and "Create second" not in str(chart)
+
+
+async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swarm):
+    h = swarm
+
+    async def draft(item):
+        if item["id"] == "writer":
+            return dict(summary="Private draft", question="@source How many seats?")
+        return dict(summary=item["prompt"])
+
+    async def room(data):
+        if "answer" in data["output_template"]:
+            assert data["room"] == [["writer", "How many seats?"]]
+            assert "Private draft" not in str(data)
+            return dict(answer="25")
+        assert data["room"] == [["source", "25"]]
+        return dict(summary="25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=10)
+    run = await h.wait("done")
+    assert run["used"] == 5 and run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert (await h.change("steer", target="source", prompt="Check again")).is_success
+    assert (await h.change("steer", target="source", prompt="Repeat")).status_code == 409
+    revised = await h.wait("done")
+    assert revised["used"] == 10
+    assert revised["rows"]["writer"]["message_id"] != run["rows"]["writer"]["message_id"]
+    await h.restart()
+    assert (await h.wait("done"))["used"] == 10
+
+
+async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_chat(swarm):
+    h = swarm
+    tasks = [task("writer", ask="source"), task("source")]
+    conflict = await h.client.post(RUNS, json=dict(goal="test", tasks=tasks, peer_checks=True))
+    assert conflict.status_code == 422
+    await h.start(tasks=tasks)
+    run = await h.wait("done")
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    change = h.tools["swarm_change"]
+    edit = dict(**context, revision=1, action="replace")
+    denied = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
+    assert "Authorize" in denied
+    reply = await change.ainvoke(dict(**edit, target="writer", task=task("writer")))
+    assert json.loads(reply)["revision"] == 2
+    status = json.loads(await h.tools["swarm_status"].ainvoke(context))
+    assert status["assignments"][0]["ask"] == "source"
+
+
+async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkeypatch):
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@b long question"} if item["ask"] else {}))
+
+    monkeypatch.setattr(sdk, "config", lambda: SimpleNamespace(room_catchup_max_chars=4))
+    swarm.respond = draft
+    await swarm.start(tasks=[task("a", ask="b"), task("b")])
+    assert "catch-up limit" in (await swarm.wait("blocked"))["summary"]
+    assert len(swarm.calls) == 2
+
+
+async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
+    h = swarm
+    h.plan = [task("first", ask="second"), task("second")]
+    await h.start()
+    assert "authorize" in (await h.wait("blocked"))["summary"]
+
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@other hello"} if item["ask"] else {}))
+
+    h.respond = draft
+    await h.start(tasks=h.plan)
+    run = await h.wait("blocked")
+    assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
+
+
+async def test_prose_export_refusals_and_edit_lock(swarm, monkeypatch):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    await h.wait("done")
+    url = h.url + "/artifact?revision=1"
+    services = {}
+    monkeypatch.setattr(sdk, "service", services.get)
+    assert (await h.client.post(url)).status_code == 409
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+
+    def save(path, **options):
+        with zipfile.ZipFile(path) as bundle:
+            assert bundle.read("answer.md") == b"Reviewed"
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(4)
+        return dict(ok=False, message="Blob limit exceeded")
+
+    services["artifact.save_file"] = save
+    pending = asyncio.create_task(h.client.post(url))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await h.change("steer", target="a", prompt="Change")).status_code == 409
+    finally:
+        release.set()
+    response = await pending
+    assert response.status_code == 409 and response.json()["detail"] == "Blob limit exceeded"
+    assert (await h.wait("done"))["artifacts"] == {}
+
+
+async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypatch):
+    h = swarm
+    await h.start(tasks=[task("a", files=["a.md"])])
+    await h.wait("done")
+    saved = []
+
+    def save(path, **options):
+        with zipfile.ZipFile(path) as bundle:
+            saved.append((options["artifact_id"], bundle.read("a.md")))
+        assert options["create_if_missing"]
+        return dict(ok=True, id="pack", version=len(saved))
+
+    monkeypatch.setattr(sdk, "service", {"artifact.save_file": save}.get)
+    publish = h.url + "/artifact?revision="
+    await asyncio.gather(*(h.client.post(publish + "1") for _ in range(2)))
+    assert saved == [("", b"Create a")]
+    await h.change("steer", target="a", prompt="Revise")
+    await h.wait("done")
+    assert (await h.client.post(publish + "1")).status_code == 409
+    assert (await h.client.get(h.url + "/files?revision=1")).status_code == 409
+    assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
+    assert saved[-1][0] == "pack" and b"Revise" in saved[-1][1]
+
+    await h.restart()
+    assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
+    assert len(saved) == 2
+
+@pytest.mark.parametrize("kind, timeout", [("acp", False), ("a2a", False), ("a2a", True)])
+async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm, monkeypatch, tmp_path, kind, timeout):
+    from background.manager import note_peer_dispatch
+    from plugins.delegates.adapters import ADAPTERS
+    from plugins.delegates.registry import DelegateRegistry
+
+    h = swarm
+    sent = asyncio.Event()
+    calls = []
+    target = f"{kind}:checker"
+    reg = DelegateRegistry([dict(name="checker", type=kind, command="acp", workdir=str(tmp_path),
+                                 url="http://localhost:0")])
+
+    async def dispatch(d, query, **options):
+        calls.append(d.name)
+        if kind == "acp":
+            assert d.permissions_ceiling == "readonly" and not d.manage_git and options["fresh_session"]
+        else:
+            note_peer_dispatch("peer-17", "message-5")
+        sent.set()
+        await asyncio.Event().wait()
+
+    async def collect(name, handle):
+        assert (name, handle) == ("checker", "peer-17")
+        return True, '{"summary":"checked","files":{}}'
+
+    monkeypatch.setattr(ADAPTERS[kind], "dispatch", dispatch)
+    monkeypatch.setattr(reg, "collect_background_task", collect)
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": reg.assignment}.get)
+    body = dict(goal="Inspect", tasks=[task("one", delegate=target)])
+    assert (await h.client.post(RUNS, json=body)).status_code == 409
+    h.config["allowed_delegates"] = [target]
+    if timeout:
+        h.config["delegate_timeout_s"] = 0.1
+    await h.start(**body)
+    await asyncio.wait_for(sent.wait(), 2)
+    if timeout:
+        assert (await h.wait("blocked"))["rows"]["one"]["collect"] == "peer-17"
+        assert (await h.change("retry", target="one")).is_success
+    else:
+        await h.restart()
+    h.config["allowed_delegates"] = [target]
+    if kind == "acp":
+        run = await h.wait("blocked")
+        assert "Interrupted" in run["summary"]
+        assert (await h.change("retry", target="one")).status_code == 409
+    else:
+        run = await h.wait("done")
+        assert run["used"] == (3 if timeout else 2) and run["rows"]["one"]["result"]["summary"] == "checked"
+    assert calls == ["checker"]
+
+
+async def test_delegate_changes_require_live_authorization_and_current_confirmation(swarm, monkeypatch):
+    h = swarm
+    target = "acp:reader"
+    assigned = task("one", delegate=target)
+    started = asyncio.Event()
+    calls = []
+
+    async def send(name, prompt, *, task_id, **kwargs):
+        calls.append(task_id)
+        if len(calls) == 1:
+            return '{"summary":"ok","files":{}}'
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h.config["allowed_delegates"] = [target]
+    await h.start(tasks=[assigned])
+    run = await h.wait("done")
+    chat = h.tools["swarm_change"]
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    refusal = await chat.ainvoke(dict(**context, action="retry", target="one", revision=1))
+    assert "Swarms view" in refusal
+    invalid = await h.change("add", task=task("two", ask="one"))
+    assert invalid.status_code == 422
+    stale = await h.change("retry", target="one", confirm_attempts=["stale"])
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["attempts"] == [dict(target="one", task_id=calls[0], peer_task_id=None)]
+    h.config["allowed_delegates"] = []
+    assert (await h.change("retry", target="one", confirm_attempts=calls)).status_code == 409
+    h.config["allowed_delegates"] = [target]
+    assert (await h.change("retry", target="one", confirm_attempts=calls)).is_success
+    await asyncio.wait_for(started.wait(), 2)
+    stopped = await chat.ainvoke(dict(**context, action="cancel", revision=2))
+    assert json.loads(stopped)["state"] == "cancelled"
+    assert len(set(calls)) == 2
+
+
+
+async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):
+    from server.plugin_wiring import _plan_surface_reconcile
+
+    h = swarm
+    started = asyncio.Event()
+
+    async def hold(item):
+        started.set()
+        await asyncio.Event().wait()
+
+    h.respond = hold
+    parent = asyncio.create_task(h.execute("kit", owner="board:1", tasks=[task("a")]))
+    await asyncio.wait_for(started.wait(), 2)
+    await h.start(tasks=[task("a"), task("b")])
+    for _ in range(3):
+        surface = h.surface
+        await h.client.aclose()
+        await h.reload()
+        assert _plan_surface_reconcile([surface], [h.surface]) == ([], [], [surface], [])
+        assert (await h.wait("running"))["used"] == 2
+        assert not parent.done()
+    for _ in range(6):
+        await h.start(tasks=[task("a")])
+    assert (await h.execute("kit", owner="board:2"))["retryable"]
+    await h.stop()
+    assert (await parent)["retryable"]
+
+
+async def test_nested_parent_refused_instead_of_waiting_for_own_slot(swarm):
+    swarm.manager._sem = asyncio.Semaphore(1)
+    reply = await asyncio.wait_for(swarm.manager.run_step(lambda: swarm.execute("kit", owner="board:1")), 1)
+    assert not reply["ok"] and "background slot" in reply["error"]
+    assert not (await swarm.client.get(RUNS)).json()["runs"]
+
+
+async def test_correct_once_with_validation_feedback_and_reserve_review(swarm):
+    h = swarm
+
+    async def respond(item):
+        return {"summary": 25 if len(h.calls) == 1 else "x" * 6500}
+
+    h.respond = respond
+    result = await h.execute("g" * 10000, owner="board:1", tasks=[task("one")], budget=3)
+    assert result["ok"] and len(h.review["assignments"][0]["submission"]["summary"]) == 6500
+    assert len(h.calls) == 2 and "string" in h.calls[-1]["feedback"]
+    assert "summary" in h.calls[-1]["feedback"]
+    h.calls.clear()
+    await h.start(tasks=[task("one"), task("two", needs=["one"])], budget=3)
+    assert (await h.wait("blocked"))["used"] == 1
+
+
+async def test_operator_status_work_and_review_retry(swarm):
+    h = swarm
+    h.accepted = False
+    await h.start(tasks=[task("one")])
+    run = await h.wait("blocked")
+    assert h.work()[0]["id"] == run["id"]
+    args = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    status = json.loads(await h.tools["swarm_status"].ainvoke(args))
+    assert status["failed_assignments"] == ["one"]
+    h.accepted = True
+    change = dict(**args, action="retry", revision=status["revision"])
+    assert "Add a note" in await h.tools["swarm_change"].ainvoke(change)
+    await h.tools["swarm_change"].ainvoke(dict(**change, prompt="Use metric units"))
+    assert (await h.wait("done"))["used"] == 6
+    assert h.calls[-1]["feedback"] == "Reviewed"
+
+
+async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(swarm, tmp_path, monkeypatch):
+    from plugins.swarms.engine import Records
+
+    h = swarm
+    await h.start(tasks=[task("a", files=["a.txt"])])
+    old = await h.wait("done")
+    old["updated"] = 1
+    old.pop("preview")  # derived by the endpoint, never stored
+    (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
+    await h.start(tasks=[task("b")])
+    recent = await h.wait("done")
+    reads = []
+    read = Records._read
+
+    def track(self, path):
+        reads.append(path.stem)
+        return read(self, path)
+
+    monkeypatch.setattr(Records, "_read", track)
+    await h.restart()
+    assert (await h.client.get(RUNS + "/" + old["id"])).status_code == 404
+    assert not (tmp_path / (old["id"] + ".json")).exists()
+    assert len((await h.client.get(RUNS)).json()["runs"]) == 1
+    assert reads == [old["id"]]
+    assert (await h.wait("done"))["id"] == recent["id"]
+    assert reads[-1] == recent["id"]
+
+
+async def test_parent_can_repair_invalid_review_and_redoes_a_rejection_once(swarm):
+    swarm.bad_review = True
+    result = await swarm.execute("kit", owner="board:1", tasks=[task("one")], budget=3)
+    assert result["ok"] and "Invalid JSON" in swarm.review["validation_error"]
+    assert len(swarm.calls) == 1
+    swarm.bad_review = swarm.accepted = False
+    swarm.failed = ["one"]
+    refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
+    assert not refused["ok"] and refused["error"] == "Reviewed"
+    # Draft, review, one redo with the reviewer's notes, review.
+    assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 4
+    # A rejection that names no assignment applies to all of them.
+    swarm.failed = []
+    unnamed = await swarm.execute("kit", owner="board:3", tasks=[task("one"), task("two")])
+    run = (await swarm.client.get(RUNS + "/" + unnamed["id"])).json()
+    assert [row["attempt"] for row in run["rows"].values()] == [2, 2] and run["used"] == 6
+
+
+async def test_invalid_external_delivery_never_triggers_automatic_resend(swarm, monkeypatch):
+    calls = []
+
+    async def send(target, prompt, **kwargs):
+        calls.append(target)
+        return '{"summary":25}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    swarm.config["allowed_delegates"] = ["a2a:checker"]
+    await swarm.start(tasks=[task("one", delegate="a2a:checker")])
+    assert (await swarm.wait("blocked"))["used"] == 1
+    assert calls == ["a2a:checker"]
+
+
+async def test_repeat_confirmation_only_names_invalidated_external_submissions(swarm, monkeypatch):
+    calls = []
+
+    async def send(target, prompt, *, task_id, **kwargs):
+        calls.append(task_id)
+        return '{"summary":"ready"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    swarm.config["allowed_delegates"] = ["acp:reader"]
+    await swarm.start(tasks=[task("a"), task("b", delegate="acp:reader", needs=["a"]), task("c", delegate="acp:reader")])
+    await swarm.wait("done")
+    assert (await swarm.change("add", task=task("d"))).is_success
+    await swarm.wait("done")
+    refusal = await swarm.change("steer", revision=2, target="a", prompt="Update")
+    assert refusal.status_code == 409
+    assert [a["target"] for a in refusal.json()["detail"]["attempts"]] == ["b"]
+    assert len(calls) == 2
+
+
+async def test_cancel_cannot_discard_an_accepted_result(swarm):
+    h = swarm
+    await h.start(tasks=[task("doc", files=["doc.md"])])
+    await h.wait("done")
+    refused = await h.change("cancel")
+    assert refused.status_code == 409 and "already finished" in refused.json()["detail"]
+    assert (await h.client.get(h.url)).json()["revision"] == 1
+    assert (await h.client.get(h.url + "/files")).is_success
+
+
+async def test_each_exchange_phase_gets_its_own_correction_and_feedback(swarm):
+    h = swarm
+    seen = []
+
+    async def draft(item):
+        if item["id"] != "writer":
+            return dict(summary="25")
+        seen.append(("draft", h.calls[-1]["feedback"]))
+        return dict(summary="Draft" if len(seen) > 1 else 7, question="@source How many?")
+
+    async def room(data):
+        phase = "answer" if "answer" in data["output_template"] else "revise"
+        seen.append((phase, data["feedback"]))
+        first = sum(name == phase for name, _ in seen) == 1
+        if phase == "answer":
+            return dict(answer=25 if first else "25")
+        return dict(summary=25 if first else "25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=12)
+    run = await h.wait("done")
+    assert run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert [name for name, _ in seen] == ["draft", "draft", "answer", "answer", "revise", "revise"]
+    # Each phase starts clean, and its correction names only its own error.
+    assert [bool(text) for _, text in seen] == [False, True] * 3
+    assert "answer" in seen[3][1] and "answer" not in seen[5][1]
+
+
+async def test_unreadable_checkpoint_reports_an_unknown_swarm(swarm, tmp_path):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    run = await h.wait("done")
+    status = h.tools["swarm_status"]
+    ask = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    assert run["id"] in await status.ainvoke(ask)
+    next(tmp_path.rglob(run["id"] + ".json")).write_text("{")
+    assert await status.ainvoke(ask) == "Unknown swarm"
+
+
+async def test_failed_collection_returns_to_resend_confirmation(swarm, monkeypatch):
+    h = swarm
+    seen = []
+
+    async def send(target, prompt, *, task_id, record, collect="", **kwargs):
+        seen.append(collect or "sent")
+        if collect:
+            raise ValueError("Cannot confirm the previous peer result")
+        if seen.count("sent") == 1:
+            record("peer-17", "message-5")
+            await asyncio.Event().wait()
+        return '{"summary":"checked"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h.config.update(allowed_delegates=["a2a:checker"], delegate_timeout_s=0.1)
+    await h.start(tasks=[task("one", delegate="a2a:checker")])
+    assert (await h.wait("blocked"))["rows"]["one"]["collect"] == "peer-17"
+    assert (await h.change("retry", target="one")).is_success
+    run = await h.wait("blocked")
+    assert "Cannot confirm" in run["summary"] and seen == ["sent", "peer-17"]
+    refusal = await h.change("retry", revision=2, target="one")
+    assert refusal.status_code == 409
+    (attempt,) = refusal.json()["detail"]["attempts"]
+    assert attempt["peer_task_id"] == "peer-17" and seen == ["sent", "peer-17"]
+    confirmed = await h.change("retry", revision=2, target="one", confirm_attempts=[attempt["task_id"]])
+    assert confirmed.is_success
+    await h.wait("done")
+    assert seen == ["sent", "peer-17", "sent"]
+
+
+def oversized(h, until, size=65_000):
+    """Files over the limit until the given number of attempts."""
+    async def respond(item):
+        tries = sum(c["assignment"]["id"] == item["id"] for c in h.calls)
+        body = "x" * size if item["id"] == "big" and tries < until else "ok"
+        return dict(summary="Done", files={p: body for p in item["files"]})
+    return respond
+
+
+@pytest.mark.parametrize("peer_checks", [False, True])
+async def test_rejected_reply_goes_back_to_its_worker_with_the_exact_problem(swarm, peer_checks):
+    h = swarm
+    h.respond = oversized(h, 2)
+    await h.start(tasks=[task("big", files=["a.md"]), task("other")], peer_checks=peer_checks)
+    run = await h.wait("done")
+    first, second = [c for c in h.calls if c["assignment"]["id"] == "big" and "peer_findings" not in c]
+    assert first["feedback"] == "" and "rejected_reply" not in first
+    assert "total 65,000 characters" in second["feedback"] and "Cut at least 1,000" in second["feedback"]
+    assert len(second["rejected_reply"]["files"]["a.md"]) == 65_000
+    assert not h.repairs and run["rows"]["big"]["rejected"] is None
+    # The reason stays in the run and out of the org chart.
+    assert [e["kind"] for e in run["events"] if "error" in e] == ["too_long"]
+    assert "65,000" not in str(h.topology(run["id"]))
+
+
+@pytest.mark.parametrize("peer_checks", [False, True])
+async def test_lead_splits_work_that_failed_twice_and_keeps_what_was_written(swarm, peer_checks):
+    h = swarm
+    h.respond = oversized(h, 3, size=33_000)
+
+    def fix(data):
+        assert "66,000" in data["problem"] and data["max_parts"] == 2
+        assert data["last_sizes"] == {"a.js": 33_000, "b.js": 33_000}
+        return dict(note="Split it by file.", parts=[dict(title="First", prompt="Write a", files=["a.js"]),
+                                                      dict(title="Second", prompt="Write b", files=["b.js"])])
+
+    h.fix = fix
+    await h.start(tasks=[task("big", files=["a.js", "b.js"]), task("page", needs=["big"])], peer_checks=peer_checks)
+    run = await h.wait("done")
+    assert list(run["rows"]) == ["big", "page", "big-2"]
+    assert run["rows"]["page"]["spec"]["needs"] == ["big", "big-2"]
+    split = next(c for c in h.calls if c["assignment"]["id"] == "big-2")
+    assert list(split["rejected_reply"]["files"]) == ["b.js"] and split["assignment"]["title"] == "Second"
+    assert run["used"] <= run["budget"] and len(h.repairs) == 1
+    assert next(e for e in run["events"] if e["action"] == "repaired")["note"] == "Split it by file."
+
+
+async def test_a_bad_repair_stops_for_direction_and_never_repeats_unchanged(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    h.fix = lambda data: dict(note="Oops", parts=[dict(prompt="Write", files=["other.md"])])
+    await h.start(tasks=[task("big", files=["a.md"]), task("other", files=["b.md"])])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "direction" and run["problem"]["parts"] == ["big"]
+    assert run["used"] == 4 and list(run["rows"]) == ["big", "other"]
+    for target in (None, "big"):
+        assert "Add a note" in (await h.change("retry", target=target)).json()["detail"]
+    # Finished files are available before review, and clearly requested as such.
+    assert (await h.client.get(h.url + "/files")).status_code == 409
+    early = await h.client.get(h.url + "/files?unreviewed=true")
+    assert zipfile.ZipFile(io.BytesIO(early.content)).namelist() == ["b.md"]
+    await h.restart()
+    h.respond = oversized(h, 0)
+    assert (await h.change("steer", target="big", prompt="Drop the extras")).is_success
+    assert (await h.wait("done"))["problem"] == {}
+
+
+async def test_a_replaced_assignment_starts_without_the_old_error(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")], peer_checks=True)
+    await h.wait("blocked")
+    h.respond = oversized(h, 0)
+    new = dict(id="big", prompt="Something else", files=["c.md"])
+    assert (await h.change("replace", target="big", task=new)).is_success
+    await h.wait("done")
+    fresh = next(c for c in h.calls if c["assignment"]["files"] == ["c.md"])
+    assert fresh["feedback"] == "" and "rejected_reply" not in fresh
+
+
+async def test_reviewer_rejection_is_redone_once_then_the_operator_can_accept(swarm):
+    h = swarm
+    h.accepted, h.failed = False, ["one"]
+    await h.start(tasks=[task("one", files=["a.md"]), task("two")])
+    run = await h.wait("blocked")
+    assert [run["rows"][k]["attempt"] for k in ("one", "two")] == [2, 1] and run["used"] == 5
+    assert h.calls[-1]["feedback"] == "Reviewed" and run["problem"]["parts"] == ["one"]
+    assert (await h.change("accept")).is_success
+    done = await h.wait("done")
+    assert done["accepted_by"] == "operator" and done["used"] == 5 and done["summary"] == "Reviewed"
+    assert (await h.client.get(h.url + "/files")).is_success
+    assert (await h.change("accept", 2)).status_code == 409
+
+
+async def test_out_of_attempts_continues_the_same_run(swarm):
+    h = swarm
+    h.respond = oversized(h, 2)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")], budget=3)
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "attempts" and run["rows"]["two"]["attempt"] == 1
+    assert (await h.change("extend", budget=3)).status_code == 409
+    assert (await h.change("extend", budget=6)).is_success
+    run = await h.wait("done")
+    assert run["budget"] == 6 and run["rows"]["two"]["attempt"] == 1
+    assert "rejected_reply" in [c for c in h.calls if c["assignment"]["id"] == "big"][1]
+
+
+async def test_out_of_attempts_after_a_rejected_review_redoes_only_those_parts(swarm):
+    h = swarm
+    h.accepted, h.failed = False, ["one"]
+    await h.start(budget=4)
+    run = await h.wait("blocked")
+    assert run["problem"] == {"kind": "attempts", "parts": ["one"], "message": "Reviewed"}
+    h.accepted = True
+    assert (await h.change("extend", budget=8)).is_success
+    run = await h.wait("done")
+    assert [run["rows"][k]["attempt"] for k in ("one", "two")] == [2, 1]
+
+
+async def test_temporary_failure_can_be_tried_again_as_is(swarm, monkeypatch):
+    h = swarm
+    work, down = sdk.run_subagent, [True]
+
+    async def flaky(name, prompt, **kwargs):
+        if down[0] and name == "swarm-worker":
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("one")])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "temporary" and not h.repairs and run["used"] == 1
+    down[0] = False
+    assert (await h.change("retry")).is_success
+    assert (await h.wait("done"))["used"] == 3
+
+
+async def test_repair_survives_a_restart(swarm):
+    h = swarm
+    h.respond = oversized(h, 3)
+    gate = asyncio.Event()
+    work = sdk.run_subagent
+
+    async def slow(name, prompt, **kwargs):
+        if name == "swarm-repair" and not gate.is_set():
+            gate.set()
+            await asyncio.Event().wait()
+        return await work(name, prompt, **kwargs)
+
+    sdk.run_subagent = slow  # restored by the fixture's monkeypatch
+    await h.start(tasks=[task("big", files=["a.md"])])
+    await asyncio.wait_for(gate.wait(), 2)
+    await h.restart()
+    run = await h.wait("done")
+    assert len(h.repairs) == 1 and "Smaller" in run["rows"]["big"]["spec"]["prompt"]
+
+
+async def test_long_commentary_is_shortened_and_never_costs_another_attempt(swarm):
+    h = swarm
+
+    async def respond(item):
+        return {"summary": "Seven", "finding": {"claim": "7", "evidence": "3 plus 4"}}
+
+    async def check(item):
+        return {"summary": "Seven", "check_note": "word " * 200}
+
+    h.respond, h.check = respond, check
+    await h.start(tasks=[task("a"), task("b")], peer_checks=True)
+    run = await h.wait("done")
+    note = run["rows"]["a"]["check_note"]
+    assert run["used"] == 5 and len(note) <= 400 and note.endswith("…")
+
+
+async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swarm, tmp_path):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")])
+    old = await h.wait("blocked")
+    for field in ("problem", "title", "verdict", "redone", "accepted_by"):
+        del old[field]
+    for field in ("kind", "repaired", "rejected"):
+        del old["rows"]["big"][field]
+    await h.stop()
+    old.pop("preview")  # derived by the endpoint, never stored
+    (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
+    await h.restart()
+    h.respond = oversized(h, 0)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "temporary"
+    # Its limit has changed since, so the same work is worth another try.
+    assert (await h.change("retry")).is_success
+    assert (await h.wait("done"))["rows"]["two"]["attempt"] == 1
+
+
+async def test_an_outage_during_repair_keeps_the_reason_the_work_was_refused(swarm, monkeypatch):
+    h = swarm
+    h.respond = oversized(h, 3)
+    work, down = sdk.run_subagent, [True]
+
+    async def flaky(name, prompt, **kwargs):
+        if name == "swarm-repair" and down[0]:
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("big", files=["a.md"])])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "temporary" and "ConnectionError" in run["rows"]["big"]["error"]
+    down[0] = False
+    assert (await h.change("retry")).is_success
+    await h.wait("done")
+    assert "65,000" in h.calls[2]["feedback"] and "rejected_reply" in h.calls[2]
+
+
+@pytest.mark.parametrize("budget", [3, 4])
+async def test_extending_never_loses_the_problem(swarm, budget):
+    h = swarm
+    h.respond = oversized(h, 3)
+    await h.start(tasks=[task("big", files=["a.md"])], budget=budget)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "attempts"
+    assert (await h.change("extend", budget=9)).is_success
+    await h.wait("done")
+    assert all("65,000" in c["feedback"] for c in h.calls[1:])
+
+
+async def test_out_of_attempts_covers_outages_and_reviews(swarm, monkeypatch):
+    h = swarm
+    work, down = sdk.run_subagent, ["swarm-reviewer"]
+
+    async def flaky(name, prompt, **kwargs):
+        if name in down:
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    await h.start(tasks=[task("one"), task("two")], budget=3)
+    assert (await h.wait("blocked"))["problem"]["kind"] == "attempts"
+    down.clear()
+    args = dict(run_id=h.url.split("/")[-1], revision=1, action="extend", state={"operator_chat_turn": True})
+    await h.tools["swarm_change"].ainvoke(dict(**args, budget=6))
+    assert (await h.wait("done"))["used"] == 4
+    down.append("swarm-worker")
+    await h.start(tasks=[task("one"), task("two")], budget=3)
+    await h.wait("blocked")
+    down.clear()
+    assert (await h.change("retry")).status_code == 409  # one attempt left for three calls
+    assert (await h.change("retry", budget=8)).is_success
+    await h.wait("done")
+
+
+async def test_mixed_failures_still_need_direction(swarm, monkeypatch):
+    h = swarm
+    work = sdk.run_subagent
+
+    async def flaky(name, prompt, **kwargs):
+        if name == "swarm-worker" and json.loads(prompt)["assignment"]["id"] == "two":
+            raise ConnectionError("offline")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", flaky)
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"]), task("two")])
+    assert (await h.wait("blocked"))["problem"]["kind"] == "direction"
+    assert "Add a note" in (await h.change("retry")).json()["detail"]
+
+
+async def test_a_note_can_allow_the_attempts_it_needs(swarm):
+    h = swarm
+    h.respond = oversized(h, 99)
+    await h.start(tasks=[task("big", files=["a.md"])], budget=6)
+    run = await h.wait("blocked")
+    h.respond = oversized(h, 0)
+    refused = await h.change("retry", prompt="Smaller", budget=run["used"] + 1)
+    assert refused.status_code == 409 and (await h.wait("blocked"))["budget"] == 6
+    assert (await h.change("retry", prompt="Smaller", budget=12)).is_success
+    assert (await h.wait("done"))["budget"] == 12
+
+
+async def test_parallel_files_cannot_exceed_the_run_limit(swarm):
+    h = swarm
+    gate = asyncio.Barrier(5)
+    h.manager._sem = asyncio.Semaphore(5)
+
+    async def respond(item):
+        first = sum(c["assignment"]["id"] == item["id"] for c in h.calls) == 1
+        if first:
+            await gate.wait()
+        return dict(summary="Done", files={p: "x" * (60_000 if first else 10_000) for p in item["files"]})
+
+    h.respond = respond
+    await h.start(tasks=[task(k, files=[k + ".md"]) for k in "abcde"], concurrency=5)
+    run = await h.wait("done")
+    assert sum(len(t) for r in run["rows"].values() for t in r["result"]["files"].values()) <= 288_000
+    assert [e["kind"] for e in run["events"] if e.get("error")] == ["too_long"]
+
+
+async def test_a_plan_or_review_that_breaks_a_rule_is_corrected_once(swarm):
+    h = swarm
+    h.plan = [task("one", ask="two"), task("two")]
+    await h.start()
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "planning" and run["used"] == 2
+    h.plan = [task("one"), task("two")]
+    h.accepted, h.failed = False, ["nobody"]
+    await h.start()
+    run = await h.wait("blocked")
+    assert "only these IDs" in h.review["validation_error"] and run["problem"]["kind"] == "temporary"
+
+
+async def test_a_rejection_beside_external_work_asks_for_direction(swarm, monkeypatch):
+    async def send(target, prompt, **kwargs):
+        return '{"summary":"ready"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h = swarm
+    h.config["allowed_delegates"] = ["a2a:checker"]
+    h.accepted, h.failed = False, ["one"]
+    await h.start(tasks=[task("one"), task("two", delegate="a2a:checker")])
+    assert (await h.wait("blocked"))["problem"]["kind"] == "direction"
+
+
+@pytest.fixture
+def wakes(monkeypatch):
+    sent = []
+
+    class Scheduler:
+        def add_job(self, prompt, schedule, *, job_id, context_id, enqueue_key):
+            if all(enqueue_key != s["key"] for s in sent):
+                sent.append(dict(prompt=prompt, chat=context_id, key=enqueue_key))
+            return SimpleNamespace(id=job_id, next_fire=schedule)
+
+        def origin_for_context(self, context):
+            return {"job:nightly": "chat-1"}.get(context, "")
+
+    monkeypatch.setattr(sdk.STATE, "scheduler", Scheduler())
+    monkeypatch.setattr(sdk, "deleted_chat_sessions", lambda ids: {"chat-gone"} & set(ids))
+    return sent
+
+
+@pytest.mark.parametrize("session", ["chat-1", "job:nightly"])
+async def test_an_agent_manages_its_swarm_from_a_scheduled_turn(swarm, wakes, session):
+    """A wake after a wait and a scheduled job carry no operator stamp."""
+    h = swarm
+    state = dict(session_id=session, operator_chat_turn=False)
+    h.accepted, h.failed = False, ["one"]
+    run = json.loads(await h.tools["swarm_start"].ainvoke(dict(goal="Two notes", state=state)))
+    h.url = f"{RUNS}/{run['id']}"
+    await h.wait("blocked")
+    assert [w["chat"] for w in wakes] == ["chat-1"] and "needs a decision (direction)" in wakes[0]["prompt"]
+    status = json.loads(await h.tools["swarm_status"].ainvoke(dict(run_id=run["id"], state=state)))
+    assert status["stopped"]["parts"] == ["one"]
+    h.accepted = True
+    await h.tools["swarm_change"].ainvoke(dict(run_id=run["id"], revision=status["revision"], action="retry", prompt="Shorter", state=state))
+    await h.wait("done")
+    assert len(wakes) == 2 and "accepted the result" in wakes[1]["prompt"]
+    await h.restart()
+    assert len(wakes) == 2
+    assert run["id"] in await h.tools["swarm_status"].ainvoke(dict(state=state))
+
+
+async def test_a_connected_agents_turn_may_start_a_swarm(swarm):
+    """Intended: whoever may message this agent can ask it to use its tools. Children and incognito chats cannot."""
+    peer = dict(session_id="a2a:peer", operator_chat_turn=False)
+    run = json.loads(await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=peer)))
+    assert run["state"] == "planning"
+    for refused in (peer | {"subagent_fence": "child"}, peer | {"incognito": True}):
+        assert "regular chat" in await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=refused))
+    assert len((await swarm.client.get(RUNS)).json()["runs"]) == 1
+
+
+async def test_only_the_chat_that_manages_a_run_is_woken(swarm, wakes):
+    h = swarm
+    await h.start(tasks=[task("one")])
+    await h.wait("done")
+    await h.execute("Board work", owner="board:1", tasks=[task("one")])
+    run = json.loads(await h.tools["swarm_start"].ainvoke(dict(goal="g", state=dict(session_id="chat-gone"))))
+    h.url = f"{RUNS}/{run['id']}"
+    await h.wait("done")
+    assert wakes == []
+
+
+async def test_an_agent_can_read_the_files_it_must_judge(swarm):
+    h = swarm
+    h.respond = lambda item: _result(dict(summary="Wrote it", files={"a.md": "x" * 30_000}))
+    await h.start(tasks=[task("one", files=["a.md"])])
+    run = await h.wait("done")
+    read = h.tools["swarm_status"].ainvoke
+    args = dict(run_id=run["id"], file="a.md", state={})
+    first, rest = json.loads(await read(args)), json.loads(await read(args | dict(offset=20_000)))
+    assert first["total"] == 30_000 and len(first["text"]) == 20_000 and len(rest["text"]) == 10_000
+    assert json.loads(await read(args | dict(file="one")))["text"] == "Wrote it"
+    assert json.loads(await read(args | dict(file="b.md")))["available"] == ["one", "a.md"]
+
+
+async def _result(value):
+    return value
+
+
+async def test_the_view_can_load_its_highlighter(swarm):
+    script = await swarm.client.get("/plugins/swarms/highlight.js")
+    assert script.headers["content-type"].startswith("text/javascript") and "github-dark" in script.text
+
+
+async def test_a_finished_app_is_served_only_inside_a_sandbox(swarm):
+    h = swarm
+    files = {"index.html": "<!doctype html><head><title>t</title>", "pages/a.html": "<p>a", "js/app.js": "1"}
+    h.respond = lambda item: _result(dict(summary="Built", files=files))
+    await h.start(tasks=[task("site", files=list(files))])
+    run = await h.wait("done")
+    get = lambda name, base=run["preview"]: h.client.get("/plugins/swarms/" + base + name)  # noqa: E731
+    page = await get("index.html")
+    policy = page.headers["content-security-policy"]
+    assert policy.startswith("sandbox ") and "allow-same-origin" not in policy and "escape" not in policy
+    assert '<head><script src="__preview-storage.js"></script><title>' in page.text
+    assert '<script src="../__preview-storage.js">' in (await get("pages/a.html")).text
+    assert "javascript" in (await get("js/app.js")).headers["content-type"]
+    assert "indexedDB" in (await get("__preview-storage.js")).text
+    assert (await get("missing.js")).status_code == 404
+    forged = f"app/{run['id']}/{run['revision']}/{'0' * 32}/"
+    for name in ("index.html", "__preview-storage.js"):
+        assert (await get(name, forged)).status_code == 404
+    old = run["preview"].replace(f"/{run['revision']}/", "/99/")
+    assert (await get("index.html", old)).status_code == 404
+    await h.restart()
+    assert (await h.wait("done"))["preview"] == run["preview"]

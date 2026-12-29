@@ -151,5 +151,6 @@ Neither `task` nor `task_batch` is ever in a subagent's tool allowlist (subagent
 
 ## Related
 
+- [Start and steer a swarm](/guides/swarms) to coordinate several workers on one reviewed result.
 - [Architecture explanation](/explanation/architecture) — how the task tool fits into the LangGraph runtime
 - [Starter tools reference](/reference/starter-tools) — which tool names you can add to an allowlist

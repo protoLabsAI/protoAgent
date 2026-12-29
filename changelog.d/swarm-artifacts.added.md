@@ -1,0 +1,1 @@
+- **Save accepted swarms to Artifacts.** Create a versioned local ZIP for a reviewed revision and retain its receipt.

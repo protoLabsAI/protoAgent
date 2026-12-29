@@ -254,6 +254,10 @@
               "title": "Configure subagents"
             },
             {
+              "path": "guides/swarms.md",
+              "title": "Start and steer a swarm"
+            },
+            {
               "path": "guides/workflows.md",
               "title": "Reusable workflows"
             },
@@ -625,6 +629,10 @@
             {
               "path": "reference/automation.md",
               "title": "Automation APIs and integration"
+            },
+            {
+              "path": "reference/swarms.md",
+              "title": "Swarms API and limits"
             },
             {
               "path": "reference/a2a-endpoints.md",

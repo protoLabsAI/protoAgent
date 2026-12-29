@@ -1,0 +1,1 @@
+- **Share background capacity.** Coordinators outside a background slot can await bounded steps under the shared concurrency limit. An optional task ID connects each subagent attempt to its ledger entry.

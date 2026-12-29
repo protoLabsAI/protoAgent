@@ -153,7 +153,10 @@ so when a class is excluded in Settings.
 - `protoagent.plugin.yaml` — manifest (`views:` declares the rail item; `config`/`settings`).
 - `__init__.py` — `register()` mounts the two routers (public page, gated data).
 - `topology.py` — the crawl engine: sources, caches, BFS, stale-while-revalidate.
-- `view.py` — the two routers (`/view`; `/topology`, `/live`, `/history`).
+- `view.py` serves `/view` and the gated `/topology`, `/live`, `/history` and
+  `/swarms` routes. `GET /api/plugins/orgchart/swarms` lists local run IDs.
+  Supply `?run_id=…` to see dependencies and attempts without the private
+  submissions. When Swarms is disabled the list is empty.
 - `view/` — the page: `orgchart.html` (skeleton), `orgchart.css` (tokens only, with a
   reduced-motion branch), `orgchart.js` (a keyed SVG whose node moves, edges and sparks
   all run in one rAF loop that stops when nothing moves; BFS-layered so delegation cycles

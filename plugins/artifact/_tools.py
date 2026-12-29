@@ -641,6 +641,7 @@ def _save_file(
     html: dict | None = None,
     session_id: str = "",
     page: int = 0,
+    create_if_missing: bool = False,
 ) -> tuple[str, tuple[str, int, str] | None]:
     """save_file_artifact's store read-modify-write → ``(msg, None)`` for a refusal, or
     ``(msg, (art_id, version, ref_tail))`` for a write (the chip tail built inside the lock, from
@@ -649,7 +650,7 @@ def _save_file(
     is on disk but not yet referenced by the store."""
     store = _store._read_store()
     art = _store._find(store, artifact_id) if artifact_id else None
-    if artifact_id and art is None:
+    if artifact_id and art is None and not create_if_missing:
         return f"No artifact {artifact_id!r} to revise. Use list_artifacts, or omit artifact_id for a new one.", None
     if art is not None and not _store._is_file(art):
         return (
@@ -895,6 +896,7 @@ def save_file_service(
     *,
     plugin_id: str,
     roots: Any = (),
+    create_if_missing: bool = False,
 ) -> dict:
     """The ``artifact.save_file`` plugin service (#4253): register a FILE artifact from plugin
     code — e.g. a background job's finished video — without an agent turn.
@@ -918,7 +920,8 @@ def save_file_service(
     plugin identity, so pass ``registry.plugin_id``.
 
     ``artifact_id`` revises an existing FILE artifact as its next version (a new one when
-    omitted). ``session_id`` is the chat the file belongs to (the one that asked for the work):
+    omitted). Set ``create_if_missing=True`` to start a new version chain with a fresh ID
+    if the previous artifact has expired. Other refusals still fail. ``session_id`` is the chat the file belongs to (the one that asked for the work):
     eviction keeps the artifact while that chat exists (#4138); omitted, it is evictable
     oldest-first like any other.
 
@@ -947,7 +950,10 @@ def save_file_service(
         prepared = _prepare_file(p)
         if isinstance(prepared, str):
             return refused(prepared)
-        msg, saved = _save_file(**prepared.fields(), title=title, artifact_id=artifact_id, session_id=session_id)
+        msg, saved = _save_file(
+            **prepared.fields(), title=title, artifact_id=artifact_id, session_id=session_id,
+            create_if_missing=create_if_missing,
+        )
     except _store.StoreLockTimeout as e:
         return refused(str(e))
     except Exception as e:  # noqa: BLE001 — a service reports, it doesn't raise into a job
