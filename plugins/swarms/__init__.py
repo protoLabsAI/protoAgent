@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from pathlib import Path
+from weakref import WeakValueDictionary
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
@@ -48,7 +49,7 @@ def _tools(service):
             return denied
         if not (run := service.runs.get(run_id)):
             return "Unknown swarm"
-        return payload(**run.brief(), summary=run.summary, assignments=[
+        return payload(**run.brief(), summary=run.summary, failed_assignments=run.failed_assignments, assignments=[
             dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, delegate=row.spec.delegate,
                  files=row.spec.files,
                  state=row.state, error=row.error, check_note=row.check_note,
@@ -62,7 +63,7 @@ def _tools(service):
         """Change a swarm at the revision returned by swarm_status. Use add with task
         {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
         and a full task of the same ID to change dependencies or checks, remove with target ID,
-        retry with optional target, or cancel for the whole swarm. Steering reruns affected tasks.
+        retry with optional target, review to recheck unchanged results, or cancel for the whole swarm. Steering reruns affected tasks.
         Replacing a task preserves its room permission. Only the operator can change it.
         For runs with external delegates, use chat to cancel and the Swarms view for edits or retries."""
         if not _access(state):
@@ -104,7 +105,7 @@ def _api(service):
 
     @router.get("/runs")
     async def runs():
-        return {"runs": [r.brief() for r in sorted(service.runs.values(), key=lambda r: -r.updated)]}
+        return {"runs": service.runs.briefs()}
 
     @router.post("/runs", status_code=202)
     async def start(body: Request):
@@ -136,8 +137,18 @@ def _api(service):
     return router
 
 
+# Settings reloads reuse the plugin module. The host keeps surfaces with
+# identical stop handlers alive, so every new route must bind that same owner.
+_instances = WeakValueDictionary()
+
+
 def register(registry):
-    service = Swarms(sdk.plugin_store(plugin_id=registry.plugin_id), registry.live_config)
+    root = sdk.plugin_store(plugin_id=registry.plugin_id)
+    service = _instances.get(root)
+    if service is None or not service.online:
+        service = _instances[root] = Swarms(root, registry.live_config)
+    else:
+        service.config = registry.live_config
     registry.register_service("execute", service.execute, description="Run a swarm for one task and await its reviewed delivery.")
     registry.register_service("topology", service.topology, description="Inspect swarm dependencies and attempt IDs.")
     registry.register_surface(service.start, stop=service.stop, name="swarms")

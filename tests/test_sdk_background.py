@@ -165,6 +165,9 @@ async def test_parent_steps_share_background_admission_and_cancel_without_an_ext
     occupied, release = asyncio.Event(), asyncio.Event()
 
     async def hold():
+        assert sdk.in_background_slot()
+        with pytest.raises(RuntimeError, match="inside a background slot"):
+            await sdk.run_background_step(step)
         occupied.set()
         await release.wait()
         return "one result"
@@ -178,6 +181,7 @@ async def test_parent_steps_share_background_admission_and_cancel_without_an_ext
     job = await manager.spawn_work(origin_session="chat", kind="test", description="hold", work=hold)
     try:
         await asyncio.wait_for(occupied.wait(), 1)
+        assert not sdk.in_background_slot()
         queued = asyncio.create_task(sdk.run_background_step(step))
         await asyncio.sleep(0)
         assert not started

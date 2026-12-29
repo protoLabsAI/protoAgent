@@ -82,7 +82,7 @@ instance. You need a running Project Board loop with support for the
 2. When the board claims the card, open **Swarms**. In **Run history**,
    choose the entry marked `project_board:<card ID>`. You can steer individual
    assignments during execution. The card uses one board slot.
-3. Look for the run ID and revision in the card's delivery. Match the ID
+3. Look for the run ID and revision and full file contents in the card's delivery. Match the ID
    in **Swarms**, inspect the answer or ZIP, and approve or reject on the
    board. A rejection sends your feedback into a fresh run on the same card.
 
@@ -122,11 +122,15 @@ For a standalone run, use the controls below. For a board task, use the
   **Retry** on that card for a temporary failure. Other independent work can
   finish while its dependents wait.
 - **All assignments finished but the run is blocked.** Read **Needs attention**.
-  If the reviewer found a mismatch, steer the responsible worker. Use the
-  run's **Retry** to repeat a failed review with the existing results.
+  Choose **Retry** to send the feedback to the workers the reviewer named
+  and rerun their dependents. **Review again** checks the unchanged work.
 - **Planning failed.** Check the lead model connection and retry the run.
   If the budget cannot cover the remaining work and review, start a new
   swarm with a smaller goal or a larger budget.
+- **Saving settings.** Work continues with the same budget. If the service
+  shuts down or is full, Board returns the card to Ready.
+- **Keeping results.** Download the ZIP within 30 days of the last activity.
+  The coordinator removes inactive runs, including blocked runs and their files.
 - **The server restarted.** Reopen the run in **Swarms**. Completed work is
   retained. Interrupted generation can be dispatched again and incur another
   charge.
