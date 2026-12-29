@@ -66,8 +66,10 @@ def _tools(service):
             return denied
         try:
             command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task)
-            if command.task and command.task.ask:
-                return "Authorize worker communication in the Swarms view."
+            if (command.task and (command.task.ask or command.task.delegate)) or any(
+                row.spec.delegate for row in service.runs[run_id].rows.values()
+            ):
+                return "Manage worker communication and delegates in the Swarms view."
             return payload(**service.change(run_id, command).brief())
         except KeyError:
             return "Unknown swarm"
@@ -126,7 +128,7 @@ def _api(service):
 
 
 def register(registry):
-    service = Swarms(sdk.plugin_store(plugin_id=registry.plugin_id))
+    service = Swarms(sdk.plugin_store(plugin_id=registry.plugin_id), registry.live_config)
     registry.register_service("execute", service.execute, description="Run a swarm for one task and await its reviewed delivery.")
     registry.register_service("topology", service.topology, description="Inspect swarm dependencies and attempt IDs.")
     registry.register_surface(service.start, stop=service.stop, name="swarms")

@@ -27,7 +27,7 @@ from graph.mentions import parse_mention
 from graph.room_rounds import plan_round
 from infra.paths import atomic_write
 
-from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, decode, error_message, payload
+from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, WORKER, decode, error_message, payload
 
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "reviewing"}
@@ -248,7 +248,7 @@ def worker_input(run: Run, key: str):
     return data, Delivery
 
 
-async def dispatch(run: Run, key: str):
+async def dispatch(run: Run, key: str, external):
     """Run every phase through the same ledger, tool fence and usage accounting."""
     if key == PLAN:
         limit = min(12, run.budget - run.used - 1)
@@ -273,13 +273,16 @@ async def dispatch(run: Run, key: str):
     if key in (PLAN, REVIEW):
         model = run.lead_model or model_field_primary(getattr(sdk.config(), "model_name", ""))
     with sdk.run_scope(run_id=run.id, session_id=run.id), sdk.llm_priority("bulk"):
-        text = await sdk.run_subagent(
-            role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
-            extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
-        )
+        if key in run.rows and run.rows[key].spec.delegate:
+            text = await external(WORKER + "\n" + payload(**data))
+        else:
+            text = await sdk.run_subagent(
+                role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
+                extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
+            )
     result = decode(text, contract)
-    if isinstance(result, Plan) and any(t.ask for t in result.tasks):
-        raise ValueError("Only the operator can authorize a room")
+    if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
+        raise ValueError("Only the operator can authorize a room or delegate")
     if isinstance(result, QuestionDraft) and result.question:
         address, question = parse_mention(result.question) or ("", "")
         if address != run.rows[key].spec.ask or not question:
@@ -291,7 +294,8 @@ async def dispatch(run: Run, key: str):
 
 
 class Swarms:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, config):
+        self.config = config
         self.root = root
         self.runs: dict[str, Run] = {}
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
@@ -323,11 +327,20 @@ class Swarms:
                     Plan(tasks=[row.spec for row in run.rows.values()])
                 self.runs[run.id] = run
                 if run.state in ACTIVE and not run.owner:
-                    for row in run.rows.values():
-                        row.state = RESUME.get(row.state, row.state)
-                    run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
+                    recovering = set()
+                    for key, row in run.rows.items():
+                        if row.spec.delegate and row.state == "running":
+                            attempt = run.attempt(key)
+                            if attempt.get("peer_task_id"):
+                                recovering.add(key)
+                            else:
+                                row.state = "failed"
+                                row.error = "Interrupted external call. Verify the outcome before authorizing another attempt."
+                        else:
+                            row.state = RESUME.get(row.state, row.state)
+                    run.revoke({PLAN, REVIEW, *run.rows} - recovering, "interrupted")
                     run.record("recovered")
-                    self._pump(run)
+                    self._pump(run, collect=recovering)
             except (OSError, ValueError):
                 log.error("Cannot load swarm record %s", path.name)
 
@@ -345,11 +358,18 @@ class Swarms:
         if not self.online or sum(r.state in ACTIVE for r in self.runs.values()) >= 8:
             raise Conflict("Swarm service unavailable or at capacity")
 
+    def _authorize(self, run):
+        allowed = (self.config() or {}).get("allowed_delegates", [])
+        for row in run.rows.values():
+            if row.spec.delegate and (run.owner or not isinstance(allowed, list) or row.spec.delegate not in allowed):
+                raise Conflict("Only standalone assignments to explicitly allowed delegates are supported")
+
     def create(self, request: Request, *, owner: str = "", review_instructions: str = "") -> Run:
         self._require_capacity()
         run = Run(owner=owner, review_instructions=review_instructions, **request.model_dump(exclude={"tasks"}))
         if request.tasks:
             run.install(Plan(tasks=request.tasks))
+            self._authorize(run)
         run.record("created")
         self._pump(run)
         return run
@@ -393,7 +413,18 @@ class Swarms:
         run = self.runs[run_id].model_copy(deep=True)
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
+        prior = self.runs[run_id]
         revoked = run.amend(change)
+        if change.action != "cancel":
+            self._authorize(run)
+            for key in revoked & prior.rows.keys():
+                row = prior.rows[key]
+                if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
+                    if row.state in BUSY:
+                        raise Conflict("Wait for the external call or cancel the run")
+                    attempt = prior.attempt(key)["task_id"]
+                    if attempt not in change.confirm_attempts:
+                        raise Conflict(f"Verify external outcome before repeating {attempt}")
         self._pump(run, revoked)
         return run
 
@@ -411,7 +442,7 @@ class Swarms:
         return [{"id": r.id, "title": "Swarm", "state": r.state, "hint": f"revision {r.revision}"}
                 for r in self.runs.values() if not r.owner and (r.state in ACTIVE or r.state == "blocked")][-12:]
 
-    def _pump(self, run: Run, revoked=()):
+    def _pump(self, run: Run, revoked=(), collect=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
         run.revoke(revoked, "cancelled" if run.state == "cancelled" else "superseded")
         launch = []
@@ -445,15 +476,35 @@ class Swarms:
         for key in revoked:
             if job := self.jobs.pop((run.id, key), None):
                 job.cancel()
-        for key in launch:
+        for key in [*launch, *collect]:
             # Detached work must not inherit the spawning tool's context or cancellation.
             self.jobs[run.id, key] = asyncio.create_task(self._call(run, key), context=contextvars.Context())
 
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
         error = ""
+
+        async def external(prompt):
+            self._authorize(snapshot)
+            send = sdk.service("delegates.assignment")
+            if not send:
+                raise Conflict("Enable Delegates to use external assignments")
+            attempt = snapshot.attempt(key)
+
+            def record(task_id, message_id):
+                if slot not in self.jobs:
+                    return
+                current = self.runs[snapshot.id].model_copy(deep=True)
+                if current.attempt(key)["task_id"] != attempt["task_id"]:
+                    return
+                current.attempt(key).update(peer_task_id=task_id, peer_message_id=message_id)
+                self._save(current)
+
+            return await send(snapshot.rows[key].spec.delegate, prompt, task_id=attempt["task_id"],
+                              record=record, collect=attempt.get("peer_task_id", ""))
+
         try:
-            value = await sdk.run_background_step(lambda: dispatch(snapshot, key), timeout=240)
+            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external), timeout=240)
         except asyncio.CancelledError:
             return
         except ValidationError as exc:

@@ -10,3 +10,5 @@ capabilities:
   filesystem: scoped
 views:
   - { id: swarms, label: Swarms, icon: Network, path: /plugins/swarms/view }
+config:
+  allowed_delegates: []

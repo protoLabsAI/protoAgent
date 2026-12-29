@@ -53,6 +53,7 @@ async def swarm(tmp_path, monkeypatch):
 
     async def boot():
         reg = PluginRegistry("swarms", tmp_path)
+        h.config = reg.config
         swarms.register(reg)
         h.execute = reg.services["swarms.execute"]
         h.topology = reg.services["swarms.topology"]
@@ -405,3 +406,49 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     assert (await h.client.get(h.url + "/files?revision=1")).status_code == 409
     assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
     assert saved[-1][0] == "pack" and b"Revise" in saved[-1][1]
+
+
+@pytest.mark.parametrize("kind", ["acp", "a2a"])
+async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm, monkeypatch, tmp_path, kind):
+    from background.manager import note_peer_dispatch
+    from plugins.delegates.adapters import ADAPTERS
+    from plugins.delegates.registry import DelegateRegistry
+
+    h = swarm
+    sent = asyncio.Event()
+    calls = []
+    target = f"{kind}:checker"
+    reg = DelegateRegistry([dict(name="checker", type=kind, command="acp", workdir=str(tmp_path),
+                                 url="http://localhost:0")])
+
+    async def dispatch(d, query, **options):
+        calls.append(d.name)
+        if kind == "acp":
+            assert d.permissions_ceiling == "readonly" and not d.manage_git and options["fresh_session"]
+        else:
+            note_peer_dispatch("peer-17", "message-5")
+        sent.set()
+        await asyncio.Event().wait()
+
+    async def collect(name, handle):
+        assert (name, handle) == ("checker", "peer-17")
+        return True, '{"summary":"checked","files":{}}'
+
+    monkeypatch.setattr(ADAPTERS[kind], "dispatch", dispatch)
+    monkeypatch.setattr(reg, "collect_background_task", collect)
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": reg.assignment}.get)
+    body = dict(goal="Inspect", tasks=[task("one", delegate=target)])
+    assert (await h.client.post(RUNS, json=body)).status_code == 409
+    h.config["allowed_delegates"] = [target]
+    await h.start(**body)
+    await asyncio.wait_for(sent.wait(), 2)
+    await h.restart()
+    h.config["allowed_delegates"] = [target]
+    if kind == "acp":
+        run = await h.wait("blocked")
+        assert "Interrupted" in run["summary"]
+        assert (await h.change("retry", target="one")).status_code == 409
+    else:
+        run = await h.wait("done")
+        assert run["used"] == 2 and run["rows"]["one"]["result"]["summary"] == "checked"
+    assert calls == ["checker"]

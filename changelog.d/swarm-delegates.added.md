@@ -1,0 +1,1 @@
+- **Use named delegates in standalone swarms.** Allow specific ACP readers or A2A peers, collect interrupted requests by handle and require confirmation before repeating external work.

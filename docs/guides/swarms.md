@@ -38,7 +38,7 @@ When the run shows **done**, read **Review and result**, then choose
 in `README.md` open the intended files. A prose-only run gives you the
 reviewed answer in `answer.md`.
 
-Workers use the information you supply and their prerequisite results. They
+By default, workers use the information you supply and their prerequisite results. They
 cannot inspect your checkout, run generated code or publish a pull request.
 Review generated files before using them. For changes to an existing project,
 see [Delegate coding work](/guides/coding-agents).
@@ -164,3 +164,25 @@ instance. The assignment files stay inert. For a prose result the ZIP
 contains `answer.md`. After a change, review the new result before saving
 another version. Artifact storage and retention limits apply. You can
 still use **Download ZIP** when Artifact is disabled.
+
+## Ask a configured delegate to inspect something
+
+For standalone work, enable **Delegates** and configure a trusted
+[delegate](/guides/delegates). Explicitly allow its typed name in your
+instance configuration and restart.
+
+```yaml
+swarms:
+  allowed_delegates: ["acp:reader"]
+```
+
+In **Swarms**, add an assignment or edit an existing one. Enter
+`acp:reader` in **Allowed delegate**. Describe the inspection and request
+a text summary. Check what the worker will receive first. The goal,
+assignment, feedback and prerequisite results leave the coordinator.
+
+ACP uses a fresh session with a read-only permission ceiling. This relies on
+the configured client honoring the ceiling. A separately allowed A2A peer
+such as `a2a:analyst` uses its own tools and permissions. Only allow a peer
+you trust with that data and those actions. Cancellation prevents a late
+answer from changing the result. It cannot undo external actions.

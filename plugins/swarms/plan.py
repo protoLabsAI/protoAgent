@@ -22,6 +22,7 @@ class Assignment(Contract):
     id: Key
     prompt: Text
     ask: Key | None = None
+    delegate: str | None = Field(default=None, pattern=r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$")
     needs: list[Key] = Field(default_factory=list, max_length=11)
     files: list[str] = Field(default_factory=list, max_length=8)
     requires: list[Text] = Field(default_factory=list, max_length=12)
@@ -33,6 +34,8 @@ class Plan(Contract):
     def dispatches(self, peer_checks: bool) -> int:
         roots = sum(not task.needs for task in self.tasks)
         questions = sum(bool(t.ask) for t in self.tasks)
+        if any(t.delegate for t in self.tasks) and (questions or peer_checks):
+            raise ValueError("External assignments cannot participate in room exchanges")
         if peer_checks and questions:
             raise ValueError("Choose targeted questions or peer checks")
         return len(self.tasks) + 1 + 2 * questions + (roots if peer_checks and roots > 1 else 0)
@@ -95,6 +98,7 @@ class Request(RunOptions):
 
 
 class Change(Contract):
+    confirm_attempts: list[str] = Field(default_factory=list, max_length=12)
     action: Literal["add", "steer", "replace", "remove", "retry", "cancel"]
     revision: int = Field(ge=1)
     target: Key | None = None

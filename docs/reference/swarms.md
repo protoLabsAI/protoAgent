@@ -221,3 +221,22 @@ request. Repeating the request returns the stored receipt. Artifact retention
 or manual removal can expire the underlying file. Add `?revision=2` to the
 files route to reject a download if the run has since changed. Neither action
 publishes externally.
+
+## Delegate permissions and recovery
+
+An explicit standalone assignment can set `delegate` to an entry in
+`swarms.allowed_delegates` (empty by default). The value includes the
+connection type, for example `acp:reader` or `a2a:analyst`. Both the
+allowlist and the live Delegates roster must match. Supply no URLs, paths,
+credentials or permission overrides. Chat and generated plans cannot assign
+delegates. External runs exclude peer checks and targeted questions.
+
+The `delegates.assignment` service uses the existing adapter and ledger.
+It disables managed Git, requests a fresh read-only ACP session, and records
+A2A task and message handles in the reservation. After interruption, only a
+read of a known peer task is automatic. Missing handles and unconfirmed
+outcomes require operator attention. Inspect the prior invocation and any
+side effects before repeating it. Include the last `task_id` of each
+affected external assignment in the change's `confirm_attempts` array.
+A stale confirmation fails with HTTP 409. To abandon external work, cancel
+the run and check any remaining peer activity separately.
