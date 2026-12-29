@@ -169,3 +169,13 @@ def test_a_plugin_saved_html_page_renders_like_a_tool_saved_one(env):
     assert r["ok"] is True and "rendered as a page" in r["message"], r
     v = _arts(art)[0]["versions"][-1]
     assert v["file"]["html"] == {"render": True, "reason": ""} and v["code"] == page
+
+
+def test_expired_version_chain_only_restarts_on_opt_in(env):
+    art, store, _ = env
+    (store / "notes.txt").write_text("new revision")
+    options = dict(path="notes.txt", plugin_id="campaign", artifact_id="evicted")
+    assert not art.save_file_service(**options)["ok"]
+    receipt = art.save_file_service(**options, create_if_missing=True)
+    assert receipt["ok"] and receipt["version"] == 1
+    assert receipt["id"] != "evicted" and _arts(art)[0]["id"] == receipt["id"]

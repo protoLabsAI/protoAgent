@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import threading
 import zipfile
 from types import SimpleNamespace
 
@@ -423,6 +424,36 @@ async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
     assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
 
 
+async def test_prose_export_refusals_and_edit_lock(swarm, monkeypatch):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    await h.wait("done")
+    url = h.url + "/artifact?revision=1"
+    services = {}
+    monkeypatch.setattr(sdk, "service", services.get)
+    assert (await h.client.post(url)).status_code == 409
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+
+    def save(path, **options):
+        with zipfile.ZipFile(path) as bundle:
+            assert bundle.read("answer.md") == b"Reviewed"
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(4)
+        return dict(ok=False, message="Blob limit exceeded")
+
+    services["artifact.save_file"] = save
+    pending = asyncio.create_task(h.client.post(url))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await h.change("steer", target="a", prompt="Change")).status_code == 409
+    finally:
+        release.set()
+    response = await pending
+    assert response.status_code == 409 and response.json()["detail"] == "Blob limit exceeded"
+    assert (await h.wait("done"))["artifacts"] == {}
+
+
 async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypatch):
     h = swarm
     await h.start(tasks=[task("a", files=["a.md"])])
@@ -432,6 +463,7 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     def save(path, **options):
         with zipfile.ZipFile(path) as bundle:
             saved.append((options["artifact_id"], bundle.read("a.md")))
+        assert options["create_if_missing"]
         return dict(ok=True, id="pack", version=len(saved))
 
     monkeypatch.setattr(sdk, "service", {"artifact.save_file": save}.get)
@@ -444,3 +476,7 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     assert (await h.client.get(h.url + "/files?revision=1")).status_code == 409
     assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
     assert saved[-1][0] == "pack" and b"Revise" in saved[-1][1]
+
+    await h.restart()
+    assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
+    assert len(saved) == 2

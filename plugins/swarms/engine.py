@@ -533,7 +533,7 @@ class Swarms:
                 path.write_bytes(self.archive(run.id, run.revision))
                 previous = run.artifacts.get(max(run.artifacts, default=0), {})
                 return save(str(path), title=f"Swarm {run.id}", plugin_id="swarms",
-                            artifact_id=previous.get("id", ""))
+                            artifact_id=previous.get("id", ""), create_if_missing=True)
 
         receipt = await asyncio.to_thread(write)
         if not receipt["ok"]:
