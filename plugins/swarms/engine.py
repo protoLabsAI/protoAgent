@@ -266,11 +266,16 @@ class Run(RunOptions):
         row = self.rows.get(key)
         if key in self.retried or (row and row.spec.delegate):
             return False
+        failed = row.state if row else ""
+        if row:
+            row.state = RESUME[failed]  # so that remaining() counts the repeat
         if self.used + self.remaining() > self.budget:
+            if row:
+                row.state = failed
             return False
         self.retried.append(key)
         if row:
-            row.state, row.error, row.kind = RESUME[row.state], "", ""
+            row.error = row.kind = ""
         self.record("retrying", key)
         return True
 
@@ -1249,7 +1254,7 @@ class Swarms:
                 if value.finding:
                     run.record("shared", key)
             else:
-                same = row.previous if row.previous and value.files and value.files == row.previous.files else None
+                same = row.previous if row.state == "running" and row.previous and value.files and value.files == row.previous.files else None
                 # Redone and unchanged: "I changed nothing" would hide what the part is.
                 row.state, row.result = "done", Delivery(summary=(same or value).summary, files=value.files)
                 row.previous, row.feedback, row.kind, row.rejected = None, "", "", None

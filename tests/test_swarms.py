@@ -1082,6 +1082,22 @@ async def test_one_failed_model_call_is_repeated_without_asking(swarm, monkeypat
     assert [e["action"] for e in run["events"]].count("retrying") == 3
 
 
+async def test_a_repeat_never_takes_the_attempt_kept_for_the_review(swarm, monkeypatch):
+    h = swarm
+    work, failed = sdk.run_subagent, []
+
+    async def drops_once(name, prompt, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise ConnectionError("dropped")
+        return await work(name, prompt, **kwargs)
+
+    monkeypatch.setattr(sdk, "run_subagent", drops_once)
+    await h.start(budget=3, tasks=[task("one"), task("two")])
+    run = await h.wait("blocked")
+    assert run["problem"]["kind"] == "temporary" and not run["retried"] and run["used"] == 2
+
+
 async def test_repair_survives_a_restart(swarm):
     h = swarm
     h.respond = oversized(h, 3)
