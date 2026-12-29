@@ -41,7 +41,7 @@ answer, and its download contains `answer.md`.
 By default, workers use the information you supply and their prerequisite results. They
 can search the web and read pages when the work depends on facts you did not supply, and they link their
 sources. They see only the project files you choose, and cannot run code or publish a pull request.
-Web searches use your [search provider](/reference/configuration. To keep workers offline, disable
+Web searches use your [search provider](/reference/configuration#web). To keep workers offline, disable
 `web_search` and `fetch_url` for the agent.
 Review generated files before using them.
 
