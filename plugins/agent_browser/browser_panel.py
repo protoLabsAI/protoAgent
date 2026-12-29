@@ -337,6 +337,7 @@ def build_panel_data_router(cfg: dict | None):
         recv = None
         watch = None
         last_url = ""
+        size = None  # the panel's last resize. It reports only changes, so a relaunched page needs it again
         try:
             while True:
                 drew = False
@@ -354,6 +355,8 @@ def build_panel_data_router(cfg: dict | None):
                     # Preview device presets (preview.py): the session's preset pins this stream's
                     # viewport now and on every later change, from the panel, a route or a tool.
                     unsubscribe = _follow_device(cdp)
+                    if size is not None:
+                        await cdp.dispatch(size)
                     if preview.MANAGER.device != preview.FIT:   # fit = the panel's own resize path
                         await _apply_device(cdp, preview.MANAGER.device)
                     while True:
@@ -430,6 +433,8 @@ def build_panel_data_router(cfg: dict | None):
                             # keeps it); the listener above applies it to this stream.
                             await asyncio.to_thread(preview.MANAGER.set_device, msg.get("name"))
                             continue
+                        if isinstance(msg, dict) and msg.get("t") == "resize":
+                            size = msg
                         await cdp.dispatch(msg)
                 if unsubscribe:
                     unsubscribe()
@@ -713,9 +718,10 @@ let autoStarted=EMBED;   // embedded in Preview: the dev server, not the homepag
 function homeHost(){ try{ return new URL(HOME).host || HOME; }catch(_){ return HOME; } }
 function startBrowser(){ nav("open", HOME || "about:blank"); }
 window.startBrowser=startBrowser;
+const NO_PAGE="No page open";
 function showStart(note){
   const label = HOME ? ("Open " + homeHost()) : "Start browser";
-  showMsg("No page open",
+  showMsg(NO_PAGE,
     (note ? esc(note) + "<br><br>" : "")
     + '<button class="pl-btn pl-btn--primary pl-btn--sm" onclick="startBrowser()">' + label + '</button>'
     + '<div style="margin-top:12px">or type a URL above, or let the agent drive — <code>browser_open</code>.</div>');
@@ -760,7 +766,7 @@ async function onMsg(ev){
     let m; try{ m=JSON.parse(ev.data); }catch(_){ return; }
     if(EMBED && m.t==="nav") pickReply({t:"moved"});   // a navigation moves every Preview badge
     if(m.t==="meta"){ if(m.w) devW=m.w; if(m.h) devH=m.h; setStatus("ok",live()); }
-    else if(m.t==="nav"){ applyNav(m); }
+    else if(m.t==="nav"){ applyNav(m); if($("msg").style.display!=="none" && $("mt").textContent===NO_PAGE) showMsg("Loading the page…",""); }
     else if(EMBED && ["pick","pick-hover","pick-error","pick-locate"].includes(m.t)){ pickReply(m); }
     else if(m.t==="error"){ setStatus("err","no page"); showStart(m.msg); }
     else if(m.t==="stalled"){ setStatus("err","not drawing"); showStalled(m); }

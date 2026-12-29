@@ -123,6 +123,7 @@ class Browser:
         self.server = SERVER
         self.page = 1
         self.barrier = None
+        self.sizes = []
 
     def run(self, argv, **kwargs):
         verb = argv[1:]
@@ -168,7 +169,7 @@ def browser(monkeypatch):
                 return stalled
 
             async def dispatch(self, msg):
-                pass
+                b.sizes.append((self.page_ws, msg["w"], msg["h"]))
 
         monkeypatch.setitem(bp._recoveries, bp.runtime.shared_session_name(), bp._Recovery())
         monkeypatch.setattr(bs, "CDPStream", Stream)
@@ -206,6 +207,24 @@ def test_only_the_preview_page_open_relaunches_once_by_itself(browser):
         assert b.log == [("arm", "ws://page1"), *_relaunch(2)]
 
 
+def test_the_relaunched_page_gets_the_panel_size(browser):
+    # The panel sends its size only when it changes, so nobody would send it again.
+    b = browser([URL, None], pages=1)
+
+    class Sized:
+        async def wait(self):
+            while not b.sizes:
+                await asyncio.sleep(0.01)
+
+    b.barrier = Sized()
+    with _connect(b) as ws:
+        assert ws.receive_json()["url"] == "ws://page1"
+        ws.send_json({"t": "resize", "w": 300, "h": 200})
+        assert ws.receive_json()["url"] == "ws://page2"
+        assert ws.receive_json()["t"] == "meta"
+    assert b.sizes == [("ws://page1", 300, 200), ("ws://page2", 300, 200)]
+
+
 @pytest.mark.parametrize("url, server", [
     ("https://signed-in.example/account", SERVER),
     ("https://localhost:5173/", SERVER),
@@ -229,7 +248,7 @@ def test_a_stream_that_drew_is_left_alone(browser):
     with _connect(b) as ws:
         assert ws.receive_json()["t"] == "nav"
         ws.send_json({"t": "resize", "w": 300, "h": 200})
-        ws.send_json({"t": "reopen-not-a-thing"})
+        ws.send_json({"t": "resize", "w": 301, "h": 200})
     assert b.log == [("arm", "ws://page1")]
 
 
