@@ -8,6 +8,7 @@ import {
   followCode,
   followDiff,
   openCode,
+  openPreview,
   placeCodeSurface,
   resetFollowThrottle,
 } from "./open";
@@ -50,6 +51,17 @@ describe("code pane toolset OFF (ADR 0112 amendment)", () => {
     expect(useCodeViewer.getState().current).toBeNull();
     expect(useUI.getState().railOrder.left).toContain("code");
     expect(useUI.getState().rightWidth).toBe(360);
+  });
+});
+
+describe("openPreview", () => {
+  it("shows the project's Preview tab, and does nothing while the pane is off", () => {
+    openPreview({ project: "app", path: "index.html", source: "link" });
+    expect(useCodeViewer.getState()).toMatchObject({ tab: "preview", diffProject: "app" });
+    resetCodeViewer();
+    setCodePaneEnabled(false);
+    openPreview({ project: "app", path: "index.html", source: "link" });
+    expect(useCodeViewer.getState().tab).toBe("file");
   });
 });
 

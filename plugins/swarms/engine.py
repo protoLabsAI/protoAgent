@@ -2,7 +2,8 @@
 
 Persist reservations before dispatch. A reply can only commit while it still
 owns the slot, even if the model ignored cancellation. A restart reissues
-unfinished text generation only. No worker writes to the user's project.
+unfinished text generation only. No worker writes to the user's project. An
+accepted result goes there in one step, when the operator or their agent asks.
 """
 
 from __future__ import annotations
@@ -29,9 +30,14 @@ from graph.mention_op import catchup_caps, catchup_window
 from graph.mentions import parse_mention
 from graph.room_rounds import plan_round
 from infra.paths import atomic_write
+from tools import project_files
+from tools.fs_tools import code_pane_enabled
+from tools.session import _session_id_from as session_of
+from tools.turn_undo import turn_key
+from tools.turn_variants import MAX_VARIANTS, VariantConflict, VariantError, save_variant
 
 from .plan import (
-    FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
+    CONTEXT_LIMIT, FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
     Request, RunOptions, Verdict, decode, error_message, payload, too_long,
 )
 
@@ -130,6 +136,8 @@ class Run(RunOptions):
     accepted_by: str = ""
     plan_error: str = Field(default="", exclude=True)
     artifacts: dict[int, dict] = Field(default_factory=dict)
+    base: dict[str, str] = Field(default_factory=dict)  # the project files this run started from
+    saves: list[dict] = Field(default_factory=list)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
@@ -166,6 +174,8 @@ class Run(RunOptions):
 
     def install(self, plan: Plan):
         self.title = plan.title or self.title
+        for spec in plan.tasks:
+            spec.reads = [name for name in spec.reads if name in self.base]
         self.rows = {spec.id: Row(spec=spec) for spec in plan.tasks}
 
     def name(self, key):
@@ -180,7 +190,7 @@ class Run(RunOptions):
     def split_limit(self, key):
         """How many parts the lead may use to replace one assignment."""
         spec = self.rows[key].spec
-        if len(spec.files) < 2 or spec.requires or spec.ask or any(r.spec.ask == key for r in self.rows.values()):
+        if self.versions > 1 or len(spec.files) < 2 or spec.requires or spec.ask or any(r.spec.ask == key for r in self.rows.values()):
             return 1
         spare = (self.budget - self.used - self.remaining()) // (2 if key in self.peers() else 1)
         return max(1, min(3, len(spec.files), 1 + spare, 13 - len(self.rows)))
@@ -211,6 +221,21 @@ class Run(RunOptions):
         if self.used + self.remaining() > self.budget:
             raise ValueError("Not enough attempts left for the lead's fix")
         self.record("repaired", key, note=fix.note, parts=[key, *added])
+
+    def editions(self) -> dict[str, dict]:
+        """What can be saved to a project: the finished files, once or once per version."""
+        done = {k: work for k, row in self.rows.items() if (work := row.result or row.draft)}
+        if self.versions > 1:
+            return {k: dict(title=self.name(k), files={n.removeprefix(k + "/"): t for n, t in work.files.items()})
+                    for k, work in done.items() if work.files}
+        files = {n: t for work in done.values() for n, t in work.files.items()}
+        return {"": dict(title=self.title, files=files)} if files else {}
+
+    def context_for(self, key) -> dict[str, str]:
+        """The project files one worker sees: those the plan names and those it changes."""
+        spec = self.rows[key].spec
+        owned = {n.removeprefix(key + "/") if self.versions > 1 else n for n in spec.files}
+        return {n: text for n, text in self.base.items() if not spec.reads or n in owned or n in spec.reads}
 
     def peers(self) -> dict[str, Row]:
         return {k: row for k, row in self.rows.items() if self.peer_checks and not row.spec.needs}
@@ -415,6 +440,10 @@ def worker_input(run: Run, key: str):
     data = dict(goal=run.goal, assignment=task.model_dump(), feedback=row.feedback,
                 prerequisites={k: run.rows[k].result.model_dump() for k in task.needs},
                 previous=row.previous.model_dump() if row.previous else None, output_template=template)
+    if run.base:
+        data["project_files"] = run.context_for(key)
+    if run.versions > 1:
+        data["version_folder"] = key + "/"
     if row.rejected and row.state != "answering":
         data["rejected_reply"] = row.rejected.model_dump()
     if row.state == "answering":
@@ -450,6 +479,8 @@ async def dispatch(run: Run, key: str, external):
         if run.peer_checks:
             limit = max(1, limit // 2)
         data, contract = dict(goal=run.goal, max_tasks=limit), Plan
+        if run.versions > 1:
+            data.update(max_tasks=run.versions, versions=run.versions)
         if run.plan_error:
             data["validation_error"] = run.plan_error
         role, label = "swarm-planner", "plan"
@@ -462,6 +493,8 @@ async def dispatch(run: Run, key: str, external):
         ])
         if run.review_error:
             data["validation_error"] = run.review_error
+        if run.versions > 1:
+            data["versions"] = run.versions
         contract, role, label = Verdict, "swarm-reviewer", "review"
     elif run.rows[key].state == "repairing":
         row = run.rows[key]
@@ -475,6 +508,8 @@ async def dispatch(run: Run, key: str, external):
         row = run.rows[key]
         phase = PHASES[row.state]
         role, label = "swarm-worker", f"{key} / {phase} {row.attempt}"
+    if run.base and key in (PLAN, REVIEW):
+        data["project_files"] = run.base
     model = run.worker_model
     if key in (PLAN, REVIEW) or contract is Repair:
         model = run.lead_model or model_field_primary(getattr(sdk.config(), "model_name", ""))
@@ -493,6 +528,8 @@ async def dispatch(run: Run, key: str, external):
             result.check(run.rows[key].spec)
         if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
             raise ValueError("Only the operator can authorize a room or delegate. Leave out ask and delegate.")
+        if isinstance(result, Plan) and run.versions > 1:
+            result.validate_versions(run.versions)
         if isinstance(result, Verdict):
             if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
                 raise ValueError(f"failed_assignments must be empty when accepted, or use only these IDs: {list(run.rows)}")
@@ -608,6 +645,7 @@ class Swarms:
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.waiters: dict[str, asyncio.Future[Run]] = {}
         self.exports: dict[str, asyncio.Task] = {}
+        self.saving: set[str] = set()
         self.online = False
         self._key = b""
 
@@ -628,6 +666,9 @@ class Swarms:
         if run.state == "done":
             news = f"Swarm {name} finished and its reviewer accepted the result. Read it with swarm_status, " \
                    "open the files that matter, then tell the operator what they got and anything they should know."
+            if run.project and run.editions():
+                news += f" It was made for project {run.project!r}. If the operator asked for the change there, put it in place " \
+                        "with swarm_save, check it, and tell them they can undo it."
         else:
             news = f"Swarm {name} stopped and needs a decision ({run.problem.get('kind')}): {run.problem.get('message', '')[:600]}\n" \
                    "Look at it with swarm_status. If the operator's request already answers it, continue with swarm_change. " \
@@ -687,9 +728,22 @@ class Swarms:
             if row.spec.delegate and (run.owner or not isinstance(allowed, list) or row.spec.delegate not in allowed):
                 raise Conflict("Only standalone assignments to explicitly allowed delegates are supported")
 
-    def create(self, request: Request, *, owner: str = "", chat: str = "", review_instructions: str = "") -> Run:
+    async def begin(self, request: Request, **options) -> Run:
+        """Copy the chosen project files, then start. Later edits to the project don't reach the workers."""
+        base = {}
+        if request.context:
+            base = await asyncio.to_thread(project_files.read_files, request.project, request.context,
+                                           limit=CONTEXT_LIMIT, config=sdk.config())
+        elif request.project and request.project not in {p["name"] for p in project_files.projects(sdk.config())}:
+            raise ValueError(f"Unknown project {request.project!r}")
+        return self.create(request, base=base, **options)
+
+    def create(self, request: Request, *, owner: str = "", chat: str = "", review_instructions: str = "", base=None) -> Run:
         self._require_capacity()
-        run = Run(owner=owner, chat=chat, review_instructions=review_instructions, **request.model_dump(exclude={"tasks"}))
+        if owner and any(r.owner == owner for r in self.runs.active.values()):
+            raise Conflict(f"Already executing {owner}")
+        run = Run(owner=owner, chat=chat, review_instructions=review_instructions, base=base or {},
+                  **request.model_dump(exclude={"tasks", "context"}))
         if request.tasks:
             run.install(Plan(tasks=request.tasks))
             self._authorize(run)
@@ -716,7 +770,7 @@ class Swarms:
         if any(r.owner == owner for r in self.runs.active.values()):
             return {"ok": False, "error": f"Already executing {owner}"}
         try:
-            run = self.create(Request(goal=goal, **options), owner=owner, review_instructions=review_instructions)
+            run = await self.begin(Request(goal=goal, **options), owner=owner, review_instructions=review_instructions)
         except Unavailable as exc:
             return {"ok": False, "retryable": True, "error": str(exc)}
         except ValueError as exc:
@@ -738,13 +792,15 @@ class Swarms:
     def change(self, run_id: str, change: Change, *, chat: str = "") -> Run:
         if not self.online:
             raise Conflict("Swarm service stopped")
-        if run_id in self.exports:
-            raise Conflict("Wait for the artifact to finish saving")
+        if run_id in self.exports or run_id in self.saving:
+            raise Conflict("Wait for the files to finish saving")
         prior = self.runs[run_id]
         run = prior.model_copy(deep=True)
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
         revoked = run.amend(change)
+        if run.versions > 1 and change.action in {"add", "replace", "remove"}:
+            Plan(tasks=[row.spec for row in run.rows.values()]).validate_versions(len(run.rows))
         run.chat = chat or run.chat
         if change.action != "cancel":
             self._authorize(run)
@@ -1035,6 +1091,82 @@ class Swarms:
         self._save(latest)
         return latest.artifacts[run.revision]
 
+    async def save(self, run_id: str, revision: int, *, project: str, folder: str = "", version: str = "",
+                   replace: bool = False, state=None, approve=None) -> dict:
+        """Put an accepted result into a project. In a chat turn, ``state`` makes it part of that
+        turn's undo, and every version becomes a variation the operator can flip between."""
+        run = self.runs[run_id]
+        if not self.online or run.revision != revision or run.state != "done":
+            raise Conflict("Refresh and select a finished result")
+        editions = run.editions()
+        if not editions:
+            raise Conflict("This swarm wrote an answer, not files")
+        if version and version not in editions:
+            raise Conflict(f"Choose one of these versions: {', '.join(editions)}")
+        if version:
+            editions = {version: editions[version]}
+        elif len(editions) > 1 and state is None:
+            raise Conflict("Choose one version")
+        config = sdk.config()
+        if len(editions) > 1 and not (code_pane_enabled(config) and turn_key(state)):
+            choices = ", ".join(f"{key} ({item['title']})" for key, item in editions.items())
+            raise Conflict("Comparing versions in the project needs the Code pane. Ask the operator which one to save, "
+                           f"then pass its ID as version: {choices}")
+        if len(editions) > MAX_VARIANTS:
+            raise Conflict(f"Choose one version. At most {MAX_VARIANTS} can be compared")
+        if run_id in self.saving or run_id in self.exports:
+            raise Conflict("Wait for the files to finish saving")
+        folder = "/".join(part for part in folder.replace("\\", "/").split("/") if part not in ("", "."))
+        at = (folder + "/") if folder else ""
+        # Text this run may replace: what it started from, and anything it wrote or could have written.
+        known: dict[str, set] = {}
+        if project == run.project:
+            known = {name: {project_files.digest(text)} for name, text in run.base.items()}
+        for item in run.editions().values():
+            for name, text in item["files"].items():
+                known.setdefault(at + name, {None}).add(project_files.digest(text))
+        for save in run.saves:
+            if save["project"] == project:
+                for name, value in save["files"].items():
+                    known.setdefault(name, {None}).add(value)
+        turn = f"save-{uuid.uuid4().hex[:12]}"
+        journal = state if state is not None else project_files.journal_state(f"swarm-{run_id}", turn)
+
+        def write():
+            written = {"created": set(), "changed": set(), "unchanged": set()}
+            labels = []
+            for i, item in enumerate(editions.values()):
+                files = {at + name: text for name, text in item["files"].items()}
+                done = project_files.write_files(journal, project, files, known=known, replace=replace, config=config,
+                                                 approve=None if i else approve)
+                for kind, names in done.items():
+                    written[kind].update(names)
+                if len(editions) > 1:
+                    save_variant(*turn_key(journal), label=item["title"], agent=True)
+                    labels.append(item["title"])
+            created = written["created"]
+            changed = written["changed"] - created
+            return dict(created=sorted(created), changed=sorted(changed),
+                        unchanged=sorted(written["unchanged"] - created - changed), versions=labels)
+
+        self.saving.add(run_id)
+        try:
+            receipt = await asyncio.to_thread(write)
+        except (VariantError, VariantConflict) as exc:
+            raise Conflict(f"The files are in the project, but the versions could not be compared: {exc}. Save one version instead.") from exc
+        finally:
+            self.saving.discard(run_id)
+        # The host may have changed the run's record while the files were written.
+        latest = self.runs[run_id].model_copy(deep=True)
+        last = list(editions.values())[-1]["files"]
+        save = dict(at=time.time(), revision=revision, project=project, folder=folder, version=version, turn=turn,
+                    session=session_of(journal), chat=state is not None, versions=receipt["versions"],
+                    files={at + name: project_files.digest(text) for name, text in last.items()})
+        latest.saves = [*latest.saves, save][-20:]
+        latest.record("saved")
+        self.runs.save(latest)
+        return receipt | {"project": project, "folder": folder, "turn": turn}
+
     def preview_key(self, run_id: str) -> str:
         """Unguessable and stable across restarts, so an open preview keeps working."""
         if not self._key:
@@ -1053,7 +1185,11 @@ class Swarms:
             raise KeyError(name)
         if not name:
             return ""
-        return self.files(run)[name]
+        files = self.files(run)
+        if name in files:
+            return files[name]
+        # A page can lean on project files the swarm read but did not change.
+        return run.base[name.partition("/")[2] if run.versions > 1 else name]
 
     @staticmethod
     def files(run) -> dict[str, str]:

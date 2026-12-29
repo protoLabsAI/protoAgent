@@ -300,6 +300,12 @@ const show = (open_in) => parent.postMessage({ type: "protoagent:code:open",
   project: "app", path: "src/server.ts", line: 23, open_in }, hostOrigin);
 ```
 
+### Showing the running project (`tab`)
+
+Add `tab: "preview"` to open the project's **Preview** tab instead of the file. It applies only when
+the code pane is what opens. Every other destination still gets `path`. Nothing starts by itself: the
+tab asks the operator before it serves the folder or runs a dev command.
+
 **Knowing what's available.** Whether the code pane is on is the agent's toolset state, which
 `GET /api/runtime/status` already reports as `code_pane.enabled` — `kit.apiFetch` it to hide or
 relabel a "View" action (it's hot-reloadable; re-read it if your view stays mounted). The same

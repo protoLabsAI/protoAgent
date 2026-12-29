@@ -41,6 +41,18 @@ describe("parsePluginCodeOpen", () => {
     }
   });
 
+  it("opens the Preview only on request, and routes as usual without the pane", async () => {
+    expect(parsePluginCodeOpen({ ...MSG, tab: "diff" })).not.toHaveProperty("tab");
+    const target = parsePluginCodeOpen({ ...MSG, tab: "preview" })!;
+    const on = deps();
+    expect(await routePluginCodeOpen(target, on)).toBe("pane");
+    expect(on.openPreview).toHaveBeenCalledWith(expect.objectContaining({ project: "demo", path: "src/agent.py" }));
+    expect(on.open).not.toHaveBeenCalled();
+    const off = deps({ paneOn: false });
+    expect(await routePluginCodeOpen(target, off)).toBe("editor");
+    expect(off.openPreview).not.toHaveBeenCalled();
+  });
+
   it("labels a target as project/path:range", () => {
     expect(targetLabel(parsePluginCodeOpen(MSG)!)).toBe("demo/src/agent.py:12-20");
     expect(targetLabel(parsePluginCodeOpen({ ...MSG, end_line: 12 })!)).toBe("demo/src/agent.py:12");
@@ -56,6 +68,7 @@ function deps(over: Partial<RouteDeps> = {}): RouteDeps {
     hostEditor: false,
     openHost: vi.fn(async () => true),
     open: vi.fn(),
+    openPreview: vi.fn(),
     navigate: vi.fn(),
     copy: vi.fn(async () => true),
     ...over,

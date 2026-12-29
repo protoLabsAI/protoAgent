@@ -125,6 +125,13 @@ export function openDiff(project: string, path?: string): void {
   }
 }
 
+/** Show `project` in the pane's Preview tab, with `path` as the open file behind it. It never
+ *  starts anything: the tab asks the operator before it serves or runs the project. */
+export function openPreview(ref: CodeRef): void {
+  openCode(ref);
+  if (isCodePaneEnabled()) useCodeViewer.setState({ tab: "preview", diffProject: ref.project });
+}
+
 // ── Follow mode ─────────────────────────────────────────────────────────────────────────
 let lastJump = 0;
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;

@@ -135,6 +135,8 @@ WORKSPACE_TOOLS = (
     "write_file",
     "run_command",
     "search_files",
+    "swarm_start",
+    "swarm_save",
 )
 
 
@@ -171,6 +173,7 @@ def test_workspace_skill_has_one_rule_per_workspace_contract():
         "5. **Offer variations": ("save_variation", "keep_variation", "flips"),
         "6. **Know what undo can restore.**": ("outside the project", "background process", "what undo will restore"),
         "7. **Never touch `.git` or secrets.**": (".env", "credentials", "latest message"),
+        "8. **Use a swarm": ("when `swarm_start` is available", "small and medium changes yourself", "keep the operator's edits"),
     }
     flat = " ".join(body.split())
     for head, musts in rules.items():

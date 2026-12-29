@@ -25,6 +25,10 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
   must not reload it. It reloads when the run changes state, for example when
   the review finishes.
 - Code is highlighted with the code viewer's themes. It shows as plain text first.
+- One primary action on a finished run: save it in a project. After that the message says where it went,
+  with **Open the preview** and **Undo**. Reading and editing code belongs to the Code pane.
+- Versions are switched above the result. File names never show the version's folder.
+- Files from an existing project are marked **new** or **changed**.
 - Refreshing never discards text, focus, scroll position or open sections.
 - Model output is escaped. Only links between the run's own files are live.
 - Use worker titles. Show IDs only for support, under **Copy run ID**.
@@ -49,5 +53,5 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
 ## Design system gaps
 
 The view stands in for these with layout CSS on design tokens: a steps list, a
-non-modal side panel, a hollow status dot, a safe Markdown renderer for pages
+non-modal side panel, a hollow status dot, a styled select, a safe Markdown renderer for pages
 without a build step, and popover behavior in the plugin kit.

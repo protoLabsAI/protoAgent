@@ -71,3 +71,11 @@ or are about to change beside chat, and cite `path:line`.
    Do not read or write `.env` files, keys, tokens or credentials, even when a pick or a
    file points at them. Do not commit, push, merge or open a PR unless the operator's latest
    message asks for it; an earlier request does not carry over.
+
+8. **Use a swarm for large or parallel builds, when `swarm_start` is available.** Do small and
+   medium changes yourself: a swarm costs several model calls and can't run code. Suggest one,
+   or use one when the operator asks, for a new site or screen with several parts, or for two to
+   four full takes at once (`versions`). Pass the `project` and in `context` every file the workers
+   must change or match. When it finishes, call `swarm_save` instead of retyping the files, then
+   check the Preview as in step 4. Several versions arrive as variations, as in step 5. If the save
+   says a file changed, keep the operator's edits: read both and merge with `edit_file`.

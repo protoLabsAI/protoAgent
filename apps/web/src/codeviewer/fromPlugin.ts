@@ -7,7 +7,7 @@ import { editorLabel, makeEditorLinker, joinProjectPath, type EditorId } from ".
 import { getEditorPref, getOpenFilesIn, type OpenFilesIn } from "../lib/editorPref";
 import { queryClient } from "../lib/queryClient";
 import { isCodePaneEnabled, isHostEditorConfigured } from "./enabled";
-import { openCode } from "./open";
+import { openCode, openPreview } from "./open";
 import type { CodeRef } from "./store";
 
 // "Open this code" from a plugin view (`protoagent:code:open`) — first user: the Artifact
@@ -35,6 +35,8 @@ export type PluginCodeTarget = {
   note?: string;
   /** The page's explicit destination (`open_in`); undefined = route by the operator's prefs. */
   openIn?: PluginCodeDestination;
+  /** Show the running project instead of the file, when the code pane is what opens. */
+  tab?: "preview";
 };
 
 export type PluginCodeDestination = "pane" | "editor";
@@ -58,7 +60,7 @@ export function parsePluginCodeOpen(m: unknown): PluginCodeTarget | null {
   const endLine = line && posInt(end) && end >= line ? end : undefined;
   const note = typeof o.note === "string" && o.note.trim() ? o.note.trim().slice(0, MAX.note) : undefined;
   const openIn = o.open_in === "pane" || o.open_in === "editor" ? o.open_in : undefined;
-  return { project, path, line, endLine, note, ...(openIn ? { openIn } : {}) };
+  return { project, path, line, endLine, note, ...(openIn ? { openIn } : {}), ...(o.tab === "preview" ? { tab: "preview" as const } : {}) };
 }
 
 export function targetLabel(t: PluginCodeTarget): string {
@@ -77,6 +79,7 @@ export type RouteDeps = {
   /** POST /api/fs/open-in-editor; false when the server refused (not local, launch failed…). */
   openHost: (t: PluginCodeTarget) => Promise<boolean>;
   open: (ref: CodeRef) => void;
+  openPreview: (ref: CodeRef) => void;
   navigate: (href: string) => void;
   copy: (text: string) => Promise<boolean>;
 };
@@ -98,7 +101,7 @@ async function editorHref(t: PluginCodeTarget, deps: RouteDeps): Promise<string 
 /** Route one target. Pure over `deps` (unit-tested); `defaultRouteDeps()` wires the console. */
 export async function routePluginCodeOpen(t: PluginCodeTarget, deps: RouteDeps): Promise<RouteOutcome> {
   const pane = () =>
-    deps.open({ project: t.project, path: t.path, line: t.line, endLine: t.endLine, note: t.note, source: "link" });
+    (t.tab === "preview" ? deps.openPreview : deps.open)({ project: t.project, path: t.path, line: t.line, endLine: t.endLine, note: t.note, source: "link" });
   // The pane first: an explicit "pane", or no explicit choice and the operator didn't pick the editor.
   const paneFirst = t.openIn ? t.openIn === "pane" : deps.openIn !== "editor";
   if (deps.paneOn && paneFirst) {
@@ -174,6 +177,11 @@ export function defaultRouteDeps(): RouteDeps {
       }
     },
     open: (ref) => openCode(ref),
+    openPreview: (ref) => {
+      // The project may have been added a moment ago.
+      void queryClient.invalidateQueries({ queryKey: FS_ROOTS_QUERY_KEY });
+      openPreview(ref);
+    },
     navigate: (href) => {
       // A custom scheme (zed://, vscode://) goes to the OS without unloading the page.
       window.location.href = href;

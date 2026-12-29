@@ -57,6 +57,21 @@ the response contract and file constraints. There is no independent factual
 check of the synthesis. Board sends the full files and prose to its verifier.
 Standalone operators review the final answer before using it.
 
+### Handing work to a project
+
+A swarm builds something in parallel. The [Engineer workspace](./0112-console-code-pane.md) refines it in
+a real project. They stay separate and meet in two places, through what the workspace already has:
+
+- **In:** the operator or agent names project files. The run copies them once. Workers still have no tools
+  and no access to the project.
+- **Out:** one explicit save writes the accepted files through the project fence, the per-file edit locks
+  and the per-turn undo journal. A save from the console gets its own journal entry, so there is no second
+  undo. A file that changed since the copy stops the save. Only the operator can choose to replace it.
+
+Alternatives use the same plan. One worker makes each complete version, and saving them from a chat loads
+the workspace's variations. Rejected: workers that edit the project directly, which would mix concurrent
+unreviewed edits with the operator's own, and a second editor, diff or variation picker in the Swarms view.
+
 ## Options considered
 
 - Independent background tasks work well for separable requests. They leave
