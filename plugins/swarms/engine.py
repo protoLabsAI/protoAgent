@@ -164,6 +164,8 @@ class Run(RunOptions):
             raise Conflict("Plan changed. Refresh before editing.")
         if self.state == "cancelled":
             raise Conflict("Cancelled swarm")
+        if change.action == "cancel" and self.state == "done":
+            raise Conflict("This swarm already finished. Its accepted result stays available.")
         self.revision += 1
         feedback, self.summary = self.summary, ""
         key = change.target
