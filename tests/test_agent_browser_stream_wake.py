@@ -169,7 +169,8 @@ def browser(monkeypatch):
                 return stalled
 
             async def dispatch(self, msg):
-                b.sizes.append((self.page_ws, msg["w"], msg["h"]))
+                if msg["t"] == "resize":
+                    b.sizes.append((self.page_ws, msg["w"], msg["h"]))
 
         monkeypatch.setitem(bp._recoveries, bp.runtime.shared_session_name(), bp._Recovery())
         monkeypatch.setattr(bs, "CDPStream", Stream)
@@ -248,7 +249,7 @@ def test_a_stream_that_drew_is_left_alone(browser):
     with _connect(b) as ws:
         assert ws.receive_json()["t"] == "nav"
         ws.send_json({"t": "resize", "w": 300, "h": 200})
-        ws.send_json({"t": "resize", "w": 301, "h": 200})
+        ws.send_json({"t": "reopen-not-a-thing"})
     assert b.log == [("arm", "ws://page1")]
 
 
