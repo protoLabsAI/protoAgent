@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarms</title>
+<script>
+  const base = location.pathname.split('/plugins/')[0];
+  const css = document.createElement('link');
+  css.rel = 'stylesheet'; css.href = base + '/_ds/plugin-kit.css';
+  document.head.append(css);
+</script>
+<style>
+* { box-sizing: border-box }
+body { background:var(--pl-color-bg); color:var(--pl-color-fg); margin:0; font:14px/1.55 var(--pl-font-sans) }
+main { max-width:1080px; margin:auto; padding:clamp(14px,4vw,44px) }
+h1,h2,h3,p { margin:0; overflow-wrap:anywhere }
+h1 { font-size:23px; letter-spacing:-.7px }
+h2 { font-size:18px }
+#goal { font-size:16px }
+#goal:not(.expanded) { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden }
+#expand { padding:0; border:0; background:none; font:inherit; color:var(--pl-color-accent); justify-self:start }
+h3 { font-size:15px }
+small, .muted, label { color:var(--pl-color-fg-muted); font-size:13px }
+small { overflow-wrap:anywhere }
+header,.bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+header { margin-bottom:28px }
+header select { margin-left:auto; width:min(360px,50%) }
+.push { margin-left:auto }
+.panel,dialog { border:1px solid var(--pl-color-border-strong); border-radius:12px; padding:20px;
+  background:var(--pl-color-bg-raised); color:inherit }
+dialog { width:min(480px,95%) }
+dialog::backdrop { background:var(--pl-color-overlay) }
+.stack { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) }
+.fields { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+input,textarea,select { display:block; font:inherit; width:100%; padding:10px; margin-top:4px;
+  background:var(--pl-color-bg); color:var(--pl-color-fg); border:1px solid var(--pl-color-border-strong); border-radius:7px }
+textarea { resize:vertical; min-height:88px; font-size:15px }
+input[type=checkbox] { display:inline; width:auto; margin:0 6px 0 0; vertical-align:middle }
+button,summary { cursor:pointer }
+details { min-width:0 }
+summary { color:var(--pl-color-fg-muted); overflow-wrap:anywhere }
+details[open] > summary { margin-bottom:8px }
+pre,.prose { overflow-wrap:anywhere; white-space:pre-wrap; margin:0 }
+pre { background:var(--pl-color-bg); padding:12px; max-height:300px; overflow:auto; font-size:12px }
+.state { font:600 11px var(--pl-font-mono); text-transform:uppercase; letter-spacing:.06em;
+  border:1px solid currentColor; padding:4px 7px; border-radius:6px; color:var(--pl-color-fg-muted) }
+.running,.planning,.reviewing,.checking { color:var(--pl-color-accent) }
+.failed,.blocked,#error { color:var(--pl-color-status-error); overflow-wrap:anywhere }
+.done { color:var(--pl-color-status-success) }
+#error:not(:empty) { margin-bottom:12px }
+progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
+#assignments { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); gap:14px; align-items:start }
+#assignments .panel { padding:16px }
+#history { padding:0 0 0 20px; color:var(--pl-color-fg-muted); font:12px/1.9 var(--pl-font-mono) }
+[hidden] { display:none!important }
+@media(max-width:610px){ .fields { grid-template-columns:1fr } header select { order:3; width:100% } }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Swarms</h1><select id="runs" aria-label="Run history"></select>
+<button class="pl-btn" id="new">New swarm</button></header>
+<p id="error" role="alert"></p>
+<form class="panel stack" id="create" hidden>
+<h2>What should the team deliver?</h2>
+<textarea name="goal" aria-label="Goal" placeholder="Build an offline feed reader with a search field and a landing page." required maxlength="64000"></textarea>
+<p class="muted">Workers produce answers or new text files. They cannot see your project or execute the generated code.</p>
+<div class="fields">
+<label>Lead and reviewer<select name="lead_model"><option value="">Primary model</option></select></label>
+<label>Workers<select name="worker_model"><option value="">Role default</option></select></label>
+<label>Concurrent workers<input name="concurrency" type="number" min="1" max="8" required value="3"></label>
+<label>Dispatch budget, including review<input name="budget" type="number" min="3" max="64" required value="24"></label>
+</div>
+<label><input name="peer_checks" type="checkbox">Peer checks · Independent workers share evidence after drafting. Allow up to one extra dispatch per worker.</label>
+<div class="bar"><small>Saved on this instance</small><button class="pl-btn pl-btn--primary push">Start swarm</button></div>
+</form>
+<section class="stack" id="dashboard" hidden>
+<div class="panel stack">
+<div class="bar"><span id="status" class="state"></span><small id="meta"></small></div>
+<h2 id="goal"></h2>
+<button id="expand" hidden>Show full goal</button>
+<progress aria-label="Completed assignments" id="progress"></progress>
+<div class="bar"><span id="count"></span><small class="push" id="usage"></small></div>
+<small id="models"></small>
+<small id="measured" hidden></small>
+<div class="bar" id="actions"></div>
+</div>
+<details id="report" class="panel" hidden><summary id="heading"></summary><div class="prose" id="answer"></div></details>
+<div id="assignments"></div>
+<details><summary>Run history</summary><ol id="history"></ol></details>
+</section>
+<dialog id="editor">
+<form id="edit" class="stack">
+<h2 id="editTitle"></h2>
+<div id="adding" class="stack">
+<label>Assignment ID<input name="id" pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="icon"></label>
+<label>Prerequisite IDs, comma separated<input name="needs"></label>
+<label>Output files, comma separated<input name="files" placeholder="icon.svg"></label>
+<label>Required text, one check per line<textarea name="requires" placeholder="Optional exact matches"></textarea></label>
+</div>
+<label>Instructions<textarea name="prompt" required maxlength="6000"></textarea></label>
+<small id="hint"></small><p id="editError" role="alert"></p>
+<div class="bar"><button type="button" id="dismiss" class="pl-btn">Back</button><button class="pl-btn pl-btn--primary push">Apply</button></div>
+</form>
+</dialog>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const kit = await import(base + '/_ds/plugin-kit.js').catch(err=>{
+  $('error').textContent='Plugin kit failed to load. Check the console build and reload.';
+  throw err;
+});
+kit.initPluginView();
+const path = '/api/plugins/swarms/runs';
+const create = $('create'), edit = $('edit');
+let selected = null, current, editing, sequence = 0, sending = false;
+function node(tag, text, style) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (style) el.className = style;
+  return el;
+}
+function button(label, action, primary=false) {
+  const el = node('button',label,'pl-btn' + (primary ? ' pl-btn--primary' : ''));
+  el.onclick = action;
+  return el;
+}
+async function request(url, data) {
+  const res = await kit.apiFetch(url, data ? {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  } : {});
+  const body = await res.json();
+  if (!res.ok) throw Error(Array.isArray(body.detail) ? body.detail[0].msg : body.detail || res.statusText);
+  return body;
+}
+function showError(err) { $(editing ? 'editError' : 'error').textContent = err.message; }
+async function refresh() {
+  const stamp = ++sequence;
+  const {runs} = await request(path);
+  if (stamp !== sequence) return;
+  if (selected === null) selected = runs[0]?.id || '';
+  const options = runs.map(r => new Option(r.state + ' · ' + (r.owner ? r.owner+' · '+r.id : r.goal), r.id));
+  if (document.activeElement !== $('runs')) $('runs').replaceChildren(new Option('Select a run', ''), ...options);
+  $('runs').value = selected;
+  $('create').hidden = !!selected;
+  $('dashboard').hidden = !selected;
+  if (!selected) return;
+  if (current?.id === selected && current.updated === runs.find(r=>r.id===selected)?.updated) return;
+  const run = await request(path+'/'+selected);
+  if (stamp !== sequence) return;
+  current = run;
+  draw(run);
+  // Use turn costs once. Ledger edge costs describe the same work.
+  $('measured').hidden=true;
+  request('/api/runs/'+run.id).then(({turns})=>{
+    if (run!==current || !turns?.length) return;
+    const measured=[...new Set(turns.map(t=>t.model).filter(Boolean))].join(', ');
+    const tokens=turns.reduce((n,t)=>n+(t.total_tokens||0),0);
+    const priced=turns.every(t=>typeof t.cost_usd==='number');
+    const price=priced?' · $'+turns.reduce((n,t)=>n+t.cost_usd,0).toFixed(3):'';
+    $('measured').textContent='Recorded usage · '+measured+' · '+tokens.toLocaleString()+' tokens'+price;
+    $('measured').hidden=false;
+  }).catch(()=>{}); // The ledger is optional.
+}
+async function send(data, run) {
+  if (sending) return;
+  sending = true;
+  $('error').textContent = $('editError').textContent = '';
+  try {
+    const r = run ? await request(path+'/'+run.id+'/change', {...data,revision:run.revision}) : await request(path,data);
+    if (editing) $('editor').close();
+    if (!run) create.elements.goal.value='';
+    selected = r.id;
+    await refresh();
+  } catch (err) { showError(err); }
+  finally { sending = false; }
+}
+function openEditor(run, target, replace=false) {
+  editing = {run,target,replace};
+  edit.reset();
+  $('editError').textContent = '';
+  $('adding').hidden = !!target && !replace;
+  edit.elements.id.required = !target;
+  edit.elements.id.readOnly = replace;
+  if (replace) {
+    const spec=run.rows[target].spec;
+    for (const key of ['id','prompt']) edit.elements[key].value=spec[key];
+    for (const key of ['needs','files']) edit.elements[key].value=spec[key].join(', ');
+    edit.elements.requires.value=spec.requires.join('\n');
+  }
+  $('editTitle').textContent = target ? (replace?'Edit ':'Steer ')+target : 'Add assignment';
+  $('hint').textContent = target ? 'This assignment and its dependents will run again.' : 'Use a unique ID and unclaimed file paths.';
+  $('editor').showModal();
+}
+$('editor').onclose = () => {editing = null};
+$('dismiss').onclick = () => $('editor').close();
+edit.onsubmit = event => {
+  event.preventDefault();
+  const {run,target,replace} = editing;
+  const data = Object.fromEntries(new FormData(edit));
+  const parts = s => s.split(',').map(x=>x.trim()).filter(Boolean);
+  const task={id:data.id,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
+    requires:data.requires.split('\n').map(t=>t.trim()).filter(Boolean)};
+  send(target && !replace ? {action:'steer',target,prompt:data.prompt} :
+    {action:replace?'replace':'add',target,task},run);
+};
+create.onsubmit = event => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(create));
+  send({...data, peer_checks:create.elements.peer_checks.checked,
+    concurrency:Number(data.concurrency), budget:Number(data.budget)});
+};
+function choose(id) {
+  selected=id; current=null; $('error').textContent='';
+  $('dashboard').hidden=true;
+  refresh().catch(showError);
+}
+$('runs').onchange = e => choose(e.target.value);
+$('new').onclick = () => choose('');
+$('expand').onclick = () => {
+  const expanded=$('goal').classList.toggle('expanded');
+  $('expand').textContent=expanded?'Collapse goal':'Show full goal';
+};
+async function download(run) {
+  const resp = await kit.apiFetch(path+'/'+run.id+'/files');
+  if (!resp.ok) throw Error('Result changed. Refresh and try again.');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(await resp.blob()); a.download=run.id+'.zip';
+  a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+function detail(key,label,text,tag='p') {
+  const el = node('details',''); el.dataset.key=key;
+  el.append(node('summary',label),node(tag,text,'prose'));
+  return el;
+}
+// Keep model output inert, including HTML, while making short emphasis readable.
+function answer(text) {
+  const body=$('answer');
+  body.replaceChildren();
+  for (const part of text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)) {
+    if (/^\*\*[^*\n]+\*\*$/.test(part)) body.append(node('strong',part.slice(2,-2)));
+    else if (/^`[^`\n]+`$/.test(part)) body.append(node('code',part.slice(1,-1)));
+    else body.append(part);
+  }
+}
+function draw(run) {
+  const rows=Object.values(run.rows);
+  const done=rows.filter(r=>r.state==='done').length;
+  const active=['planning','running','reviewing'].includes(run.state);
+  $('status').className='state '+run.state; $('status').textContent=run.state;
+  $('meta').textContent=[run.owner,run.id,'revision '+run.revision].filter(Boolean).join(' · ');
+  if ($('goal').textContent !== run.goal) {
+    $('goal').classList.remove('expanded');
+    $('expand').textContent='Show full goal';
+  }
+  $('goal').textContent=run.goal;
+  $('expand').hidden=!$('goal').classList.contains('expanded') && $('goal').scrollHeight<=$('goal').clientHeight;
+  $('count').textContent=done+' of '+rows.length+' assignments complete';
+  $('progress').value=done; $('progress').max=rows.length || 1;
+  $('usage').textContent=run.used+' / '+run.budget+' dispatches · '+run.concurrency+' workers max'+(run.peer_checks?' · Peer checks':'');
+  $('models').textContent='Lead '+(run.lead_model||'· primary model')+'   /   Workers '+(run.worker_model||'· role default');
+  const actions=$('actions'); actions.replaceChildren();
+  if (window.parent!==window) actions.append(button('View run',()=>parent.postMessage(
+    {type:'protoagent:run:open',run_id:run.id}, location.origin)));
+  const editable=run.state!=='cancelled' && run.used<run.budget && (!run.owner || active);
+  if (run.owner && !active) actions.append(node('small','Request changes through '+run.owner+'.'));
+  if (editable && rows.length) actions.append(button('Add assignment',()=>openEditor(run)));
+  if (editable && run.state==='blocked') {
+    const reviewed=Object.keys(run.rows).length && Object.values(run.rows).every(r=>r.state==='done');
+    if (!reviewed || run.failed_assignments.length) actions.append(button('Retry',()=>send({action:'retry'},run),true));
+    if (reviewed) actions.append(button('Review again',()=>send({action:'review'},run)));
+  }
+  if (active) actions.append(button('Cancel swarm',()=>send({action:'cancel'},run)));
+  if (run.state==='done') actions.append(button('Download ZIP',()=>download(run).catch(showError),true));
+  $('report').hidden=!run.summary;
+  $('report').open=run.state!=='done'||!rows.some(row=>row.spec.files.length);
+  $('heading').textContent=run.state==='done'?'Review and result':'Needs attention';
+  answer(run.summary);
+  const grid=$('assignments');
+  const opened=new Set(Array.from(grid.querySelectorAll('details[open]'),d=>d.dataset.key));
+  grid.replaceChildren();
+  for (const row of rows) {
+    const s=row.spec, card=node('article','','panel stack'), title=node('div','','bar');
+    title.append(node('h3',s.id),node('span',row.state,'state push '+row.state));
+    card.append(title,detail(s.id,'Instructions',s.prompt));
+    if (row.started && row.ended)
+      card.append(node('small','Attempt '+row.attempt+' · '+(row.ended-row.started).toFixed(1)+' s'));
+    if (s.needs.length) card.append(node('small','Needs '+s.needs.join(', ')));
+    if (s.requires.length) card.append(node('small','Required text · '+s.requires.join(' · ')));
+    if (row.error) card.append(node('p',row.error,'failed'));
+    if (row.draft?.finding) {
+      const {claim,evidence}=row.draft.finding;
+      card.append(detail(s.id+':finding','Shared finding',claim+'\n'+evidence));
+    }
+    if (row.check_note) card.append(detail(s.id+':check','Peer check',row.check_note));
+    if (row.draft && (!row.result || row.check_note)) card.append(detail(s.id+':draft','Independent draft',row.draft.summary));
+    if (row.result) {
+      card.append(detail(s.id+':result','Worker answer',row.result.summary));
+      for (const [name,text] of Object.entries(row.result.files))
+        card.append(detail(s.id+':'+name,name,text,'pre'));
+    } else if (s.files.length) card.append(node('small',s.files.join(' · ')));
+    if (editable) {
+      const tools=node('div','','bar');
+      tools.append(button('Steer',()=>openEditor(run,s.id)), button('Edit',()=>openEditor(run,s.id,true)),
+        button('Retry',()=>send({action:'retry',target:s.id},run)),
+        button('Remove',()=>send({action:'remove',target:s.id},run)));
+      card.append(tools);
+    }
+    grid.append(card);
+  }
+  for (const d of grid.querySelectorAll('details')) d.open=opened.has(d.dataset.key);
+  $('history').replaceChildren(...run.events.map(e=>node('li',
+    new Date(e.at*1000).toLocaleTimeString()+' · r'+e.revision+' · '+e.action+' '+e.target)));
+}
+request('/api/config/models/available').then(({options})=>{
+  for(const field of ['lead_model','worker_model'])
+    for(const opt of options) create.elements[field].add(new Option(opt,opt));
+}).catch(showError);
+refresh().catch(showError);
+setInterval(()=>{if (!document.hidden && !sending && !editing) refresh().catch(showError)},2500);
+</script>
+</body></html>

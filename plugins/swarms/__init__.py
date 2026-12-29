@@ -1,0 +1,146 @@
+"""One execution service for plugin tasks, operator chat and the console."""
+
+from pathlib import Path
+from weakref import WeakValueDictionary
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse, Response
+from langchain_core.tools import tool
+from langgraph.prebuilt import InjectedState
+
+from graph import sdk
+from graph.subagents.config import SubagentConfig
+
+from .engine import Conflict, Swarms
+from .plan import PLANNER, REVIEWER, WORKER, Change, Request, error_message, payload
+
+
+def _access(state):
+    return (isinstance(state, dict) and state.get("operator_chat_turn") is True
+            and not state.get("subagent_fence") and not state.get("incognito"))
+
+
+def _tools(service):
+    denied = "Swarm records are persistent. Use a regular operator chat."
+
+    @tool
+    async def swarm_start(goal: str, lead_model: str = "", worker_model: str = "",
+                          concurrency: int = 3, budget: int = 24, peer_checks: bool = False, *,
+                          state: Annotated[Any, InjectedState] = None) -> str:
+        """Start a standalone swarm on explicit request. For work owned by a Project Manager,
+        use the board task assigned to "swarm". Workers draft answers or new text files,
+        then a reviewer checks the whole. No repo access. Model names are optional qualified
+        chat models. Enable peer_checks for one round of independent evidence checks.
+        Return the ID immediately. Follow it in Swarms or use swarm_status later."""
+        if not _access(state):
+            return denied
+        try:
+            return payload(**service.create(Request(goal=goal, lead_model=lead_model, worker_model=worker_model,
+                                                    concurrency=concurrency, budget=budget, peer_checks=peer_checks)).brief())
+        except ValueError as exc:
+            return error_message(exc)
+
+    @tool
+    async def swarm_status(run_id: str, *, state: Annotated[Any, InjectedState] = None) -> str:
+        """Inspect a swarm, its revision, assignment IDs, failures and final answer."""
+        if not _access(state):
+            return denied
+        if not (run := service.runs.get(run_id)):
+            return "Unknown swarm"
+        return payload(**run.brief(), summary=run.summary, failed_assignments=run.failed_assignments, assignments=[
+            dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, files=row.spec.files,
+                 state=row.state, error=row.error, check_note=row.check_note,
+                 summary=row.result.summary[:500] if row.result else "")
+            for k, row in run.rows.items()
+        ])
+
+    @tool
+    async def swarm_change(run_id: str, revision: int, action: str, target: str = "", prompt: str = "",
+                           task: dict | None = None, *, state: Annotated[Any, InjectedState] = None) -> str:
+        """Change a swarm at the revision returned by swarm_status. Use add with task
+        {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
+        and a full task of the same ID to change dependencies or checks, remove with target ID,
+        retry failed work with optional target, review to recheck unchanged results, or cancel for the whole swarm. Steering reruns affected tasks."""
+        if not _access(state):
+            return denied
+        try:
+            command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task)
+            return payload(**service.change(run_id, command).brief())
+        except KeyError:
+            return "Unknown swarm"
+        except ValueError as exc:
+            return error_message(exc)
+
+    return [swarm_start, swarm_status, swarm_change]
+
+
+def _api(service):
+    router = APIRouter()
+
+    def call(fn, *args):
+        try:
+            return fn(*args)
+        except KeyError:
+            raise HTTPException(404, "Unknown swarm") from None
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, error_message(exc)) from exc
+
+    @router.get("/runs")
+    async def runs():
+        return {"runs": service.runs.briefs()}
+
+    @router.post("/runs", status_code=202)
+    async def start(body: Request):
+        return call(service.create, body)
+
+    @router.get("/runs/{run_id}")
+    async def read(run_id: str):
+        return call(service.runs.__getitem__, run_id)
+
+    @router.post("/runs/{run_id}/change")
+    async def change(run_id: str, body: Change):
+        return call(service.change, run_id, body)
+
+    @router.get("/runs/{run_id}/files")
+    async def download(run_id: str):
+        data = call(service.archive, run_id)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"'})
+
+    return router
+
+
+# Settings reloads reuse the plugin module. The host keeps surfaces with
+# identical stop handlers alive, so every new route must bind that same owner.
+_instances = WeakValueDictionary()
+
+
+def register(registry):
+    root = sdk.plugin_store(plugin_id=registry.plugin_id)
+    service = _instances.get(root)
+    if service is None or not service.online:
+        service = _instances[root] = Swarms(root)
+    registry.register_service("execute", service.execute, description="Run a swarm for one task and await its reviewed delivery.")
+    registry.register_surface(service.start, stop=service.stop, name="swarms")
+    for role, prompt, description in (
+        ("swarm-worker", WORKER, "Produce an assigned swarm deliverable."),
+        ("swarm-planner", PLANNER, "Plan the assignments for one swarm."),
+        ("swarm-reviewer", REVIEWER, "Verify the combined swarm delivery."),
+    ):
+        registry.register_subagent(SubagentConfig(
+            name=role, description=description, system_prompt=prompt, tools=[], inherit_read_tools=False,
+            max_turns=2, lead_visible=False, allow_skill_emission=False,
+        ))
+    registry.register_tools(_tools(service))
+    registry.register_work_provider("swarms", service.work, label="OPEN SWARMS")
+    registry.register_router(_api(service), prefix="/api/plugins/swarms")
+    public = APIRouter()
+
+    @public.get("/view")
+    async def view():
+        return HTMLResponse(Path(__file__).with_name("view.html").read_text(encoding="utf-8"))
+
+    registry.register_router(public)

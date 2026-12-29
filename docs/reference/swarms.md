@@ -1,0 +1,199 @@
+# Swarms API and limits
+
+Enable the bundled `swarms` plugin on the target instance. For setup and a
+worked example, see [Start and steer a swarm](/guides/swarms).
+The routes below use [operator authentication](/reference/operator-api).
+Send request bodies as JSON.
+
+## Plugin service
+
+Resolve `swarms.execute` at call time on the same instance. A parent plugin
+awaits one delivery and owns scheduling, cancellation, retries and acceptance.
+Use a stable owner such as `project_board:bd-42`. Only one run per owner can
+be active at a time.
+
+```python
+from graph import sdk
+
+
+async def draft(task_id, goal):
+    execute = sdk.service("swarms.execute")
+    if execute is None:
+        return {"ok": False, "error": "Enable Swarms on this instance."}
+    return await execute(goal, owner=f"example:{task_id}", concurrency=2)
+```
+
+The service accepts the [create fields](#create-a-run) plus a required
+`owner` of 1–200 characters and optional `review_instructions` for the final
+reviewer only. These two fields are unavailable to HTTP and chat callers.
+Success returns `ok: true`, `id`, `revision`, `summary` and `files` (a list of
+paths), plus `file_contents` mapping each path to its full text. Download the ZIP by ID.
+Call outside a background slot. Nested waits are refused to prevent deadlock.
+Capacity refusals and service interruptions include `retryable: true`. Refusal or failure returns `ok: false`,
+`error` and the run ID if one was allocated. Cancelling the caller stops
+the workers and propagates cancellation.
+
+While a parent call is active, the same run and change routes support
+inspection and steering. A terminal result is immutable. The parent owns
+recovery and the Work entry. Swarms saves only the final execution record
+for a parent call. Standalone runs checkpoint each dispatch and can resume
+on startup.
+
+## Runs
+
+| Method and path | Result |
+| --- | --- |
+| `POST /api/plugins/swarms/runs` | HTTP 202 and the initial run record. Save its `id`. |
+| `GET /api/plugins/swarms/runs` | A `runs` array of summaries, most recently updated first. Each includes `done` and `total` assignment counts. |
+| `GET /api/plugins/swarms/runs/{id}` | The run record, including `revision`, `state`, `used`, `budget`, `rows`, `events` and `summary`. |
+| `POST /api/plugins/swarms/runs/{id}/change` | The revised record. Work can continue after the response. |
+| `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available only in `done`. |
+
+The agent tools are `swarm_start`, `swarm_status` and `swarm_change`.
+They require a regular operator chat. The status tool returns a compact
+summary. Use the run endpoint for full worker outputs. Supply an explicit
+task list through the API.
+
+## Create a run
+
+A body containing only `goal` asks the lead to plan. To specify the work
+yourself, send a nonempty `tasks` array. This example allows the first two
+workers to run together. The third receives both results.
+
+```json
+{
+  "goal": "Write a welcome pack for a hiking club with an index linking both documents.",
+  "concurrency": 2,
+  "budget": 10,
+  "tasks": [
+    {"id": "welcome", "prompt": "Welcome new members.", "files": ["welcome.md"]},
+    {"id": "kit", "prompt": "List water and layers.", "files": ["kit.md"], "requires": ["water"]},
+    {"id": "index", "prompt": "Link to both documents.", "needs": ["welcome", "kit"], "files": ["README.md"]}
+  ]
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `goal` | Required. 1–64,000 characters after trimming. |
+| `lead_model` | Optional chat model for the `swarm-planner` and `swarm-reviewer` roles. Defaults to the primary model. Role pins take precedence. |
+| `worker_model` | Optional chat model override for the `swarm-worker` role. A configured role pin wins. With neither, workers use the auxiliary model or the primary model. |
+| `concurrency` | 1–8 workers per run. Defaults to 3. |
+| `peer_checks` | Boolean, off by default. Enables one bounded exchange among assignments without prerequisites. |
+| `budget` | 3–64 dispatches. Defaults to 24. An explicit plan needs at least one dispatch per assignment plus one for review. |
+| `tasks` | Up to 12 assignments. Omitted or empty enables automatic planning. |
+
+Use model IDs from `GET /api/config/models/available` under `options`.
+Each model ID accepts up to 180 characters. Unknown request fields are rejected.
+Explicit `acp:` overrides are rejected. Before sending sensitive material,
+check the selected connections, role pin and [fallback models](/guides/model-fallback-chains).
+The lead receives the goal and reviews the submissions together. Workers
+receive their assignment, the goal and prerequisite results. A revision can
+also include a previous draft and feedback.
+
+### Peer checks
+
+Set `peer_checks` on the create request, plugin service or `swarm_start` tool.
+The current Project Board adapter uses the default. For two or more independent
+assignments, allow one extra dispatch for each of them. For example, two
+independent assignments and one dependent need a budget of six, or seven
+with automatic planning. The automatic planner conservatively allows room
+for checks on every assignment.
+
+An independent row can enter `waiting` after it finishes drafting. Once all
+independent drafts exist, each participant can see other participants'
+`draft.finding` values. These contain `claim` and `evidence` of up to 400
+characters each. A missing finding is a pass. Peers receive no other
+worker's draft, private chat transcript or tool permissions. They still
+share the goal. Each recipient with evidence enters `checking` once and
+returns its final result and a `check_note` of up to 400 characters. A
+participant with no incoming evidence keeps its draft without another call.
+Dependent assignments read the final results of their prerequisites.
+
+Changing an independent assignment revokes its draft and the checks that
+could use it. Other independent drafts remain available. Affected checks
+and their dependents run again. The same dispatch budget covers all rounds.
+
+### Assignment fields
+
+- `id` is required and unique within the plan. Use a lowercase ASCII letter
+  followed by up to 39 lowercase ASCII letters, digits, underscores or hyphens.
+- `prompt` is required and accepts 1–6,000 characters after trimming.
+- `needs` lists up to 11 prerequisite IDs. They must exist and cannot repeat or form
+  cycles. A worker becomes eligible when all its prerequisites succeed.
+- `files` lists up to eight paths. Omit it for a prose assignment. File
+  outputs must match the assigned paths exactly, with nonempty text totaling
+  at most 24,000 characters per assignment.
+- `requires` lists up to 12 literal, case-sensitive strings of 1–6,000
+  characters each after trimming. Each must occur
+  in at least one submitted file, or in the worker summary for a prose
+  assignment. One matching file is sufficient for each string.
+
+Use relative paths of at most 180 characters with forward slashes. Start each
+component with an ASCII letter, digit or underscore. Subsequent characters
+can also include dots and hyphens. Avoid trailing dots, hidden files and
+reserved device names. Paths must be unique ignoring case. A file cannot
+also be a directory containing another output.
+
+## Change a run
+
+Send the current `revision` from the run record and an `action`. Revisions
+start at 1. Use the returned revision for the next edit. For example, send
+this to `POST /api/plugins/swarms/runs/{id}/change` for the plan above.
+
+```json
+{"revision": 1, "action": "steer", "target": "kit", "prompt": "Include a warm hat for the summit."}
+```
+
+| Action | Additional fields and behavior |
+| --- | --- |
+| `add` | `task` is a full assignment with a new ID. |
+| `steer` | `target` identifies the assignment. `prompt` adds instructions. The combined prompt, including the operator update label, must fit in 6,000 characters. |
+| `replace` | `target` and a complete `task` with that same ID replace the specification. |
+| `remove` | `target` must have no remaining dependents. At least one assignment must remain. |
+| `retry` | With `target`, rerun that assignment. Without it, retry failed planning, failed workers or the rejected `failed_assignments` with reviewer feedback. |
+| `review` | Review again with unchanged submissions on a blocked run with all assignments complete. |
+| `cancel` | Stop an active or blocked run. Cancellation is terminal. A finished run refuses it and keeps its result. |
+
+Steering, replacing or retrying a worker invalidates its result and all
+downstream results. Unaffected work can finish across revisions. A superseded
+attempt cannot overwrite its replacement. Every changed plan needs a fresh
+review before download.
+
+To verify the example, wait for the first run to reach `done` before sending
+the edit. Poll `GET /api/plugins/swarms/runs/{id}` for revision 2. After a
+successful review with no retries, `rows.kit.attempt` and `rows.index.attempt`
+are both 2. `rows.welcome.attempt` stays at 1. Download the new ZIP and check
+`kit.md` for the requested change. If the run is `blocked`, inspect `summary`
+and the assignment errors before retrying.
+
+## State, limits and errors
+
+- A run can be `planning`, `running`, `reviewing`, `blocked`, `done` or
+  `cancelled`. Inspect `rows` by assignment ID for `spec`, `state`, `attempt`,
+  `error` and `result`. A successful result has `summary` and `files`, a map
+  from path to text. A run reaches `done` only after the lead accepts the
+  combined result in a static review.
+- Worker and reviewer summaries allow 24,000 characters each. A local worker
+  with invalid output gets one corrective attempt with the validation error
+  if the budget still covers the remaining work and review. Transport errors
+  and standalone review errors require an explicit retry. A parent run cannot
+  use **Review again**, so it can correct one malformed reviewer response
+  within budget. A rejected verdict always stops the parent call.
+- Each instance permits eight active swarms. Each model call uses a
+  [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
+  (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
+  Each dispatch has a four-minute timeout once it acquires a slot.
+  `used` counts reserved dispatches, including retries and
+  interrupted attempts. The budget does not cap tokens or spending.
+- Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
+  Saving settings keeps the coordinator running. Inactive records, including blocked
+  runs and their files, expire after 30 days at startup or the next hourly sweep
+  triggered by listing or starting work. Download anything you need to keep.
+  After a restart, unfinished generation can consume another dispatch. Keep
+  the run ID when investigating interrupted work.
+- HTTP 404 indicates an unknown run on an enabled instance. HTTP 409 indicates
+  a conflict such as a stale revision, exhausted budget, unavailable capacity
+  or download before acceptance. Read `detail` and fetch the latest run
+  before retrying a stale edit. HTTP 422 indicates invalid input, including
+  an invalid dependency graph or conflicting file paths.
