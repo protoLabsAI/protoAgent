@@ -254,7 +254,8 @@ It disables managed Git, requests a fresh read-only ACP session, and records
 A2A task and message handles in the reservation. Set `swarms.delegate_timeout_s`
 above zero and up to 3,600 seconds (default 240). After a timeout with a known
 handle, **Retry** spends a reservation collecting the existing result without
-sending a second prompt. Explicit edits still require confirmation. After interruption, only a
+sending a second prompt. If that collection fails, the next **Retry** asks you to
+confirm a resend. Explicit edits still require confirmation. After interruption, only a
 read of a known peer task is automatic. Missing handles and unconfirmed
 outcomes require operator attention. Inspect the prior invocation and any
 side effects before repeating it. Include the last `task_id` of each
