@@ -1,5 +1,7 @@
 """One execution service for plugin tasks, operator chat and the console."""
 
+import mimetypes
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -12,44 +14,79 @@ from langgraph.prebuilt import InjectedState
 
 from graph import sdk
 from graph.subagents.config import SubagentConfig
+from tools.session import _origin_session_from as origin_session_from
 
 from .engine import ConfirmRepeat, Conflict, Swarms
 from .plan import PLANNER, REPAIR, REVIEWER, WORKER, Change, Request, error_message, payload
 
 
+# A previewed app is model-written code. The sandbox gives it an opaque origin: no console
+# storage, no cookies and no readable responses from this server. Like any website it may load
+# public resources. WebKit never matches 'self' in a sandbox, so its own files need the schemes.
+APP_HEADERS = {
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups; "
+                               "default-src http: https: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; frame-ancestors 'self'",
+    "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+}
+STORAGE = "__preview-storage.js"
+
+
 def _access(state):
-    return (isinstance(state, dict) and state.get("operator_chat_turn") is True
-            and not state.get("subagent_fence") and not state.get("incognito"))
+    # Scheduled, waiting and watch turns manage swarms like any other turn. Records persist, so incognito chats cannot.
+    return isinstance(state, dict) and not state.get("subagent_fence") and not state.get("incognito")
+
+
+def _with_storage(html, name):
+    """Load the in-memory storage before the page's own scripts."""
+    tag = f'<script src="{"../" * name.count("/")}{STORAGE}"></script>'
+    for mark in (r"<head(\s[^>]*)?>", r"<html(\s[^>]*)?>", r"<!doctype[^>]*>"):
+        if found := re.search(mark, html, re.IGNORECASE):
+            return html[:found.end()] + tag + html[found.end():]
+    return tag + html
 
 
 def _tools(service):
-    denied = "Swarm records are persistent. Use a regular operator chat."
+    denied = "Swarm records are persistent. Use a regular chat."
 
     @tool
     async def swarm_start(goal: str, lead_model: str = "", worker_model: str = "",
                           concurrency: int = 3, budget: int = 24, peer_checks: bool = False, *,
                           state: Annotated[Any, InjectedState] = None) -> str:
-        """Start a standalone swarm on explicit request. For work owned by a Project Manager,
+        """Start a standalone swarm when the operator or a scheduled job asks for one. For work owned by a Project Manager,
         use the board task assigned to "swarm". Workers draft answers or new text files,
         then a reviewer checks the whole. No repo access. Model names are optional qualified
         chat models. Enable peer_checks for one round of independent evidence checks.
-        Return the ID immediately. Follow it in Swarms or use swarm_status later."""
+        Returns at once. This chat is woken when the swarm finishes or needs a decision, so end your turn
+        instead of waiting or polling. The operator can follow it and open the result in Swarms."""
         if not _access(state):
             return denied
         try:
             return payload(**service.create(Request(goal=goal, lead_model=lead_model, worker_model=worker_model,
-                                                    concurrency=concurrency, budget=budget, peer_checks=peer_checks)).brief())
+                                                    concurrency=concurrency, budget=budget, peer_checks=peer_checks),
+                                            chat=origin_session_from(state)).brief())
         except ValueError as exc:
             return error_message(exc)
 
     @tool
-    async def swarm_status(run_id: str, *, state: Annotated[Any, InjectedState] = None) -> str:
-        """Inspect a swarm, its revision, assignment IDs, failures and final answer."""
+    async def swarm_status(run_id: str = "", file: str = "", offset: int = 0, *,
+                           state: Annotated[Any, InjectedState] = None) -> str:
+        """Inspect a swarm, its revision, assignment IDs, failures, file names and final answer.
+        Omit run_id to list recent swarms. Pass file to read one finished file, or an assignment ID to read
+        its full answer, up to 20,000 characters from offset."""
         if not _access(state):
             return denied
+        if not run_id:
+            return payload(swarms=service.runs.briefs()[:20])
         if not (run := service.runs.get(run_id)):
             return "Unknown swarm"
-        return payload(**run.brief(), summary=run.summary, failed_assignments=run.failed_assignments, assignments=[
+        if file:
+            finished = {k: work for k, row in run.rows.items() if (work := row.result or row.draft)}
+            texts = {k: work.summary for k, work in finished.items()} | {n: t for work in finished.values() for n, t in work.files.items()}
+            if file not in texts:
+                return payload(error="Not finished or unknown", available=list(texts))
+            offset = max(0, offset)
+            return payload(file=file, total=len(texts[file]), offset=offset, text=texts[file][offset:offset + 20_000])
+        return payload(**run.brief(), verdict=run.verdict, summary=run.summary, stopped=run.problem, failed_assignments=run.failed_assignments, assignments=[
             dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, delegate=row.spec.delegate,
                  files=row.spec.files,
                  state=row.state, error=row.error, check_note=row.check_note,
@@ -84,7 +121,7 @@ def _tools(service):
                 (command.task and command.task.delegate) or any(row.spec.delegate for row in service.runs[run_id].rows.values())
             ):
                 return "Manage delegates in the Swarms view."
-            return payload(**service.change(run_id, command).brief())
+            return payload(**service.change(run_id, command, chat=origin_session_from(state)).brief())
         except KeyError:
             return "Unknown swarm"
         except ValueError as exc:
@@ -121,7 +158,8 @@ def _api(service):
     @router.get("/runs/{run_id}")
     async def read(run_id: str):
         with errors():
-            return service.runs[run_id]
+            run = service.runs[run_id]
+            return run.model_dump(mode="json") | {"preview": f"app/{run.id}/{run.revision}/{service.preview_key(run.id)}/"}
 
     @router.post("/runs/{run_id}/change")
     async def change(run_id: str, body: Change):
@@ -176,5 +214,20 @@ def register(registry):
     @public.get("/view")
     async def view():
         return HTMLResponse(Path(__file__).with_name("view.html").read_text(encoding="utf-8"))
+
+    @public.get("/app/{run_id}/{revision}/{key}/{name:path}")
+    async def app(run_id: str, revision: int, key: str, name: str):
+        try:
+            if name == STORAGE:
+                service.page(run_id, revision, key, "")
+                body = Path(__file__).with_name("vendor").joinpath("preview-storage.js").read_text(encoding="utf-8")
+            else:
+                body = service.page(run_id, revision, key, name)
+        except KeyError:
+            raise HTTPException(404, "Not found") from None
+        kind = mimetypes.guess_type(name)[0] or "text/plain"
+        if kind == "text/html":
+            body = _with_storage(body, name)
+        return Response(body, media_type=kind, headers=APP_HEADERS)
 
     registry.register_router(public)

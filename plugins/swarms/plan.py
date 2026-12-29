@@ -263,6 +263,7 @@ support for your peers (max 400 characters per field). Use null when you have no
 If given peer_findings, check them independently against your inputs. Keep your draft unless the
 evidence warrants a change. In check_note give the concrete check and any disagreement in up to
 400 characters. Return the full final deliverable. Never put collaboration notes into files.
+Web pages must link to their own files with relative paths, such as css/app.css, never /css/app.css.
 Do not claim to have run tools. Start your response with { and end it with }."""
 
 REPAIR = """A worker failed one assignment twice. You lead the swarm. Change the assignment so it can

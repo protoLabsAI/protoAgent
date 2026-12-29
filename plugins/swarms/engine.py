@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hmac
 import io
 import json
 import logging
+import secrets
 import tempfile
 import time
 import uuid
@@ -113,6 +115,7 @@ class Row(BaseModel):
 class Run(RunOptions):
     id: str = Field(default_factory=lambda: "sw-" + uuid.uuid4().hex[:16])
     owner: str = ""
+    chat: str = ""
     review_instructions: str = Field(default="", exclude=True)
     review_error: str = Field(default="", exclude=True)
     used: int = 0
@@ -606,6 +609,7 @@ class Swarms:
         self.waiters: dict[str, asyncio.Future[Run]] = {}
         self.exports: dict[str, asyncio.Task] = {}
         self.online = False
+        self._key = b""
 
     def _save(self, run):
         # The parent owns recovery for a plugin call. Only its immutable receipt
@@ -615,6 +619,28 @@ class Swarms:
             waiter = self.waiters.pop(run.id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(run)
+            if run.chat and not run.owner and not run.accepted_by and run.state in {"done", "blocked"}:
+                self._report(run)
+
+    def _report(self, run):
+        """Wake the chat that manages this run. Each stop reports once, even across restarts."""
+        name = f"{run.title or run.goal[:80]!r} ({run.id}, revision {run.revision})"
+        if run.state == "done":
+            news = f"Swarm {name} finished and its reviewer accepted the result. Read it with swarm_status, " \
+                   "open the files that matter, then tell the operator what they got and anything they should know."
+        else:
+            news = f"Swarm {name} stopped and needs a decision ({run.problem.get('kind')}): {run.problem.get('message', '')[:600]}\n" \
+                   "Look at it with swarm_status. If the operator's request already answers it, continue with swarm_change. " \
+                   "Otherwise ask the operator one plain question."
+        key = f"swarm-{run.id}-{run.revision}-{run.used}-{run.state}"
+        try:
+            if run.chat in (sdk.deleted_chat_sessions([run.chat]) or ()):
+                return
+            sent = sdk.run_in_session(run.chat, news, job_id=key, enqueue_key=key)
+            if not sent["ok"]:
+                log.warning("Swarm %s could not report to its chat: %s", run.id, sent["message"])
+        except Exception:  # noqa: BLE001 - a report must never break the run it describes
+            log.exception("Swarm %s could not report to its chat", run.id)
 
     async def start(self):
         if self.online:
@@ -661,9 +687,9 @@ class Swarms:
             if row.spec.delegate and (run.owner or not isinstance(allowed, list) or row.spec.delegate not in allowed):
                 raise Conflict("Only standalone assignments to explicitly allowed delegates are supported")
 
-    def create(self, request: Request, *, owner: str = "", review_instructions: str = "") -> Run:
+    def create(self, request: Request, *, owner: str = "", chat: str = "", review_instructions: str = "") -> Run:
         self._require_capacity()
-        run = Run(owner=owner, review_instructions=review_instructions, **request.model_dump(exclude={"tasks"}))
+        run = Run(owner=owner, chat=chat, review_instructions=review_instructions, **request.model_dump(exclude={"tasks"}))
         if request.tasks:
             run.install(Plan(tasks=request.tasks))
             self._authorize(run)
@@ -709,7 +735,7 @@ class Swarms:
         return dict(ok=True, id=result.id, revision=result.revision, summary=result.summary,
                     files=list(files), file_contents=files)
 
-    def change(self, run_id: str, change: Change) -> Run:
+    def change(self, run_id: str, change: Change, *, chat: str = "") -> Run:
         if not self.online:
             raise Conflict("Swarm service stopped")
         if run_id in self.exports:
@@ -719,6 +745,7 @@ class Swarms:
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
         revoked = run.amend(change)
+        run.chat = chat or run.chat
         if change.action != "cancel":
             self._authorize(run)
             repeats = []
@@ -1007,6 +1034,30 @@ class Swarms:
         latest.record("published")
         self._save(latest)
         return latest.artifacts[run.revision]
+
+    def preview_key(self, run_id: str) -> str:
+        """Unguessable and stable across restarts, so an open preview keeps working."""
+        if not self._key:
+            path = self.runs.root / ".preview-key"
+            if not path.exists():
+                atomic_write(path, secrets.token_hex(32), mode=0o600)
+            self._key = path.read_bytes()
+        return hmac.new(self._key, run_id.encode(), "sha256").hexdigest()[:32]
+
+    def page(self, run_id: str, revision: int, key: str, name: str) -> str:
+        """One finished text file for the sandboxed preview."""
+        if not hmac.compare_digest(key.encode(), self.preview_key(run_id).encode()):
+            raise KeyError(run_id)
+        run = self.runs[run_id]
+        if run.revision != revision:
+            raise KeyError(name)
+        if not name:
+            return ""
+        return self.files(run)[name]
+
+    @staticmethod
+    def files(run) -> dict[str, str]:
+        return {n: text for row in run.rows.values() if (work := row.result or row.draft) for n, text in work.files.items()}
 
     def archive(self, run_id: str, revision: int | None = None, *, unreviewed: bool = False) -> bytes:
         run = self.runs[run_id]

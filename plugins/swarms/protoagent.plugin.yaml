@@ -10,6 +10,10 @@ capabilities:
   filesystem: scoped
 views:
   - { id: swarms, label: Swarms, icon: Network, path: /plugins/swarms/view }
+# A framed page load carries no Authorization header. These routes serve a run's own files
+# only under a key that the gated run endpoint hands out. Anything else is a 404.
+public_paths:
+  - "/plugins/swarms/app/"
 config:
   allowed_delegates: []
   delegate_timeout_s: 240

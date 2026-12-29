@@ -108,10 +108,18 @@ previous download still contains the old files.
 | Drop a part | Select the worker and choose **Remove from the plan**. Another part must not be waiting for it. |
 | Stop the whole run | Choose **More → Stop swarm**. Use **Start a new one from this** to begin again with the same goal. |
 
-You can also ask in a regular operator chat to start a swarm. Keep the run ID
-from the reply. Ask for its status or name the run and assignment you want to
-change. The **Swarms** view keeps the full results.
+You can also ask in a regular chat to start a swarm. The agent is woken in that
+chat when the swarm finishes or needs a decision, reads the result and tells you.
+It can also change a swarm for you. The **Swarms** view keeps the full results.
 Incognito and delegated chats cannot use these tools because runs persist.
+
+To run a swarm on a schedule, ask for it: "Every Monday at 8, start a swarm that
+compares last week's sales reports." The result comes back to the same chat.
+
+A finished website or app opens running in the view. Choose **Full view** to give
+it the whole panel and **Source** to read its code. It runs separately from the
+console, so anything you type into it is cleared when you leave. Download the
+files to keep using it.
 
 ## When a swarm stops
 
