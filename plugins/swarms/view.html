@@ -100,12 +100,23 @@ details[open] > summary { margin-bottom:var(--pl-space-3) }
 .history li { border-left:2px solid var(--pl-color-border-strong); padding-left:var(--pl-space-2) }
 .back { display:none }
 textarea { resize:vertical }
-.pl-input,.pl-select { width:100% }
+.pl-input { width:100% }
+.pl-segmented[aria-label=Version] { max-width:100%; overflow-x:auto }
+.pl-segmented[aria-label=Version] .pl-seg { flex:none }
+.pl-select { appearance:none; padding-right:32px; text-overflow:ellipsis; background-repeat:no-repeat; background-size:5px 5px; background-position:right 17px center,right 12px center;
+  background-image:linear-gradient(45deg,transparent 50%,var(--pl-color-fg-muted) 50%),linear-gradient(135deg,var(--pl-color-fg-muted) 50%,transparent 50%) }
+.pl-select option { background:var(--pl-color-bg-raised); color:var(--pl-color-fg) }
 #goal { font-size:var(--pl-font-size-base) }
 .field { display:grid; gap:var(--pl-space-1) }
 .field > label,.field > b { font-weight:var(--pl-font-weight-medium) }
 .check { display:flex; gap:var(--pl-space-2); align-items:center }
 .skel { height:52px }
+.pair { display:grid; gap:var(--pl-space-3); grid-template-columns:repeat(auto-fit,minmax(200px,1fr)) }
+.picker { border:0; padding:0; margin:0; display:grid; gap:var(--pl-space-2); grid-template-columns:minmax(0,1fr) }
+.picks { max-height:260px; overflow:auto; border:var(--pl-border-width) solid var(--pl-color-border); border-radius:var(--pl-radius) }
+.picks label { display:flex; gap:var(--pl-space-2); align-items:center; padding:var(--pl-space-1) var(--pl-space-3); min-height:32px; cursor:pointer }
+.picks label:hover { background:var(--pl-color-bg-hover) }
+.picks span:nth-of-type(1) { flex:1; min-width:0; overflow-wrap:anywhere; font-family:var(--pl-font-mono); font-size:var(--pl-font-size-xs) }
 dialog { max-width:480px; width:95%; padding:var(--pl-space-5); color:inherit; background:var(--pl-color-bg-raised);
   border:var(--pl-border-width) solid var(--pl-color-border-strong); border-radius:var(--pl-radius-lg) }
 dialog::backdrop { background:var(--pl-color-overlay) }
@@ -135,6 +146,22 @@ dialog::backdrop { background:var(--pl-color-overlay) }
 <p class="prose small" id="receipts"></p>
 <div class="actions"><button class="pl-btn pl-btn--primary" value="verified">I checked, send it again</button><button class="pl-btn" value="cancel" autofocus>Cancel</button></div>
 </form></dialog>
+<dialog id="place" aria-labelledby="place-title"><form class="stack">
+<h2 id="place-title">Where should it go?</h2>
+<div class="pl-segmented" role="group" aria-label="Kind of project"><button type="button" class="pl-seg" data-kind="new">New project</button><button type="button" class="pl-seg" data-kind="old">Existing project</button></div>
+<div class="stack" data-for="new"><div class="field"><label for="p-name">Name</label><input class="pl-input" id="p-name" maxlength="80"></div>
+<div class="field"><label for="p-path">Folder</label><input class="pl-input" id="p-path" maxlength="1000" spellcheck="false" aria-describedby="p-path-hint"><p class="small" id="p-path-hint">Made for you. The agent can work in it afterwards.</p></div></div>
+<div class="stack" data-for="old"><div class="field"><label for="p-project">Project</label><select class="pl-input pl-select" id="p-project"></select></div>
+<div class="field"><label for="p-folder">Folder inside it</label><input class="pl-input" id="p-folder" maxlength="400" spellcheck="false" aria-describedby="p-folder-hint"><p class="small" id="p-folder-hint">Leave it empty to use the project itself.</p></div></div>
+<p class="pl-callout pl-callout--error" id="place-error" role="alert" hidden></p>
+<div class="actions"><button class="pl-btn pl-btn--primary">Save the files</button><button type="button" class="pl-btn" data-close>Cancel</button></div>
+</form></dialog>
+<dialog id="clash" aria-labelledby="clash-title"><form method="dialog" class="stack">
+<h2 id="clash-title">Replace what's there now?</h2>
+<p>These files in the project aren't the ones this swarm worked from. Replacing them drops the newer changes. You can undo it afterwards.</p>
+<p class="prose small" id="clash-files"></p>
+<div class="actions"><button class="pl-btn pl-btn--primary" value="replace">Replace them</button><button class="pl-btn" value="cancel" autofocus>Cancel</button></div>
+</form></dialog>
 <script type="module">
 const $ = id => document.getElementById(id);
 const showError = err => { $('error').textContent = err?.message || ''; $('error').hidden = !err; };
@@ -149,6 +176,7 @@ const EXAMPLES = [
 ];
 let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
 let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
+let version = '', places = { projects: [], root: '' }, codePane = false, undone = {}, pick = { project: '', files: null, chosen: new Set(), find: '', limit: 0 };
 
 /* ---------- words ---------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -165,10 +193,10 @@ const REASONS = {
   missing_text: 'Required text was missing', unreadable: "The reply couldn't be read", timeout: 'It took too long to answer',
   model: "The model couldn't be reached", setup: "It couldn't start",
 };
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48).replace(/-$/, '') || 'swarm';
 const btn = (label, act, style = '', data = '') => `<button type="button" class="pl-btn ${style && 'pl-btn--' + style}" data-act="${act}" ${data}>${esc(label)}</button>`;
 const dot = (tone, pulse) => `<span aria-hidden="true" class="pl-dot ${tone === 'hollow' ? 'dot-hollow' : tone ? 'pl-dot--' + tone : ''} ${pulse ? 'pl-dot--pulse' : ''}"></span>`;
 
-/** Prose from a model. Everything is escaped, and only links to this run's files are live. */
 /** Code shows plain at once. Colour follows when the highlighter is ready, and is kept for redraws. */
 const coloured = new Map();
 let highlighter;
@@ -187,6 +215,7 @@ function code(text, lang) {
   });
   return `<pre>${esc(text)}</pre>`;
 }
+/** Prose from a model. Everything is escaped, and only links to this run's files are live. */
 function markdown(text, files = {}) {
   const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => { const f = href.replace(/^\.\//, '');
@@ -256,7 +285,7 @@ function plan(heading = true) {
     run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
   const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
     <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
-  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() ? btn('Add a part', 'add', 'ghost') : ''}</div>
+  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.versions < 2 ? btn('Add a part', 'add', 'ghost') : ''}</div>
     <div class="plan" data-scroll="plan">${cols}<section class="step"><div><h3>Review</h3><span class="small">Checks everything together</span></div><ol>${rowHtml('The reviewer', review)}</ol></section></div></section>`;
 }
 
@@ -271,19 +300,37 @@ function outputs() {
   }
   return { files, answers };
 }
+/** The newest save of what is on screen, unless it was undone. */
+const saveOf = () => { const s = run.saves.at(-1); return s && s.revision === run.revision && (!s.version || s.version === version) && !undone[s.turn]?.undone ? s : null; };
+function saved(s) {
+  const at = places.projects.find(p => p.name === s.project), where = [at?.path, s.folder].filter(Boolean).join('/'), hosted = window.parent !== window;
+  const page = Object.keys(s.files).find(f => /(^|\/)index\.html$/i.test(f)), live = codePane && hosted && page && (!s.folder || s.project === run.project);
+  return callout('success', s.versions.length ? `Your agent put all ${s.versions.length} versions in ${s.project}` : `Saved to ${s.project}`,
+    `${s.versions.length ? '<p>Flip between them in that chat, and press Use this on the one you want.</p>' : ''}${where ? `<p class="small">${esc(where)}</p>` : ''}${hosted && !codePane ? '<p class="small">Turn on the Code pane in Tools ▸ Filesystem to preview and edit it here.</p>' : ''}${s.chat && !s.versions.length ? '<p class="small">Your agent saved it, so undo it in that chat.</p>' : ''}`,
+    (live ? btn('Open the preview', 'open-code', 'primary', 'data-tab="preview"') : '') + (hosted ? btn('Open the code', 'open-code', live ? '' : 'primary') : '') + (!s.chat && undone[s.turn] ? btn('Undo', 'undo-save', 'ghost') : ''));
+}
 function result() {
-  const { files, answers } = outputs(), all = Object.keys(files), done = run.state === 'done';
+  const { files, answers } = outputs(), done = run.state === 'done';
+  const versions = run.versions > 1 ? [...new Set(Object.values(files).map(f => f.key))] : [];
+  if (versions.length && !versions.includes(version)) version = file && versions.find(v => file.startsWith(v + '/')) || versions[0];
+  if (!versions.length) version = '';
+  const all = Object.keys(files).filter(f => !version || files[f].key === version), short = f => version ? f.slice(version.length + 1) : f;
   if (!all.length && !answers.length) return '';
   // A website opens running. Anything else opens on its README.
-  if (!files[file]) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
-  const saved = run.artifacts[run.revision];
-  const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
-      (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
+  if (!all.includes(file)) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
+  const artifact = run.artifacts[run.revision], placed = done && all.length ? saveOf() : null, offer = done && all.length && !run.owner && !placed;
+  const buttons = done ? (offer ? btn(`${version ? 'Use this version' : 'Save'} in ${run.project || 'a project'}`, 'place', 'primary') : '') +
+      btn(all.length ? 'Download all files' : 'Download', 'download', offer || placed ? '' : 'primary') +
+      (artifact ? `<span class="small">Saved to Artifacts · version ${esc(artifact.version)}</span>` : btn('Save to Artifacts', 'save', 'ghost'))
     : btn(all.length ? 'Download finished files' : 'Download finished work', 'download');
   const note = done ? '' : `<p class="small">Finished, but the reviewer hasn't accepted ${all.length === 1 || !all.length ? 'it' : 'them'} yet.</p>`;
   const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file), app = /\.html?$/i.test(file);
-  const viewer = all.length ? `<div class="files" ${app && !source && full ? 'data-full' : ''}><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
-      `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(f)}</button>`).join('')}</div>
+  const switcher = versions.length > 1 ? `<div class="bar"><div class="pl-segmented" role="group" aria-label="Version">${versions.map(v =>
+      `<button type="button" class="pl-seg ${v === version ? 'pl-seg--active' : ''}" data-act="version" data-version="${v}" aria-pressed="${v === version}">${esc(nameOf(v))}</button>`).join('')}</div>
+      <span class="small">${versions.length} versions of the same thing</span></div>` : '';
+  const mark = f => run.project ? `<span class="small"> · ${run.base.includes(short(f)) ? 'changed' : 'new'}</span>` : '';
+  const viewer = all.length ? `${switcher}<div class="files" ${app && !source && full ? 'data-full' : ''}><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
+      `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(short(f))}${mark(f)}</button>`).join('')}</div>
     <div class="bar">${md || app ? `<div class="pl-segmented" role="group" aria-label="Show as">${[['Preview', false], ['Source', true]].map(([t, v]) =>
       `<button type="button" class="pl-seg ${source === v ? 'pl-seg--active' : ''}" data-act="source" data-source="${v ? 1 : ''}" aria-pressed="${source === v}">${t}</button>`).join('')}</div>` :
       `<span class="small">${texts[file].length.toLocaleString()} characters</span>`}
@@ -293,9 +340,9 @@ function result() {
   // The last step holds the final answer. Earlier answers are its ingredients.
   const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k));
   // An accepted answer is the reviewer's synthesis, the same text the download contains.
-  const shown = done && !run.accepted_by ? [['', run.summary]] : done && final.length ? final : answers;
+  const shown = done && !run.accepted_by && run.versions < 2 ? [['', run.summary]] : done && final.length ? final : answers;
   const prose = !all.length ? shown.map(([k, text]) => `<div class="files"><div class="body">${shown.length > 1 ? `<h3>${esc(nameOf(k))}</h3>` : ''}${markdown(text)}</div></div>`).join('') : '';
-  return `<section class="stack"><div class="bar end">${done ? '<h2 class="sr">The result</h2>' : ''}<div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
+  return `<section class="stack"><div class="bar end">${done ? '<h2 class="sr">The result</h2>' : ''}<div class="actions wide">${buttons}</div></div>${placed ? saved(placed) : ''}${note}${viewer}${prose}</section>`;
 }
 
 /* ---------- when it stops ---------- */
@@ -367,17 +414,42 @@ function topBar() {
       <button type="button" class="pl-menu__item" data-act="again">Start a new one from this</button>${window.parent !== window ? '<button type="button" class="pl-menu__item" data-act="details">Run details</button>' : ''}<button type="button" class="pl-menu__item" data-act="copy-id">Copy run ID</button>
       <p class="small facts">${run.used} of ${run.budget} attempts used${usage ? '<br>' + esc(usage) : ''}</p>` : ''}</div></nav>`;
 }
+const PICKS = 200;
+const matches = () => (pick.files || []).filter(f => f.path.toLowerCase().includes(pick.find.trim().toLowerCase()));
+const chosenSize = () => (pick.files || []).reduce((n, f) => n + (pick.chosen.has(f.path) ? f.size : 0), 0);
+function picker() {
+  const found = matches(), size = chosenSize(), over = size > pick.limit || pick.chosen.size > PICKS;
+  return `<fieldset class="picker"><legend class="field"><b>Files the workers can read</b></legend>
+    <p class="small">Choose what they should change or match. They get a copy, so nothing changes in ${esc(pick.project)} until you save the result.</p>
+    ${!pick.files ? '<div class="pl-skel skel"></div>' : !pick.files.length ? '<p class="muted">There are no text files in this project yet.</p>' : `<input class="pl-input" id="pick-find" type="search" placeholder="Find a file or folder" aria-label="Find a file or folder" value="${esc(pick.find)}">
+    <div class="picks" data-scroll="picks">${found.slice(0, PICKS).map(f => `<label><input type="checkbox" id="pk-${esc(f.path)}" data-pick="${esc(f.path)}" ${pick.chosen.has(f.path) ? 'checked' : ''}><span>${esc(f.path)}</span><span class="small">${f.size < 1000 ? f.size : Math.round(f.size / 1000) + 'k'}</span></label>`).join('') || '<p class="small" style="padding:12px">No file matches.</p>'}</div>
+    <div class="actions"><span class="small" id="pick-total" role="status">${pick.chosen.size ? `${plural(pick.chosen.size, 'file')} · ${size.toLocaleString()} of ${pick.limit.toLocaleString()} characters` : 'No files chosen'}${over ? '. Choose fewer, or the swarm can\'t start.' : ''}${found.length > PICKS ? ` · showing ${PICKS} of ${found.length.toLocaleString()}` : ''}</span>
+      ${pick.find.trim() && found.length && found.length <= PICKS ? btn(`Choose these ${found.length}`, 'pick-all', 'ghost') : ''}${pick.chosen.size ? btn('Clear', 'pick-none', 'ghost') : ''}</div>`}</fieldset>`;
+}
+async function choose(project, chosen = []) {
+  pick = { project, files: null, chosen: new Set(chosen), find: '', limit: 0 };
+  if (!project) return draw();
+  draw();
+  const got = await request(`/api/plugins/swarms/projects/files?project=${encodeURIComponent(project)}`);
+  if (pick.project !== project) return;
+  pick.files = got.files; pick.limit = got.limit;
+  pick.chosen = new Set(got.files.map(f => f.path).filter(f => pick.chosen.has(f)));
+  draw();
+}
 function newPage() {
   const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
   const p = prefill || {};
   return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want made?</label></h1>
     <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: a welcome pack for our hiking club, with a greeting, a packing list and an index page.">${esc(p.goal || '')}</textarea>
-    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write new text and files. They can't see your project or run code.</p></div>
+    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write text and files. They only see the project files you choose, and they can't run code.</p></div>
+    <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, make something new</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="versions">Versions</label><select class="pl-input pl-select" id="versions">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === (p.versions || 1) ? 'selected' : ''}>${n === 1 ? 'One' : n + ' to choose from'}</option>`).join('')}</select></div></div>
+    ${pick.project ? picker() : ''}
     <div class="actions" role="group" aria-label="Examples" ${runs.length ? 'hidden' : ''}>${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
     <details data-key="options"><summary>Options</summary><div class="stack">
-      <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
-      <div class="field"><label for="worker_model">Workers</label><select class="pl-select" id="worker_model">${opt('Default for workers', '')}${models.map(m => opt(m, m)).join('')}</select></div>
-      <div class="field"><label for="concurrency">Work at the same time</label><select class="pl-select" id="concurrency">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}" ${n === (p.concurrency || 3) ? 'selected' : ''}>${plural(n, 'worker')}</option>`).join('')}</select></div>
+      <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-input pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="worker_model">Workers</label><select class="pl-input pl-select" id="worker_model">${opt('Default for workers', '')}${models.map(m => opt(m, m)).join('')}</select></div>
+      <div class="field"><label for="concurrency">Work at the same time</label><select class="pl-input pl-select" id="concurrency">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}" ${n === (p.concurrency || 3) ? 'selected' : ''}>${plural(n, 'worker')}</option>`).join('')}</select></div>
       <div class="field"><label for="budget">Attempts allowed</label><input class="pl-input" id="budget" type="number" min="3" max="64" required value="${p.budget || 24}" aria-describedby="budget-hint">
         <p class="small" id="budget-hint">Planning, each worker, each fix and the review use one each. If it runs out, you can allow more.</p></div>
       <div class="field"><label class="check"><input type="checkbox" id="peer_checks" ${p.peer_checks ? 'checked' : ''}> Let workers check each other's findings</label>
@@ -390,7 +462,7 @@ function status() {
   const board = run.owner.replace(/^[a-z_]*board:/, 'board card ');
   return { planning: ['info', 'The lead is making a plan', true], reviewing: ['info', total > 1 ? `The reviewer is checking all ${total} parts together` : 'The reviewer is checking the result', true],
     running: ['info', `Working · ${done} of ${total} parts done${fixing ? ` · fixing ${fixing > 1 ? fixing + ' parts' : 'one part'}` : ''}`, true],
-    done: ['success', `Ready · ${run.accepted_by ? 'you accepted it' : 'checked by the reviewer'} · ${when(run.updated)}`],
+    done: ['success', `Ready · ${run.accepted_by ? 'you accepted it' : 'checked by the reviewer'} · ${when(run.events.findLast(e => ['done', 'accepted'].includes(e.action))?.at || run.updated)}`],
     blocked: run.owner ? ['', `Stopped · ${board} decides what happens next`] : ['warning', 'Stopped · needs you'], cancelled: ['', 'You stopped this swarm. Nothing more will run.'] }[run.state];
 }
 function page() {
@@ -414,7 +486,7 @@ function page() {
   }
   return `${topBar()}<div class="wrap ${worker || mode === 'add' ? 'split' : ''}"><main class="main"><div class="inner"><header class="head">
       <h1 id="title" tabindex="-1">${esc(runTitle(run))}</h1><p class="said muted">${dot(tone, pulse)}<span>${esc(line)}</span></p>
-      ${run.goal.trim() === runTitle(run) ? '' : `<details data-key="request"><summary>Your request</summary><p class="prose">${esc(run.goal)}</p></details>`}</header>
+      ${run.goal.trim() === runTitle(run) ? '' : `<details data-key="request"><summary>Your request</summary><p class="prose">${esc(run.goal)}</p></details>`}${run.base.length ? `<details data-key="base"><summary>Started from ${plural(run.base.length, 'file')} in ${esc(run.project)}</summary><p class="prose small">${esc(run.base.join('\n'))}</p></details>` : ''}</header>
     ${body}
     </div></main>${mode === 'add' ? form() : worker && run.rows[worker] ? mode === 'edit' ? form(worker) : panel(worker) : ''}</div>`;
 }
@@ -462,7 +534,7 @@ function form(key) {
     ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" id="need-${k}" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
     <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
     <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
-    ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
+    ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-input pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
     <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
     ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${more(key ? [key] : [], key ? 'Save and redo' : 'Add part')}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
 }
@@ -473,7 +545,7 @@ function draw(focus) {
   const html = !loaded ? '' : selected && run ? page() : selected ? topBar() : newPage();
   if (html !== drawn) {
     const root = $('sw'), keep = {}, open = new Set(), closed = new Set(), scroll = {};
-    for (const el of root.querySelectorAll('input[id],textarea[id],select[id]')) keep[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    for (const el of root.querySelectorAll('input[id]:not([data-pick]),textarea[id],select[id]')) keep[el.id] = el.type === 'checkbox' ? el.checked : el.value;
     for (const el of root.querySelectorAll('details[data-key]')) (el.open ? open : closed).add(el.dataset.key);
     for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
     const active = document.activeElement, id = active?.id, act = active?.dataset?.act, range = active?.selectionStart != null && [active.selectionStart, active.selectionEnd];
@@ -513,8 +585,8 @@ async function request(url, data) {
   const res = await kit.apiFetch(url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail = body.detail, err = Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || 'The server did not answer. Try again in a moment.');
-    if (res.status === 409) err.attempts = detail?.attempts;
+    const detail = body.detail, err = Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail?.reason || detail || 'The server did not answer. Try again in a moment.');
+    if (res.status === 409) { err.attempts = detail?.attempts; err.changed = detail?.changed; }
     throw err;
   }
   return body;
@@ -529,13 +601,39 @@ async function refresh(focus) {
   if (selected && (run?.id !== selected || run.updated !== brief?.updated)) {
     const next = await request(path + '/' + selected);
     if (stamp !== sequence) return;
-    if (run?.id !== next.id) usage = '';
+    if (run?.id !== next.id) { usage = ''; undone = {}; }
     run = next;
     if (worker && !run.rows[worker]) { worker = null; mode = 'view'; }
     measure(next);
+    if (next.saves.length) await recall(next).catch(() => {});
   }
   loaded = true;
   draw(focus);
+}
+/** Which saves can be undone, and which already were. The undo journal is the only source. */
+async function recall(of) {
+  const session = of.saves.at(-1).session;
+  if (!session) return;
+  const { turns } = await request('/api/fs/undo?session=' + encodeURIComponent(session));
+  if (run === of) undone = Object.fromEntries(turns.map(t => [t.turn, { undone: t.paths.length > 0 && t.paths.every(p => t.undone_paths.includes(p)) }]));
+}
+const loadPlaces = () => request('/api/plugins/swarms/projects').then(got => { places = got; if (loaded) draw(); });
+/** Save, and ask before replacing files that moved on. */
+async function place(data) {
+  const url = `${path}/${run.id}/save`, body = { revision: run.revision, version, ...data };
+  try { await request(url, body); } catch (err) {
+    if (!err.changed) throw err;
+    const dialog = $('clash');
+    $('clash-files').textContent = err.changed.join('\n');
+    dialog.returnValue = ''; dialog.showModal();
+    await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    if (dialog.returnValue !== 'replace') return false;
+    await request(url, { ...body, replace: true });
+  }
+  run = null;
+  await Promise.all([refresh(), loadPlaces()]);
+  $('callout')?.focus();
+  return true;
 }
 /** Turn costs, once. Ledger edge costs describe the same work. The ledger is optional. */
 function measure(of) {
@@ -596,8 +694,8 @@ const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; re
 const actions = {
   pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
   run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; full = false; pop = ''; await refresh('title'); },
-  new: () => { prefill = null; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
-  again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks }; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  new: () => { prefill = null; pick = { project: '', chosen: new Set(), find: '' }; loadPlaces().catch(() => {}); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
+  again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks, versions: run.versions }; const { project, base } = run; loadPlaces().catch(() => {}); choose(project, base).catch(showError); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
   example: d => { $('goal').value = EXAMPLES[d.i][1]; $('goal').focus(); },
   worker: d => { worker = d.key; mode = 'view'; draw(d.focus || 'pname'); },
@@ -606,6 +704,13 @@ const actions = {
   edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
   'cancel-edit': () => { mode = 'view'; draw('pname'); },
   file: d => { file = d.file; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
+  version: d => { const name = file.slice(version.length + 1); version = d.version; file = version + '/' + name; draw(); },
+  'pick-all': () => { for (const f of matches()) pick.chosen.add(f.path); draw(); },
+  'pick-none': () => { pick.chosen.clear(); draw(); },
+  place: () => { if (run.project) return place({ project: run.project }); openPlace(); },
+  'open-code': d => { const s = saveOf(), names = Object.keys(s.files), page = names.find(f => /(^|\/)index\.html$/i.test(f)) || names[0];
+    parent.postMessage({ type: 'protoagent:code:open', project: s.project, path: page, ...(d.tab ? { tab: d.tab } : {}) }, location.origin); },
+  'undo-save': async () => { const s = saveOf(); await request('/api/fs/undo', { session: s.session, turns: [s.turn] }); await recall(run); draw(); $('live').textContent = 'Undone'; $('sw').querySelector('[data-act=place]')?.focus(); },
   source: d => { source = !!d.source; full = false; draw(); },
   full: () => { full = !full; if (full) scrollTo(0, 0); draw(); $('sw').querySelector('[data-act=full]')?.focus(); },
   copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
@@ -624,6 +729,41 @@ const actions = {
   steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text, ...allow([worker]) }); },
   remove: () => send({ action: 'remove', target: worker, ...allow([]) }),
 };
+/* ---------- putting it in a project ---------- */
+let kind = 'new', typedPath = false;
+function openPlace() {
+  const title = version ? `${runTitle(run)} (${nameOf(version)})` : runTitle(run), usable = places.projects.filter(p => p.write);
+  $('p-name').value = title.replace(/[/\\]/g, ' ').slice(0, 80); typedPath = false; suggestPath();
+  $('p-project').innerHTML = usable.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
+  $('p-folder').value = slug(title);
+  $('place').querySelector('[data-kind=old]').disabled = !usable.length;
+  $('place-error').hidden = true;
+  setKind('new'); $('place').showModal(); $('p-name').focus(); $('p-name').select();
+}
+const suggestPath = () => { if (!typedPath) $('p-path').value = `${places.root.replace(/\/+$/, '')}/${slug($('p-name').value)}`; };
+function setKind(next) {
+  kind = next;
+  for (const b of $('place').querySelectorAll('[data-kind]')) { b.classList.toggle('pl-seg--active', b.dataset.kind === kind); b.setAttribute('aria-pressed', b.dataset.kind === kind); }
+  for (const el of $('place').querySelectorAll('[data-for]')) { el.hidden = el.dataset.for !== kind; }
+  $('p-name').required = $('p-path').required = kind === 'new'; $('p-project').required = kind === 'old';
+}
+$('place').addEventListener('click', e => { if (e.target.dataset.kind) setKind(e.target.dataset.kind); if ('close' in e.target.dataset) $('place').close(); });
+$('p-name').addEventListener('input', suggestPath);
+$('p-path').addEventListener('input', () => { typedPath = true; });
+$('place').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (sending) return;
+  sending = true; $('place-error').hidden = true;
+  const button = e.target.querySelector('.pl-btn--primary'); button.disabled = true; button.textContent = 'Saving…';
+  try {
+    if (await place(kind === 'new' ? { project: $('p-name').value.trim(), path: $('p-path').value.trim() } : { project: $('p-project').value, folder: $('p-folder').value.trim() })) { $('place').close(); $('callout')?.focus(); }
+  } catch (err) { $('place-error').textContent = err.message; $('place-error').hidden = false; }
+  finally { sending = false; button.disabled = false; button.textContent = 'Save the files'; }
+});
+$('sw').addEventListener('change', e => {
+  if (e.target.id === 'project') choose(e.target.value).catch(showError);
+  if (e.target.dataset.pick) { pick.chosen[e.target.checked ? 'add' : 'delete'](e.target.dataset.pick); draw(); }
+});
 $('sw').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (confirming && !['accept', 'cancel', 'unconfirm'].includes(b?.dataset.act)) { confirming = ''; if (!b) draw(); }
@@ -633,6 +773,7 @@ $('sw').addEventListener('click', async e => {
   try { await actions[b.dataset.act](b.dataset, b); } catch (err) { showError(err); }
 });
 $('sw').addEventListener('input', e => {
+  if (e.target.id === 'pick-find') { pick.find = e.target.value; draw(); }
   if (e.target.id !== 'find') return;
   const q = e.target.value.trim().toLowerCase();
   for (const el of $('sw').querySelectorAll('.run')) el.hidden = !el.dataset.find.includes(q);
@@ -642,16 +783,16 @@ $('sw').addEventListener('submit', e => {
   e.preventDefault();
   const value = id => $(id)?.value.trim() || '', lines = id => value(id).split('\n').map(s => s.trim()).filter(Boolean);
   if (e.target.id === 'create') return send({ goal: value('goal'), lead_model: value('lead_model'), worker_model: value('worker_model'),
-    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked }, true);
+    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked, versions: Number(value('versions')), project: pick.project, context: [...pick.chosen] }, true);
   const old = mode === 'edit' ? worker : null, title = value('f-title');
   let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
   if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
-  send({ action: old ? 'replace' : 'add', ...(old ? { target: old, ...allow([old]) } : allow([])), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'),
+  send({ action: old ? 'replace' : 'add', ...(old ? { target: old, ...allow([old]) } : allow([])), task: { id, title, prompt: value('f-prompt'), files: lines('f-files'), requires: lines('f-requires'), reads: old ? run.rows[old].spec.reads : [],
     needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
 });
 addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'goal') return e.target.form.requestSubmit();
-  if ($('repeat').open) return;
+  if (document.querySelector('dialog[open]')) return;
   if (e.key === 'Escape') {
     if (full) return actions.full();
     if (pop) { const from = 'b-' + pop; pop = ''; draw(from); }
@@ -667,6 +808,8 @@ addEventListener('keydown', e => {
 });
 
 request('/api/config/models/available').then(({ options }) => { models = options; if (loaded && !selected) draw(); }).catch(() => {});
+loadPlaces().catch(() => {});
+request('/api/runtime/status').then(s => { codePane = !!s.code_pane?.enabled; if (loaded) draw(); }).catch(() => {});
 refresh().catch(showError);
 setInterval(() => { if (!document.hidden && !sending && !pop) refresh().catch(showError); }, 2000);
 </script>

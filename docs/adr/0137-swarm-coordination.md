@@ -1,8 +1,8 @@
 # ADR 0137 — Coordinate one deliverable across background workers
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
-- Implementation: The pilot was an unmerged local prototype. The optional Swarms plugin in this stack is ready for review.
+- Implementation: The optional, bundled Swarms plugin. The pilot below ran on an earlier prototype.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)
@@ -56,6 +56,21 @@ synthesis, and names assignments to revise on rejection. The host validates
 the response contract and file constraints. There is no independent factual
 check of the synthesis. Board sends the full files and prose to its verifier.
 Standalone operators review the final answer before using it.
+
+### Handing work to a project
+
+A swarm builds something in parallel. The [Engineer workspace](./0112-console-code-pane.md) refines it in
+a real project. They stay separate and meet in two places, through what the workspace already has:
+
+- **In:** the operator or agent names project files. The run copies them once. Workers still have no tools
+  and no access to the project.
+- **Out:** one explicit save writes the accepted files through the project fence, the per-file edit locks
+  and the per-turn undo journal. A save from the console gets its own journal entry, so there is no second
+  undo. A file that changed since the copy stops the save. Only the operator can choose to replace it.
+
+Alternatives use the same plan. One worker makes each complete version, and saving them from a chat loads
+the workspace's variations. Rejected: workers that edit the project directly, which would mix concurrent
+unreviewed edits with the operator's own, and a second editor, diff or variation picker in the Swarms view.
 
 ## Options considered
 
@@ -178,9 +193,7 @@ difference to retries alone.
 save. The board owns task retries and verification. There is no second
 chat queue, separate activity ledger or automatic publication.
 
-Two opt-in experiments exist in the review branches. Their API references
-describe how to test those branches. [Targeted questions](/reference/swarms#targeted-questions)
+Two opt-in experiments ship turned off. [Targeted questions](/reference/swarms#targeted-questions)
 use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
 run only on standalone work, and a remote peer controls its own permissions.
-Neither experiment was measured here. The [epic rollout plan](https://github.com/protoLabsAI/protoAgent/issues/6100)
-holds both experiments out of the initial release pending evidence of a benefit.
+Neither was measured here, so both stay off until a run asks for them.

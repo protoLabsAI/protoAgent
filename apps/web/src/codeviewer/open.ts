@@ -94,11 +94,12 @@ export function withOrigin<T extends { sessionId?: string }>(ref: T): T {
 }
 
 /** Show `ref` in the code pane and bring the pane on screen. A no-op while the code pane
- *  toolset is off (ADR 0112 amendment) — there is no surface to open and its routes 404. */
-export function openCode(ref: CodeRef, opts: OpenCodeOptions = {}): void {
-  if (!isCodePaneEnabled()) return;
-  if (!showCodeRef(withOrigin(ref))) return;
-  if (opts.auto && autoOpenSuppressed()) return;
+ *  toolset is off (ADR 0112 amendment) — there is no surface to open and its routes 404.
+ *  Returns whether it opened. */
+export function openCode(ref: CodeRef, opts: OpenCodeOptions = {}): boolean {
+  if (!isCodePaneEnabled()) return false;
+  if (!showCodeRef(withOrigin(ref))) return false;
+  if (opts.auto && autoOpenSuppressed()) return false;
   const mobile = isMobileViewport();
   if (!mobile) widenOnce(placeCodeSurface());
   // flushSync: a collapsed dock UNMOUNTS its column (DS AppShell), so the pane only exists
@@ -108,6 +109,7 @@ export function openCode(ref: CodeRef, opts: OpenCodeOptions = {}): void {
   } catch {
     openView(CODE_SURFACE_ID);
   }
+  return true;
 }
 
 /** Show `project`'s changes in the pane's Diff tab (with `path` picked when given) and bring
@@ -123,6 +125,12 @@ export function openDiff(project: string, path?: string): void {
   } catch {
     openView(CODE_SURFACE_ID);
   }
+}
+
+/** Show `project` in the pane's Preview tab, with `path` as the open file behind it. It never
+ *  starts anything: the tab asks the operator before it serves or runs the project. */
+export function openPreview(ref: CodeRef): void {
+  if (openCode(ref)) useCodeViewer.setState({ tab: "preview", diffProject: ref.project });
 }
 
 // ── Follow mode ─────────────────────────────────────────────────────────────────────────

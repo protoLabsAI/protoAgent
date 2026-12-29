@@ -47,9 +47,12 @@ on startup.
 | `GET /api/plugins/swarms/runs` | A `runs` array of summaries, most recently updated first. Each includes `done` and `total` assignment counts. |
 | `GET /api/plugins/swarms/runs/{id}` | The run record, including `revision`, `state`, `used`, `budget`, `rows`, `events` and `summary`. |
 | `POST /api/plugins/swarms/runs/{id}/change` | The revised record. Work can continue after the response. |
-| `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available only in `done`. |
+| `POST /api/plugins/swarms/runs/{id}/save` | Writes the accepted files to a project. See [Save to a project](#save-to-a-project). |
+| `GET /api/plugins/swarms/projects` | The projects a swarm can use, and the suggested folder for new ones. |
+| `GET /api/plugins/swarms/projects/files?project=app` | That project's text files with their sizes, up to 3,000, and the size `limit`. |
+| `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available in `done`. With `?unreviewed=true`, a stopped run returns the files it finished. |
 
-The agent tools are `swarm_start`, `swarm_status` and `swarm_change`.
+The agent tools are `swarm_start`, `swarm_status`, `swarm_change` and `swarm_save`.
 They work in regular chats and in scheduled, waiting and watch turns. Incognito
 chats and subagents cannot use them. As with other tools, a connected agent that
 may message this one can ask it to run a swarm. `swarm_status` returns a compact summary,
@@ -98,6 +101,9 @@ workers to run together. The third receives both results.
 | `peer_checks` | Boolean, off by default. Enables one bounded exchange among assignments without prerequisites. |
 | `budget` | 3–64 dispatches. Defaults to 24. An explicit plan needs at least one dispatch per assignment plus one for review. |
 | `tasks` | Up to 12 assignments. Omitted or empty enables automatic planning. |
+| `project` | Optional name of a project the work belongs to. |
+| `context` | Up to 200 files or folders in that project for the workers to read, at most 96,000 characters together. |
+| `versions` | 1–4 complete alternatives. Defaults to 1. More than one needs `budget` of at least `versions + 2` and no peer checks. |
 
 Use model IDs from `GET /api/config/models/available` under `options`.
 Each model ID accepts up to 180 characters. Unknown request fields are rejected.
@@ -106,6 +112,23 @@ check the selected connections, role pin and [fallback models](/guides/model-fal
 The lead receives the goal and reviews the submissions together. Workers
 receive their assignment, the goal and prerequisite results. A revision can
 also include a previous draft and feedback.
+
+### Project files
+
+`context` is copied once, when the run starts. Later edits to the project don't reach the workers. A folder
+means the text files in it. Generated folders, links and files that look like secrets are left out, and
+naming one directly is an error. The run record lists the paths in `base`, never their contents.
+
+The lead and the reviewer see every copied file. A worker sees the files it owns plus those in its `reads`,
+or all of them when `reads` is empty. A worker that changes a file returns all of it, so the lead leaves
+files over 24,000 characters alone. The app preview falls back to these files for anything the swarm
+didn't write.
+
+### Versions
+
+With `versions` above 1 each assignment is one complete version. Its files sit in a folder named after its
+ID, such as `bold/index.html` and `calm/index.html`, and every version has the same files. The reviewer
+judges each on its own and says how they differ.
 
 ### Peer checks
 
@@ -141,6 +164,7 @@ and their dependents run again. The same dispatch budget covers all rounds.
   outputs must match the assigned paths exactly, with nonempty text totaling
   at most 64,000 characters per assignment and 288,000 per run. Aim for
   under 24,000 per assignment. Smaller parts are faster and easier to correct.
+- `reads` lists the project files this worker needs, from the run's `context`.
 - `title` is an optional display name of up to 80 characters.
 - `requires` lists up to 12 literal, case-sensitive strings of 1–6,000
   characters each after trimming. Each must occur
@@ -268,6 +292,30 @@ without applying a reply twice. Editing either side invalidates the exchange
 and dependent work. A model-generated plan or chat edit cannot grant contact.
 `swarm_status` reports the permitted recipient. A chat replacement keeps
 the current permission. Use the operator view or API to change or clear it.
+
+## Save to a project
+
+`POST /api/plugins/swarms/runs/{id}/save` writes the accepted files of one revision, all or none.
+
+| Field | Contract |
+| --- | --- |
+| `revision` | Required. The save is refused with 409 if the run has changed. |
+| `project` | Required. An existing writable project, or the name of the new one. |
+| `path` | Optional. Makes this new or empty folder and registers it as a read-write project. |
+| `folder` | Optional folder inside the project. |
+| `version` | Required when the run has several versions. The assignment ID. |
+| `replace` | Replace files that changed since the swarm read them. Off by default. |
+
+It returns `created`, `changed` and `unchanged` paths. A file may be replaced without `replace` only if it
+still holds what the swarm started from, or what this swarm wrote. Otherwise the answer is 409 with the
+paths in `detail.changed`, and nothing is written. Line endings don't count as a change.
+
+Each save has its own entry in the undo journal. `saves` in the run record holds its `session` and `turn`
+for [`POST /api/fs/undo`](/adr/0112-console-code-pane#turn-undo).
+
+`swarm_save` does the same from a chat, as part of that turn's undo. It respects
+`filesystem.write_requires_approval` and never replaces a file that changed: the agent has to merge it.
+Several versions become variations of the turn, which needs `filesystem.code_pane`.
 
 ## Local artifacts
 

@@ -38,9 +38,48 @@ When the run shows **Ready**, the files open first. Choose
 answer, and its download contains `answer.md`.
 
 By default, workers use the information you supply and their prerequisite results. They
-cannot inspect your checkout, run generated code or publish a pull request.
-Review generated files before using them. For changes to an existing project,
-see [Delegate coding work](/guides/coding-agents).
+see only the project files you choose, and cannot run code or publish a pull request.
+Review generated files before using them.
+
+## Put a result in a project
+
+A finished swarm's files stay in the swarm until you save them.
+
+1. Choose **Save in a project**.
+2. Pick **New project** to make a folder and add it as a project your agent can work in. Or pick
+   **Existing project** and a folder inside it.
+3. Choose **Save the files**. **Open the preview** runs a website or app beside the swarm, in the
+   [Engineer workspace](/guides/engineer-workspace), where you can click what you want changed.
+
+**Undo** takes the files out again and puts back what they replaced. A new project's empty folder stays.
+If a file in the project changed in the meantime, nothing is written until you confirm that you want
+to replace it.
+
+The Preview needs the [Code pane](/reference/configuration#filesystem) and the **Agent browser** plugin.
+Without them you can still save, and **Open the code** uses your editor.
+
+In a chat, ask the agent to put the swarm's files in a project. That save belongs to the chat turn, so
+you undo it there.
+
+## Change an existing project
+
+1. Choose **New swarm** and say what should change.
+2. In **Start from**, choose the project. Then choose the files the workers should change or match, up
+   to 96,000 characters. Search by folder and use **Choose these** to add several at once.
+3. Start the swarm. The workers get a copy, so you can keep working in the project.
+4. When it is ready, each file is marked **new** or **changed**. Choose **Save in** and the project's name.
+
+Files that look like secrets, and Git's own files, are never offered or sent. For work that has to run
+your code or its tests, see [Delegate coding work](/guides/coding-agents).
+
+## Choose between versions
+
+Set **Versions** to 2, 3 or 4 to get several complete answers to the same request, each with its own
+direction. Switch between them above the result, then choose **Use this version**.
+
+Ask for versions in a chat ("give me three takes on this page") and the agent loads them all into the
+project. You flip between them [above the message box](/guides/engineer-workspace#variations-and-compare)
+and keep one. This needs the Code pane.
 
 ## Cross-check evidence
 

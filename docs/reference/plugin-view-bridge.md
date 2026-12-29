@@ -86,7 +86,7 @@ The handshake, theming, and authed-fetch helpers (`initPluginView`, `apiFetch`, 
 | `protoagent:contextmenu:register` | page → host | `{ items: MenuItem[] }` |
 | `protoagent:contextmenu:open` | page → host | `{ x: number, y: number, items?: MenuItem[] }` |
 | `protoagent:contextmenu:action` | host → page | `{ itemId: string }` |
-| `protoagent:code:open` | page → host | `{ project: string, path: string, line?: number, end_line?: number, note?: string, open_in?: "pane" \| "editor" }` |
+| `protoagent:code:open` | page → host | `{ project: string, path: string, line?: number, end_line?: number, note?: string, open_in?: "pane" \| "editor", tab?: "preview" }` |
 | `protoagent:chat:compose` | page → host | `{ text: string }` — plain text, ≤ 4 KB; **drafts**, never sends |
 | `protoagent:run:open` | page → host | `{ run_id: string }` — opens the run inspector drawer on that run |
 
@@ -299,6 +299,12 @@ Any other value is ignored (the default routing), so a page can send it uncondit
 const show = (open_in) => parent.postMessage({ type: "protoagent:code:open",
   project: "app", path: "src/server.ts", line: 23, open_in }, hostOrigin);
 ```
+
+### Showing the running project (`tab`)
+
+Add `tab: "preview"` to open the project's **Preview** tab instead of the file. It applies only when
+the code pane is what opens. Every other destination still gets `path`. Nothing starts by itself: the
+tab asks the operator before it serves the folder or runs a dev command.
 
 **Knowing what's available.** Whether the code pane is on is the agent's toolset state, which
 `GET /api/runtime/status` already reports as `code_pane.enabled` — `kit.apiFetch` it to hide or

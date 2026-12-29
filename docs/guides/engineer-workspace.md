@@ -149,6 +149,10 @@ A row appears above the message box: `‹ 2 of 4 · Tighter hierarchy ›  Use t
 - **Use this** keeps the version on screen and discards the others. It is a normal message
   with its own Undo. Engineer calls `keep_variation` when you choose one in the chat.
 
+With the **Swarms** plugin on, ask for a swarm to build the versions at the same time. They arrive in
+the same row. A swarm can also [change files in your project](/guides/swarms#change-an-existing-project)
+or build a new one, then open it here in Preview.
+
 ## What undo restores
 
 Every turn that changed files ends with **Undo**. Older turns show **Undo to here**, which

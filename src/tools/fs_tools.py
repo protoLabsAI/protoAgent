@@ -1125,6 +1125,37 @@ def _bypass_requested() -> bool:
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
 
 
+def ask_before_write(config, project: str, path: str, title: str) -> str | None:
+    """Ask the operator before a gated write (#6070). Returns a decline message for the
+    tool to RETURN, or None to go ahead. Callers must not hold ``_edit_lock`` here, and
+    nothing before this call may have side effects: interrupt() re-runs the tool body
+    on resume."""
+    # Opt-in (default off). A friction gate like run_command's: the per-turn /bypass
+    # toggle skips it where the host permits bypass at all. Not the delete floor.
+    if not bool(getattr(config, "filesystem_write_requires_approval", False)) or (
+        bool(getattr(config, "filesystem_bypass_allowed", True)) and _bypass_requested()
+    ):
+        return None
+    from graph.middleware.request_context import caller_may_approve
+    from langgraph.types import interrupt
+
+    if not caller_may_approve():
+        log.warning("[fs] %s refused — caller can't approve: %s/%s", title, project, path)
+        return (
+            f"Not written: {path!r} needs the operator's approval, and this caller can't give it. "
+            "Do not retry; say that the operator has to make or approve this change."
+        )
+    decision = interrupt({"kind": "approval", "title": title, "detail": path, "project": project})
+    if not _approved(decision):
+        # RETURN (not raise), same as run_command/delete_file: a decline is the
+        # operator's choice, not a tool error.
+        return (
+            f"Write declined by the operator — not changed: {path!r}. "
+            "Do not retry; wait for the operator's next instruction or ask how to proceed."
+        )
+    return None
+
+
 def _this_turn_messages(state) -> list:
     messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", None) or []
     for i in range(len(messages) - 1, -1, -1):
@@ -1257,9 +1288,7 @@ def build_fs_tools(config) -> list:
     # Whether this HOST permits bypass-permissions mode at all (default True). When False, the
     # approval gate is enforced regardless of any caller-supplied bypass metadata.
     bypass_allowed = bool(getattr(config, "filesystem_bypass_allowed", True))
-    # Opt-in write gate (#6070, default off): write_file asks before replacing an existing
-    # file and edit_file asks before it writes. A friction gate like run_command's — the
-    # per-turn /bypass toggle skips it — not the delete floor.
+    # Opt-in write gate (#6070): edit_file matches first, then asks. See ask_before_write.
     write_requires_approval = bool(getattr(config, "filesystem_write_requires_approval", False))
     # Safe-command allowlist (``filesystem.run_auto_approve``): argv-prefix entries whose
     # matching commands skip the approval prompt. Validated HERE — at every graph build,
@@ -1690,30 +1719,8 @@ def build_fs_tools(config) -> list:
         )
 
     def _write_gate(project: str, path: str, title: str) -> str | None:
-        """Ask the operator before a gated write (#6070). Returns a decline message for the
-        tool to RETURN, or None to go ahead. Callers must not hold ``_edit_lock`` here, and
-        nothing before this call may have side effects: interrupt() re-runs the tool body
-        on resume."""
-        if not write_requires_approval or (bypass_allowed and _bypass_requested()):
-            return None
-        from graph.middleware.request_context import caller_may_approve
-        from langgraph.types import interrupt
-
-        if not caller_may_approve():
-            log.warning("[fs] %s refused — caller can't approve: %s/%s", title, project, path)
-            return (
-                f"Not written: {path!r} needs the operator's approval, and this caller can't give it. "
-                "Do not retry; say that the operator has to make or approve this change."
-            )
-        decision = interrupt({"kind": "approval", "title": title, "detail": path, "project": project})
-        if not _approved(decision):
-            # RETURN (not raise), same as run_command/delete_file: a decline is the
-            # operator's choice, not a tool error.
-            return (
-                f"Write declined by the operator — not changed: {path!r}. "
-                "Do not retry; wait for the operator's next instruction or ask how to proceed."
-            )
-        return None
+        """See :func:`ask_before_write`. Callers must not hold ``_edit_lock`` here."""
+        return ask_before_write(config, project, path, title)
 
     @tool
     def write_file(

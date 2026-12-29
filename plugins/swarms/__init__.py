@@ -1,5 +1,6 @@
 """One execution service for plugin tasks, operator chat and the console."""
 
+import asyncio
 import mimetypes
 import re
 from contextlib import contextmanager
@@ -11,13 +12,15 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
+from pydantic import Field, StringConstraints
 
 from graph import sdk
 from graph.subagents.config import SubagentConfig
+from tools import project_files
 from tools.session import _origin_session_from as origin_session_from
 
 from .engine import ConfirmRepeat, Conflict, Swarms
-from .plan import PLANNER, REPAIR, REVIEWER, WORKER, Change, Request, error_message, payload
+from .plan import CONTEXT_LIMIT, Contract, PLANNER, REPAIR, REVIEWER, WORKER, Change, Request, error_message, payload
 
 
 # A previewed app is model-written code. The sandbox gives it an opaque origin: no console
@@ -51,20 +54,25 @@ def _tools(service):
 
     @tool
     async def swarm_start(goal: str, lead_model: str = "", worker_model: str = "",
-                          concurrency: int = 3, budget: int = 24, peer_checks: bool = False, *,
+                          concurrency: int = 3, budget: int = 24, peer_checks: bool = False,
+                          project: str = "", context: list[str] | None = None, versions: int = 1, *,
                           state: Annotated[Any, InjectedState] = None) -> str:
         """Start a standalone swarm when the operator or a scheduled job asks for one. For work owned by a Project Manager,
         use the board task assigned to "swarm". Workers draft answers or new text files,
-        then a reviewer checks the whole. No repo access. Model names are optional qualified
-        chat models. Enable peer_checks for one round of independent evidence checks.
+        then a reviewer checks the whole. Model names are optional qualified chat models.
+        To change an existing project, pass project and in context the files or folders workers must read
+        (up to 96,000 characters). They get a copy and nothing else, so include every file they should change
+        or match. Nothing reaches the project until swarm_save.
+        For alternatives to choose from, such as three takes on a page, set versions to 2-4. Enable peer_checks for one round of independent evidence checks.
         Returns at once. This chat is woken when the swarm finishes or needs a decision, so end your turn
         instead of waiting or polling. The operator can follow it and open the result in Swarms."""
         if not _access(state):
             return denied
         try:
-            return payload(**service.create(Request(goal=goal, lead_model=lead_model, worker_model=worker_model,
-                                                    concurrency=concurrency, budget=budget, peer_checks=peer_checks),
-                                            chat=origin_session_from(state)).brief())
+            return payload(**(await service.begin(
+                Request(goal=goal, lead_model=lead_model, worker_model=worker_model, concurrency=concurrency, budget=budget,
+                        peer_checks=peer_checks, project=project, context=context or [], versions=versions),
+                chat=origin_session_from(state))).brief())
         except ValueError as exc:
             return error_message(exc)
 
@@ -87,7 +95,9 @@ def _tools(service):
                 return payload(error="Not finished or unknown", available=list(texts))
             offset = max(0, offset)
             return payload(file=file, total=len(texts[file]), offset=offset, text=texts[file][offset:offset + 20_000])
-        return payload(**run.brief(), verdict=run.verdict, summary=run.summary, stopped=run.problem, failed_assignments=run.failed_assignments, assignments=[
+        return payload(**run.brief(), project=run.project, versions=run.versions,
+                       saved=[{k: s[k] for k in ("project", "folder", "version", "revision")} for s in run.saves],
+                       verdict=run.verdict, summary=run.summary, stopped=run.problem, failed_assignments=run.failed_assignments, assignments=[
             dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, delegate=row.spec.delegate,
                  files=row.spec.files,
                  state=row.state, error=row.error, check_note=row.check_note,
@@ -128,7 +138,53 @@ def _tools(service):
         except ValueError as exc:
             return error_message(exc)
 
-    return [swarm_start, swarm_status, swarm_change]
+    @tool
+    async def swarm_save(run_id: str, project: str = "", folder: str = "", version: str = "", *,
+                         state: Annotated[Any, InjectedState] = None) -> str:
+        """Put a finished swarm's files into a managed project, in place of writing them out yourself. Omit project to use
+        the one the swarm was started from. folder is relative to the project. A swarm not started from a project gets
+        its own new folder unless you name one, and "." means the project itself. The operator can undo it like any other
+        edit of this turn. If the swarm made several versions, omit version to load them all as variations the operator
+        can flip between, or pass one version's ID to save only that. Nothing is written if a file changed since the
+        swarm read it. Then read both versions, merge them with edit_file and keep the operator's changes."""
+        if not _access(state):
+            return denied
+        try:
+            run = service.runs[run_id]
+            target = project or run.project
+            if not target:
+                return payload(error="Name a project", projects=[p["name"] for p in project_files.projects(sdk.config()) if p["write"]])
+            if not folder and target != run.project:
+                folder = slug(run.title or run.goal)
+            done = await service.save(run_id, run.revision, project=target, folder=folder, version=version, state=state,
+                                      approve=project_files.approval_gate(target, sdk.config()))
+            return payload(**done)
+        except KeyError:
+            return "Unknown swarm"
+        except project_files.FilesChanged as exc:
+            return payload(error=str(exc), changed=exc.paths, note="Nothing was written.")
+        except ValueError as exc:
+            return error_message(exc)
+
+    return [swarm_start, swarm_status, swarm_change, swarm_save]
+
+
+class Save(Contract):
+    revision: int
+    project: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    path: str = Field(default="", max_length=1000)  # a new project's folder
+    folder: str = Field(default="", max_length=400)
+    version: str = ""
+    replace: bool = False
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:48].strip("-") or "swarm"
+
+
+def public(run):
+    """The record for the console. It names the project files a run read, without their contents."""
+    return run.model_dump(mode="json", exclude={"base"}) | {"base": list(run.base)}
 
 
 def _api(service):
@@ -140,6 +196,8 @@ def _api(service):
             yield
         except KeyError:
             raise HTTPException(404, "Unknown swarm") from None
+        except project_files.FilesChanged as exc:
+            raise HTTPException(409, dict(message=str(exc), changed=exc.paths)) from exc
         except ConfirmRepeat as exc:
             raise HTTPException(409, dict(message=str(exc), attempts=exc.attempts)) from exc
         except Conflict as exc:
@@ -154,18 +212,39 @@ def _api(service):
     @router.post("/runs", status_code=202)
     async def start(body: Request):
         with errors():
-            return service.create(body)
+            return public(await service.begin(body))
 
     @router.get("/runs/{run_id}")
     async def read(run_id: str):
         with errors():
             run = service.runs[run_id]
-            return run.model_dump(mode="json") | {"preview": f"app/{run.id}/{run.revision}/{service.preview_key(run.id)}/"}
+            return public(run) | {"preview": f"app/{run.id}/{run.revision}/{service.preview_key(run.id)}/"}
 
     @router.post("/runs/{run_id}/change")
     async def change(run_id: str, body: Change):
         with errors():
-            return service.change(run_id, body)
+            return public(service.change(run_id, body))
+
+    @router.get("/projects")
+    async def projects():
+        config = sdk.config()
+        return {"projects": await asyncio.to_thread(project_files.projects, config), "root": project_files.suggested_root(config)}
+
+    @router.get("/projects/files")
+    async def listing(project: str):
+        with errors():
+            return {"files": await asyncio.to_thread(project_files.list_files, project, limit=CONTEXT_LIMIT, config=sdk.config()),
+                    "limit": CONTEXT_LIMIT}
+
+    @router.post("/runs/{run_id}/save")
+    async def save(run_id: str, body: Save):
+        with errors():
+            made = None
+            if body.path:
+                service.savable(run_id, body.revision, body.version)  # a refused save leaves no project behind
+                made = await project_files.create_project(body.path, body.project, sdk.config())
+            return await service.save(run_id, body.revision, project=body.project, folder=body.folder, version=body.version,
+                                      replace=body.replace) | {"made": made}
 
     @router.post("/runs/{run_id}/artifact")
     async def publish(run_id: str, revision: int):

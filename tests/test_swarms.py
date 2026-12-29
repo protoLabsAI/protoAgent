@@ -676,7 +676,7 @@ async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(
     await h.start(tasks=[task("a", files=["a.txt"])])
     old = await h.wait("done")
     old["updated"] = 1
-    old.pop("preview")  # derived by the endpoint, never stored
+    del old["preview"], old["base"]  # derived by the endpoint, never stored
     (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
     await h.start(tasks=[task("b")])
     recent = await h.wait("done")
@@ -1010,7 +1010,7 @@ async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swar
     for field in ("kind", "repaired", "rejected"):
         del old["rows"]["big"][field]
     await h.stop()
-    old.pop("preview")  # derived by the endpoint, never stored
+    del old["preview"], old["base"]  # derived by the endpoint, never stored
     (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
     await h.restart()
     h.respond = oversized(h, 0)
@@ -1251,3 +1251,175 @@ async def test_a_finished_app_is_served_only_inside_a_sandbox(swarm):
     assert (await get("index.html", old)).status_code == 404
     await h.restart()
     assert (await h.wait("done"))["preview"] == run["preview"]
+
+
+@pytest.fixture
+def app_project(tmp_path, monkeypatch):
+    from graph.config import LangGraphConfig
+    from graph.plugins.host import HOST
+
+    root = tmp_path.resolve() / "projects/app"
+    root.mkdir(parents=True)
+    (root / "index.html").write_text("start")
+    (root / "style.css").write_text("body{}")
+    cfg = LangGraphConfig(filesystem_enabled=True, filesystem_code_pane=True,
+                          filesystem_projects=[{"name": "app", "path": str(root), "write": True}])
+    monkeypatch.setattr(HOST, "config", lambda: cfg)
+    monkeypatch.setattr(sdk.STATE, "graph_config", cfg, raising=False)
+    return root
+
+
+async def test_a_swarm_changes_a_project_only_when_it_is_saved(swarm, app_project):
+    h = swarm
+    await h.start(project="app", context=["."], tasks=[task("page", files=["index.html"], reads=[]), task("notes", files=["notes.md"], reads=["style.css"])])
+    run = await h.wait("done")
+    sent = {c["assignment"]["id"]: c["project_files"] for c in h.calls}
+    assert sent == {"page": {"index.html": "start", "style.css": "body{}"}, "notes": {"style.css": "body{}"}}
+    assert h.review["project_files"]["index.html"] == "start" and run["base"] == ["index.html", "style.css"]
+    # The preview can use project files the swarm did not touch.
+    assert (await h.client.get(f"/plugins/swarms/{run['preview']}style.css")).text == "body{}"
+    assert (app_project / "index.html").read_text() == "start"
+
+    save = lambda **kw: h.client.post(h.url + "/save", json=dict(revision=1, project="app", **kw))  # noqa: E731
+    (app_project / "index.html").write_text("my edit")
+    refused = await save()
+    assert refused.status_code == 409 and refused.json()["detail"]["changed"] == ["index.html"]
+    assert not (app_project / "notes.md").exists()
+    assert (await save(replace=True)).json()["changed"] == ["index.html"]
+    assert (app_project / "index.html").read_text() == "Create page"
+    row = (await h.wait("done"))["saves"][-1]
+
+    from tools import turn_restore
+    from tools.fs_tools import live_project_registry
+    turn_restore.undo(row["session"], [row["turn"]], None, registry=live_project_registry())
+    assert (app_project / "index.html").read_text() == "my edit" and not (app_project / "notes.md").exists()
+    # Work can be changed and saved again over what it saved before.
+    (app_project / "index.html").write_text("start")
+    assert (await save()).is_success
+    await h.change("steer", target="page", prompt="Bigger")
+    assert (await h.wait("done"))["revision"] == 2
+    assert (await h.client.post(h.url + "/save", json=dict(revision=2, project="app"))).is_success
+    assert "Bigger" in (app_project / "index.html").read_text()
+
+
+async def test_versions_become_variations_of_one_turn(swarm, app_project, wakes):
+    from langchain_core.messages import HumanMessage
+    from tools import turn_variants
+    from tools.fs_tools import live_project_registry
+
+    h = swarm
+    h.plan = [task(v, title=v.title(), files=[f"{v}/index.html"]) for v in ("bold", "calm")]
+    state = dict(session_id="chat-1", messages=[HumanMessage("three takes", id="t1")])
+    run = json.loads(await h.tools["swarm_start"].ainvoke(dict(
+        goal="Two takes", project="app", context=["index.html"], versions=2, budget=6, state=state)))
+    h.url = f"{RUNS}/{run['id']}"
+    done = await h.wait("done")
+    assert {c["version_folder"] for c in h.calls} == {"bold/", "calm/"} and h.review["versions"] == 2
+    assert all(c["project_files"] == {"index.html": "start"} for c in h.calls)
+    assert "swarm_save" in wakes[-1]["prompt"]
+    # The button saves one. Without the Code pane nobody could compare them.
+    assert (await h.client.post(h.url + "/save", json=dict(revision=done["revision"], project="app"))).status_code == 409
+    sdk.STATE.graph_config.filesystem_code_pane = False
+    assert "bold (Bold), calm (Calm)" in await h.tools["swarm_save"].ainvoke(dict(run_id=run["id"], state=state))
+    sdk.STATE.graph_config.filesystem_code_pane = True
+    saved = json.loads(await h.tools["swarm_save"].ainvoke(dict(run_id=run["id"], state=state)))
+    assert saved["versions"] == ["Bold", "Calm"] and saved["changed"] == ["index.html"]
+    # The view reads the chat's own undo state, so the record names that turn.
+    row = (await h.wait("done"))["saves"][-1]
+    assert (row["session"], row["turn"], row["chat"]) == ("chat-1", "t1", True)
+    assert (app_project / "index.html").read_text() == "Create calm"
+    rows = turn_variants.list_variants("chat-1", "t1", pictures=False)["variants"]
+    first = next(r for r in rows if r["label"] == "Bold")
+    turn_variants.switch_variant("chat-1", "t1", first["id"], registry=live_project_registry())
+    assert (app_project / "index.html").read_text() == "Create bold"
+    # One chosen version can be saved over any other.
+    assert (await h.client.post(h.url + "/save", json=dict(revision=done["revision"], project="app", version="calm"))).is_success
+
+
+@pytest.mark.parametrize("plan", [
+    [task("bold", files=["bold/a.html"])],
+    [task("bold", files=["bold/a.html"]), task("calm", files=["calm/b.html"])],
+    [task("bold", files=["bold/a.html"]), task("calm", files=["a.html"])],
+    [task("bold", files=["bold/a.html"]), task("calm", files=["calm/a.html"], needs=["bold"])],
+])
+async def test_versions_must_be_complete_and_comparable(swarm, plan):
+    swarm.plan = plan
+    await swarm.start(versions=2)
+    assert (await swarm.wait("blocked"))["problem"]["kind"] == "planning"
+
+
+async def test_an_agent_saves_a_new_build_into_its_own_folder(swarm, app_project):
+    h = swarm
+    h.plan = [task("one", files=["index.html"])]
+    await h.start()
+    run = await h.wait("done")
+    save = h.tools["swarm_save"]
+    assert json.loads(await save.ainvoke(dict(run_id=run["id"], state={})))["projects"] == ["app"]
+    done = json.loads(await save.ainvoke(dict(run_id=run["id"], project="app", state={})))
+    assert done["folder"] == "demo" and (app_project / "demo/index.html").exists()
+    clash = json.loads(await save.ainvoke(dict(run_id=run["id"], project="app", folder=".", state={})))
+    assert clash["changed"] == ["index.html"] and (app_project / "index.html").read_text() == "start"
+    assert "regular chat" in await save.ainvoke(dict(run_id=run["id"], project="app", state={"subagent_fence": "child"}))
+
+
+@pytest.mark.parametrize("answer, text", [("approve", "Create one"), ("deny", "start")])
+async def test_an_agent_save_waits_for_approval_when_writes_need_it(swarm, app_project, monkeypatch, answer, text):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import StateGraph
+    from langgraph.types import Command
+
+    h = swarm
+    await h.start(project="app", context=["index.html"], tasks=[task("one", files=["index.html"])])
+    run = await h.wait("done")
+    sdk.STATE.graph_config.filesystem_write_requires_approval = True
+    monkeypatch.setattr("graph.middleware.request_context.caller_may_approve", lambda: True)
+
+    async def node(state):
+        return {"out": await h.tools["swarm_save"].ainvoke(dict(run_id=run["id"], state={"session_id": "chat-1"}))}
+
+    graph = StateGraph(dict).add_node("save", node).set_entry_point("save").compile(checkpointer=InMemorySaver())
+    thread = {"configurable": {"thread_id": "t"}}
+    asked = (await graph.ainvoke({}, thread))["__interrupt__"][0].value
+    assert asked["detail"] == "index.html" and (app_project / "index.html").read_text() == "start"
+    out = (await graph.ainvoke(Command(resume=answer), thread))["out"]
+    assert (app_project / "index.html").read_text() == text, out
+
+
+async def test_a_finished_swarm_can_make_its_own_project(swarm, app_project, tmp_path, monkeypatch):
+    from graph.plugins.host import HOST
+
+    home = tmp_path / "home"  # a Windows temp folder is inside the real ~/AppData, which is refused
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    cfg = HOST.config()
+
+    def apply(patch):
+        patch = patch(cfg)
+        cfg.projects = patch["projects"]
+        cfg.filesystem_projects = patch.get("filesystem", {}).get("projects", cfg.filesystem_projects)
+        return True, []
+
+    monkeypatch.setattr(HOST, "apply_settings", apply)
+    h = swarm
+    await h.start(tasks=[task("one", files=["index.html"])])
+    await h.wait("done")
+    target = tmp_path.resolve() / "code/reader"
+    save = lambda **kw: h.client.post(h.url + "/save", json=dict(revision=1, project="Reader", path=str(target)) | kw)  # noqa: E731
+    for bad in (dict(revision=2), dict(version="nope")):
+        assert (await save(**bad)).status_code == 409 and not target.exists()
+    assert not cfg.projects
+    done = (await save()).json()
+    assert done["made"] == {"name": "Reader", "path": str(target)} and done["created"] == ["index.html"]
+    assert (target / "index.html").read_text() == "Create one"
+    assert (await save()).status_code in (409, 422)
+
+
+async def test_project_requests_are_checked_before_any_work(swarm, app_project):
+    for body in (dict(context=["index.html"]), dict(project="nope"), dict(project="app", context=["gone.txt"]), dict(project="app", context=["../x"])):
+        assert (await swarm.client.post(RUNS, json=dict(goal="g", **body))).status_code == 422
+    got = (await swarm.client.get("/api/plugins/swarms/projects")).json()
+    assert [p["name"] for p in got["projects"]] == ["app"] and got["root"] == "~/code"
+    files = (await swarm.client.get("/api/plugins/swarms/projects/files", params={"project": "app"})).json()
+    assert [f["path"] for f in files["files"]] == ["index.html", "style.css"]
+    assert swarm.calls == []

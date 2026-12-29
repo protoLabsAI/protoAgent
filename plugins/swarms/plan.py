@@ -27,6 +27,8 @@ Title = Annotated[str, clip(80), StringConstraints(strip_whitespace=True, max_le
 # One assignment's files, and everything the reviewer must read at once.
 FILE_LIMIT = 64_000
 RUN_LIMIT = 288_000
+# Project files a swarm may read. Every worker that needs them pays for them again.
+CONTEXT_LIMIT = 96_000
 
 
 class Contract(BaseModel):
@@ -54,6 +56,7 @@ class Assignment(Contract):
     delegate: str | None = Field(default=None, pattern=r"^(acp|a2a):[a-zA-Z0-9_.-]{1,80}$")
     needs: list[Key] = Field(default_factory=list, max_length=11)
     files: list[str] = Field(default_factory=list, max_length=8)
+    reads: list[Annotated[str, StringConstraints(max_length=400)]] = Field(default_factory=list, max_length=200)
     requires: list[Text] = Field(default_factory=list, max_length=12)
 
 
@@ -67,6 +70,15 @@ class Plan(Contract):
             raise ValueError("External assignments cannot participate in room exchanges")
         if peer_checks and questions:
             raise ValueError("Choose targeted questions or peer checks")
+
+    def validate_versions(self, versions: int) -> None:
+        """Each version is one worker's complete, comparable answer to the whole request."""
+        if len(self.tasks) != versions or any(t.needs or t.ask for t in self.tasks):
+            raise ValueError(f"Plan exactly {versions} independent assignments, one complete version each, with needs: []")
+        if any(not name.startswith(t.id + "/") for t in self.tasks for name in t.files):
+            raise ValueError("Put each version's files in a folder named after its assignment ID, such as bold/index.html")
+        if len({frozenset(name.partition("/")[2] for name in t.files) for t in self.tasks}) > 1:
+            raise ValueError("Every version must contain the same files")
 
     def dispatches(self, peer_checks: bool) -> int:
         roots = sum(not task.needs for task in self.tasks)
@@ -109,6 +121,8 @@ class RunOptions(Contract):
     concurrency: int = Field(default=3, ge=1, le=8)
     budget: int = Field(default=24, ge=3, le=64)
     peer_checks: bool = False
+    project: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] = ""
+    versions: int = Field(default=1, ge=1, le=4)
 
     @field_validator("lead_model", "worker_model")
     @classmethod
@@ -120,12 +134,23 @@ class RunOptions(Contract):
 
 class Request(RunOptions):
     tasks: list[Assignment] = Field(default_factory=list, max_length=12)
+    # Project files or folders the workers may read. Copied once, when the run starts.
+    context: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]] = Field(
+        default_factory=list, max_length=200)
 
     @model_validator(mode="after")
     def validate_tasks(self) -> Self:
+        if self.context and not self.project:
+            raise ValueError("Name the project these files belong to")
+        if self.versions > 1 and self.peer_checks:
+            raise ValueError("Versions are alternatives. Turn off peer checks")
+        if self.versions > 1 and self.budget < self.versions + 2:
+            raise ValueError(f"Allow at least {self.versions + 2} attempts for {self.versions} versions")
         if self.tasks:
             plan = Plan(tasks=self.tasks)
             plan.validate_contacts(self.peer_checks)
+            if self.versions > 1:
+                plan.validate_versions(self.versions)
             required = plan.dispatches(self.peer_checks)
             if self.budget < required:
                 raise ValueError(f"Allow {required} dispatches for assignments, optional checks and review")
@@ -242,7 +267,16 @@ together. Split a large screen or module by file across assignments. For prose a
 format or JSON wrapper. The host supplies it. requires lists optional exact case-sensitive
 substrings expected in that assignment's files or prose. Use [] unless the user explicitly
 requests verbatim text. Do not convert ordinary acceptance criteria to literal matches.
-No separate coordination, review or testing-only step. A reviewer will check the combined result."""
+No separate coordination, review or testing-only step. A reviewer will check the combined result.
+If given project_files, the work belongs in that existing project. Use its real paths and conventions.
+To change a file, list its exact path in files. The worker must then return all of it, so never assign
+a file over 24000 characters. In reads list the project files each worker needs to see, and only those.
+A worker always sees the current text of the files it owns.
+If given versions, plan exactly that many assignments. Each makes one complete, different version of the
+whole request on its own, with needs: []. Give each a distinct direction in its prompt and name that
+direction in its title. Every version has the same files, each in a folder named after its assignment ID:
+bold/index.html in assignment bold and calm/index.html in assignment calm. After that folder use the
+real project path."""
 
 WORKER = """Fulfil only the assignment in the JSON input. You share no workspace. Return one JSON
 object matching output_template, replacing its placeholder values. Use exactly its keys.
@@ -264,6 +298,10 @@ If given peer_findings, check them independently against your inputs. Keep your 
 evidence warrants a change. In check_note give the concrete check and any disagreement in up to
 400 characters. Return the full final deliverable. Never put collaboration notes into files.
 Web pages must link to their own files with relative paths, such as css/app.css, never /css/app.css.
+If given project_files, they are the current files of the project you are changing. Match their style.
+When you own a project file, start from its current text and return the whole file, changing only what
+the assignment needs. If given version_folder, your files are one alternative version. The folder only
+keeps versions apart, so write links and imports as if it were not there.
 Do not claim to have run tools. Start your response with { and end it with }."""
 
 REPAIR = """A worker failed one assignment twice. You lead the swarm. Change the assignment so it can
@@ -288,7 +326,11 @@ Formatting instructions in the goal apply only to the value of summary.
 If acceptable, synthesize the final answer or explain how to use the files. Apply review_instructions
 to the summary only. Otherwise set accepted
 to false, list the responsible assignment IDs in failed_assignments and give specific fixes
-in summary. Keep summary within 24,000 characters. This is a static review. Never claim execution."""
+in summary. Keep summary within 24,000 characters. This is a static review. Never claim execution.
+If given project_files, they are the current project. Check that changed files keep everything the goal
+did not ask to change, and still fit the files around them.
+If given versions, the submissions are alternatives and the operator picks one. Judge each on its own.
+Do not reject them for differing. In summary say in a sentence each how they differ and which you would pick."""
 
 
 def payload(**data) -> str:
