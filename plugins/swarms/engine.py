@@ -646,7 +646,7 @@ class Swarms:
         except InvalidReply as exc:
             invalid, error = True, str(exc)
         except ValidationError as exc:
-            invalid = True
+            invalid = key == REVIEW
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
             timed_out = isinstance(exc, TimeoutError)

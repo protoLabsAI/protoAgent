@@ -683,3 +683,17 @@ async def test_parent_can_repair_invalid_review_but_never_rerolls_rejection(swar
     refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
     assert not refused["ok"] and refused["error"] == "Reviewed"
     assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 2
+
+
+async def test_invalid_external_delivery_never_triggers_automatic_resend(swarm, monkeypatch):
+    calls = []
+
+    async def send(target, prompt, **kwargs):
+        calls.append(target)
+        return '{"summary":25}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    swarm.config["allowed_delegates"] = ["a2a:checker"]
+    await swarm.start(tasks=[task("one", delegate="a2a:checker")])
+    assert (await swarm.wait("blocked"))["used"] == 1
+    assert calls == ["a2a:checker"]
