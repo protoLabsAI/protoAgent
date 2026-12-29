@@ -536,6 +536,7 @@ async def test_correct_once_with_validation_feedback_and_reserve_review(swarm):
     result = await h.execute("g" * 10000, owner="board:1", tasks=[task("one")], budget=3)
     assert result["ok"] and len(h.review["assignments"][0]["submission"]["summary"]) == 6500
     assert len(h.calls) == 2 and "string" in h.calls[-1]["feedback"]
+    assert "summary" in h.calls[-1]["feedback"]
     h.calls.clear()
     await h.start(tasks=[task("one"), task("two", needs=["one"])], budget=3)
     assert (await h.wait("blocked"))["used"] == 1
