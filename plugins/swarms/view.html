@@ -530,7 +530,7 @@ function handoff(chosen) {
   const agents = places.agents.some(a => a.id === chosen) || !chosen ? places.agents : [...places.agents, { id: chosen }];
   if (!agents.length) return '';
   return `<div class="field"><label for="f-delegate">Who does it</label><select class="pl-input pl-select" id="f-delegate"><option value="">One of this swarm's workers</option>${agents.map(a =>
-      `<option value="${esc(a.id)}" ${a.id === chosen ? 'selected' : ''}>${esc(agentName(a.id))}${a.description ? ' · ' + esc(a.description.slice(0, 80)) : ''}</option>`).join('')}</select>
+      `<option value="${esc(a.id)}" ${a.id === chosen ? 'selected' : ''}>${esc(agentName(a.id))}${a.description ? ' · ' + esc(a.description.length > 80 ? a.description.slice(0, 79).replace(/\s+\S*$/, '') + '…' : a.description) : ''}</option>`).join('')}</select>
     <p class="small">Another agent uses its own tools. It receives the goal, any project files you chose and the finished parts this one waits for.</p></div>`;
 }
 const agentName = id => id.replace(/^(acp|a2a):/, '');
