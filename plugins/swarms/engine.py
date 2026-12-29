@@ -289,6 +289,8 @@ class Records:
 
     def _read(self, path):
         data = json.loads(path.read_bytes())
+        if not isinstance(data, dict):
+            raise ValueError("Invalid run record")
         run = Run.model_validate(data.get("run", data))  # original flat checkpoints
         if run.id != path.stem:
             raise ValueError("Mismatched run id")
@@ -328,7 +330,9 @@ class Records:
                 with path.open("rb") as stream:
                     header = stream.readline(8192)
                 if header.startswith(b'{"brief":') and header.endswith(b',\n'):
-                    brief = json.loads(header[9:-2])
+                    brief = json.loads(header.removeprefix(b'{"brief":')[:-2])
+                    if not isinstance(brief.get("updated"), (int, float)) or not {"owner", "revision"} <= brief.keys():
+                        raise ValueError("Invalid run index")
                     if brief["id"] != path.stem:
                         raise ValueError("Mismatched run id")
                     if brief["state"] not in ACTIVE:

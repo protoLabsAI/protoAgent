@@ -110,9 +110,14 @@ class Delivery(Contract):
             raise ValueError("Empty file or binary content")
         if sum(map(len, self.files.values())) > 24000:
             raise ValueError("Assignment exceeded 24,000 file characters. Split the work.")
-        for token in task.requires:
-            if not any(token in v for v in (self.files.values() or [self.summary])):
-                raise ValueError(f"Missing required text: {token[:160]}")
+        values = self.files.values() or [self.summary]
+        missing = [token[:160] for token in task.requires if not any(token in text for text in values)]
+        if missing:
+            location = "inside the files" if task.files else "in summary"
+            raise ValueError(
+                f"Missing required text {location}. Copy these strings exactly, including lowercase letters "
+                f"even at the start of a line: {missing!r}"
+            )
 
 
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
