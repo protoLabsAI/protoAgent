@@ -49,7 +49,8 @@ def _tools(service):
         if not (run := service.runs.get(run_id)):
             return "Unknown swarm"
         return payload(**run.brief(), summary=run.summary, assignments=[
-            dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, files=row.spec.files,
+            dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, delegate=row.spec.delegate,
+                 files=row.spec.files,
                  state=row.state, error=row.error, check_note=row.check_note,
                  summary=row.result.summary[:500] if row.result else "")
             for k, row in run.rows.items()
@@ -62,7 +63,8 @@ def _tools(service):
         {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
         and a full task of the same ID to change dependencies or checks, remove with target ID,
         retry with optional target, or cancel for the whole swarm. Steering reruns affected tasks.
-        Replacing a task preserves its room permission. Only the operator can change it."""
+        Replacing a task preserves its room permission. Only the operator can change it.
+        For runs with external delegates, use chat to cancel and the Swarms view for edits or retries."""
         if not _access(state):
             return denied
         try:
@@ -73,8 +75,8 @@ def _tools(service):
                 if "ask" in command.task.model_fields_set and command.task.ask != allowed:
                     return "Authorize worker communication in the Swarms view."
                 command.task.ask = allowed
-            if (command.task and command.task.delegate) or any(
-                row.spec.delegate for row in service.runs[run_id].rows.values()
+            if command.action != "cancel" and (
+                (command.task and command.task.delegate) or any(row.spec.delegate for row in service.runs[run_id].rows.values())
             ):
                 return "Manage delegates in the Swarms view."
             return payload(**service.change(run_id, command).brief())

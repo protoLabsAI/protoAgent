@@ -526,3 +526,38 @@ async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm
         run = await h.wait("done")
         assert run["used"] == 2 and run["rows"]["one"]["result"]["summary"] == "checked"
     assert calls == ["checker"]
+
+
+async def test_delegate_changes_require_live_authorization_and_current_confirmation(swarm, monkeypatch):
+    h = swarm
+    target = "acp:reader"
+    assigned = task("one", delegate=target)
+    started = asyncio.Event()
+    calls = []
+
+    async def send(name, prompt, *, task_id, **kwargs):
+        calls.append(task_id)
+        if len(calls) == 1:
+            return '{"summary":"ok","files":{}}'
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h.config["allowed_delegates"] = [target]
+    await h.start(tasks=[assigned])
+    run = await h.wait("done")
+    chat = h.tools["swarm_change"]
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    refusal = await chat.ainvoke(dict(**context, action="retry", target="one", revision=1))
+    assert "Swarms view" in refusal
+    invalid = await h.change("add", task=task("two", ask="one"))
+    assert invalid.status_code == 422
+    assert (await h.change("retry", target="one", confirm_attempts=["stale"])).status_code == 409
+    h.config["allowed_delegates"] = []
+    assert (await h.change("retry", target="one", confirm_attempts=calls)).status_code == 409
+    h.config["allowed_delegates"] = [target]
+    assert (await h.change("retry", target="one", confirm_attempts=calls)).is_success
+    await asyncio.wait_for(started.wait(), 2)
+    stopped = await chat.ainvoke(dict(**context, action="cancel", revision=2))
+    assert json.loads(stopped)["state"] == "cancelled"
+    assert len(set(calls)) == 2

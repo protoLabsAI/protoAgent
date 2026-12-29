@@ -232,7 +232,9 @@ An explicit standalone assignment can set `delegate` to an entry in
 connection type, for example `acp:reader` or `a2a:analyst`. Both the
 allowlist and the live Delegates roster must match. Supply no URLs, paths,
 credentials or permission overrides. Chat and generated plans cannot assign
-delegates. External runs exclude peer checks and targeted questions.
+delegates. Chat can still cancel a run with delegates. Use the Swarms view
+or operator API for other changes to these runs, including retries.
+External runs exclude peer checks and targeted questions.
 
 The `delegates.assignment` service uses the existing adapter and ledger.
 It disables managed Git, requests a fresh read-only ACP session, and records
