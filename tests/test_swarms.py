@@ -1696,7 +1696,8 @@ async def test_a_command_needs_the_operators_yes_once_per_project(tested, app_pr
     assert "has not approved" in await start(operator=False) and not asked
     h.answer = False
     assert "chose not to" in await start()
-    assert "npm test" in asked[0]["detail"] and "not a sealed sandbox" in asked[0]["detail"]
+    assert asked[0]["detail"] == "npm test" and "not a sealed sandbox" in asked[0]["description"]
+    assert asked[0]["session_allow"] is False  # yes to one command must not switch on bypass for the chat
     h.answer = True
     assert "will run on a copy: npm test" in await start()
     assert "will run on a copy" in await start() and "will run" in await start(operator=False) and len(asked) == 2

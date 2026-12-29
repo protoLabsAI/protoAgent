@@ -73,8 +73,10 @@ def _ask_to_test(service, project, command, state) -> tuple[str, str]:
         return "", f"Tests will not run: the operator has not approved {wanted!r} for this project. They can do that in a chat or in Swarms."
     if _approved(interrupt({
         "kind": "approval", "title": "Run this project's tests in swarms?", "project": project,
-        "detail": f"{wanted}\n\nRuns on a temporary copy of {project}, with the files the swarm wrote, now and in later swarms. "
-                  "It runs code the workers wrote as your user. It is not a sealed sandbox.",
+        "description": f"Swarms run this command on a temporary copy of {project}, with the files they wrote. Your yes also covers "
+                       "later swarms in this project. It runs code the workers wrote as your user, and it is not a sealed sandbox.",
+        "detail": wanted,
+        "session_allow": False,  # a yes is already remembered, and must not turn off approval for the rest of the chat
     })):
         service.approve_tests(project, wanted)
         return wanted, f"The project's tests will run on a copy: {wanted}"
