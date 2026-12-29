@@ -12,6 +12,7 @@ import contextvars
 import io
 import json
 import logging
+import tempfile
 import time
 import uuid
 import zipfile
@@ -90,6 +91,7 @@ class Run(RunOptions):
     state: str = "running"
     rows: dict[str, Row] = Field(default_factory=dict)
     summary: str = ""
+    artifacts: dict[int, dict] = Field(default_factory=dict)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
@@ -422,6 +424,7 @@ class Swarms:
         self.runs = Records(root)
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.waiters: dict[str, asyncio.Future[Run]] = {}
+        self.exports: dict[str, asyncio.Task] = {}
         self.online = False
 
     def _save(self, run):
@@ -456,7 +459,7 @@ class Swarms:
         self.jobs.clear()
         for job in jobs:
             job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
+        await asyncio.gather(*jobs, *self.exports.values(), return_exceptions=True)
 
     def _require_capacity(self):
         self.runs.expire()
@@ -513,6 +516,8 @@ class Swarms:
     def change(self, run_id: str, change: Change) -> Run:
         if not self.online:
             raise Conflict("Swarm service stopped")
+        if run_id in self.exports:
+            raise Conflict("Wait for the artifact to finish saving")
         run = self.runs[run_id].model_copy(deep=True)
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
@@ -651,8 +656,45 @@ class Swarms:
                     row.check_note = value.check_note
         self._pump(run)
 
-    def archive(self, run_id: str) -> bytes:
+    async def publish(self, run_id: str, revision: int):
+        """One local artifact version per accepted revision, even on concurrent requests."""
         run = self.runs[run_id]
+        if not self.online or run.revision != revision or run.state != "done":
+            raise Conflict("Refresh and select a reviewed result")
+        if revision in run.artifacts:
+            return run.artifacts[revision]
+        if run_id not in self.exports:
+            job = asyncio.create_task(self._publish(run))
+            self.exports[run_id] = job
+            job.add_done_callback(lambda _: self.exports.pop(run_id, None))
+        return await asyncio.shield(self.exports[run_id])
+
+    async def _publish(self, run):
+        save = sdk.service("artifact.save_file")
+        if not save:
+            raise Conflict("Enable Artifact or download the ZIP directly")
+
+        def write():
+            with tempfile.TemporaryDirectory(dir=self.runs.root) as temp:
+                path = Path(temp) / f"{run.id}-r{run.revision}.zip"
+                path.write_bytes(self.archive(run.id, run.revision))
+                previous = run.artifacts.get(max(run.artifacts, default=0), {})
+                return save(str(path), title=f"Swarm {run.id}", plugin_id="swarms",
+                            artifact_id=previous.get("id", ""), create_if_missing=True)
+
+        receipt = await asyncio.to_thread(write)
+        if not receipt["ok"]:
+            raise Conflict(receipt["message"])
+        latest = run.model_copy(deep=True)
+        latest.artifacts[run.revision] = {k: receipt[k] for k in ("id", "version")}
+        latest.record("published")
+        self._save(latest)
+        return latest.artifacts[run.revision]
+
+    def archive(self, run_id: str, revision: int | None = None) -> bytes:
+        run = self.runs[run_id]
+        if revision is not None and revision != run.revision:
+            raise Conflict("Refresh before downloading another revision")
         if run.state != "done":
             raise Conflict("Only accepted results can be downloaded")
         stream = io.BytesIO()

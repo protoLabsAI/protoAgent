@@ -1,5 +1,6 @@
 """One execution service for plugin tasks, operator chat and the console."""
 
+from contextlib import contextmanager
 from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Annotated, Any
@@ -85,9 +86,10 @@ def _tools(service):
 def _api(service):
     router = APIRouter()
 
-    def call(fn, *args):
+    @contextmanager
+    def errors():
         try:
-            return fn(*args)
+            yield
         except KeyError:
             raise HTTPException(404, "Unknown swarm") from None
         except Conflict as exc:
@@ -101,19 +103,28 @@ def _api(service):
 
     @router.post("/runs", status_code=202)
     async def start(body: Request):
-        return call(service.create, body)
+        with errors():
+            return service.create(body)
 
     @router.get("/runs/{run_id}")
     async def read(run_id: str):
-        return call(service.runs.__getitem__, run_id)
+        with errors():
+            return service.runs[run_id]
 
     @router.post("/runs/{run_id}/change")
     async def change(run_id: str, body: Change):
-        return call(service.change, run_id, body)
+        with errors():
+            return service.change(run_id, body)
+
+    @router.post("/runs/{run_id}/artifact")
+    async def publish(run_id: str, revision: int):
+        with errors():
+            return await service.publish(run_id, revision)
 
     @router.get("/runs/{run_id}/files")
-    async def download(run_id: str):
-        data = call(service.archive, run_id)
+    async def download(run_id: str, revision: int | None = None):
+        with errors():
+            data = service.archive(run_id, revision)
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"'})
 
