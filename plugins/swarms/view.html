@@ -44,9 +44,12 @@ button.pl-link { background:none; border:0; padding:0; font:inherit; cursor:poin
 .main { padding:var(--pl-space-5) var(--pl-space-4) var(--pl-space-12); min-width:0 }
 .inner { width:100%; max-width:860px; margin:auto; display:grid; gap:var(--pl-space-5); grid-template-columns:minmax(0,1fr) }
 .head { display:grid; gap:var(--pl-space-2) }
-.head h2 { font-size:var(--pl-font-size-xl); line-height:1.3 }
-.goal { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--pl-color-fg-muted) }
-.goal:not(.open) { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:normal }
+.head h1 { font-size:var(--pl-font-size-xl); line-height:1.3 }
+.said { display:flex; gap:var(--pl-space-2); align-items:baseline }
+.said .pl-dot { flex:none; align-self:center }
+.plain { list-style:none; padding:0 }
+.end { justify-content:flex-end }
+.facts { padding:var(--pl-space-2); margin-top:var(--pl-space-1); border-top:var(--pl-border-width) solid var(--pl-color-border) }
 .bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--pl-space-2) }
 .bar h2 { font-size:var(--pl-font-size-base) }
 .pl-callout { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
@@ -84,7 +87,6 @@ details[open] > summary { margin-bottom:var(--pl-space-3) }
 .panel h3 { font-size:var(--pl-font-size-xs); color:var(--pl-color-fg-muted); font-weight:var(--pl-font-weight-medium) }
 .panel section { display:grid; gap:var(--pl-space-2); grid-template-columns:minmax(0,1fr) }
 .prose { white-space:pre-wrap; overflow-wrap:anywhere }
-.clamp { max-height:7em; overflow:hidden }
 .history { list-style:none; padding:0; display:grid; gap:var(--pl-space-2) }
 .history li { border-left:2px solid var(--pl-color-border-strong); padding-left:var(--pl-space-2) }
 .back { display:none }
@@ -94,7 +96,6 @@ textarea { resize:vertical }
 .field { display:grid; gap:var(--pl-space-1) }
 .field > label,.field > b { font-weight:var(--pl-font-weight-medium) }
 .check { display:flex; gap:var(--pl-space-2); align-items:center }
-.foot { display:flex; flex-wrap:wrap; gap:var(--pl-space-1) var(--pl-space-4); padding-top:var(--pl-space-3); border-top:var(--pl-border-width) solid var(--pl-color-border) }
 .skel { height:52px }
 dialog { max-width:480px; width:95%; padding:var(--pl-space-5); color:inherit; background:var(--pl-color-bg-raised);
   border:var(--pl-border-width) solid var(--pl-color-border-strong); border-radius:var(--pl-radius-lg) }
@@ -138,7 +139,7 @@ const EXAMPLES = [
   ['Free seats on two buses', 'Two buses go to a spring hike. Red has 26 seats, 14 reservations and 3 cancellations. Blue has 30 seats, 22 reservations and 1 cancellation. Have one worker count each bus, then give the total free seats in one short answer.'],
 ];
 let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false;
-let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null;
+let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
 
 /* ---------- words ---------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -228,7 +229,7 @@ function plan(heading = true) {
     run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
   const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
     <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
-  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.used < run.budget ? btn('Add a worker', 'add', 'ghost') : ''}</div>
+  return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.used < run.budget ? btn('Add a part', 'add', 'ghost') : ''}</div>
     <div class="plan" data-scroll="plan">${cols}<section class="step"><div><h3>Review</h3><span class="small">Checks everything together</span></div><ol>${rowHtml('The reviewer', review)}</ol></section></div></section>`;
 }
 
@@ -251,7 +252,7 @@ function result() {
   const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
       (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
     : btn(all.length ? 'Download finished files' : 'Download finished work', 'download');
-  const note = done ? '' : `<p class="small">${ACTIVE.includes(run.state) ? 'Work so far. It can still change, and the reviewer has not accepted it.' : "The reviewer hasn't accepted these."}</p>`;
+  const note = done ? '' : `<p class="small">Finished, but the reviewer hasn't accepted ${all.length === 1 || !all.length ? 'it' : 'them'} yet.</p>`;
   const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file);
   const viewer = all.length ? `<div class="files"><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
       `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(f)}</button>`).join('')}</div>
@@ -263,7 +264,7 @@ function result() {
   // The last step holds the final answer. Earlier answers are its ingredients.
   const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k)), shown = done && final.length ? final : answers;
   const prose = !all.length ? shown.map(([k, text]) => `<div class="files"><div class="body">${shown.length > 1 ? `<h3>${esc(nameOf(k))}</h3>` : ''}${markdown(text)}</div></div>`).join('') : '';
-  return `<section class="stack"><div class="bar"><h2>${done ? 'The result' : 'Finished so far'}</h2><div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
+  return `<section class="stack"><div class="bar end">${done ? '<h2 class="sr">The result</h2>' : ''}<div class="actions wide">${buttons}</div></div>${note}${viewer}${prose}</section>`;
 }
 
 /* ---------- when it stops ---------- */
@@ -297,14 +298,14 @@ function blocked() {
       : callout('warning', 'This swarm ran out of attempts', text, btn(`Allow ${need - run.budget} more and continue`, 'extend', 'primary', `data-budget="${need}"`));
   }
   if (kind === 'temporary') {
-    if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn('Accept it without a review', 'accept'));
+    if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn(confirming === 'accept' ? 'Press again to accept it unreviewed' : 'Accept it without a review', 'accept'));
     return callout('error', `${names(keys)} couldn't finish`, `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind] || 'Something went wrong'))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`,
       btn('Try again', 'retry', 'primary'));
   }
   if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
     `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
      <details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>${noteBox('What should change?', 'For example: Keep the search box, but drop the import feature.')}`,
-    btn('Send and redo', 'direct', 'primary') + btn('Accept it as it is', 'accept'));
+    confirming === 'accept' ? '<span>Use it even though the reviewer objected?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn('Send and redo', 'direct', 'primary') + btn('Accept it as it is', 'accept'));
   return callout('warning', `${names(keys)} need${keys.length > 1 ? '' : 's'} your direction`, `<p>The swarm already tried to fix this itself. Doing the same again won't help.</p>
     ${keys.map(k => { const t = tried(k); return `<div>${keys.length > 1 ? `<b>${esc(nameOf(k))}</b>` : ''}<ul class="tried">${t.slice(-6).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`; }).join('')}
     ${safe}${noteBox('What should it do differently?', 'For example: Leave out the settings screen and keep the styling simple.')}`, btn('Send and continue', 'direct', 'primary') + (keys.length === 1 ? btn('Edit its instructions', 'edit', 'ghost', `data-key="${keys[0]}"`) : ''));
@@ -325,18 +326,18 @@ function topBar() {
     <div class="pl-menu pop" ${pop === 'runs' ? '' : 'hidden'}>${runs.length > 6 ? '<input class="pl-input" id="find" type="search" placeholder="Find a run" aria-label="Find a run">' : ''}
       ${groups.map(([g, rs]) => `<div role="group" aria-label="${g}"><h3>${g}</h3>${rs.map(r => `<button type="button" class="pl-menu__item run" data-act="run" data-id="${r.id}" data-find="${esc((runTitle(r) + ' ' + r.goal).toLowerCase())}" aria-current="${r.id === selected}">${dot(tone(r))}<b>${esc(runTitle(r))}</b><span class="small">${esc(meta(r))}</span></button>`).join('')}</div>`).join('')}
       <p class="small">Runs are kept for 30 days after their last change.</p></div>
-    <div class="pl-menu pop right" ${pop === 'more' ? '' : 'hidden'}>${run ? `${ACTIVE.includes(run.state) || (run.state === 'blocked' && !run.owner) ? '<button type="button" class="pl-menu__item pl-menu__item--destructive" data-act="cancel">Stop swarm</button>' : ''}
+    <div class="pl-menu pop right" ${pop === 'more' ? '' : 'hidden'}>${run ? `${ACTIVE.includes(run.state) || (run.state === 'blocked' && !run.owner) ? `<button type="button" class="pl-menu__item pl-menu__item--destructive" data-act="cancel">${confirming === 'cancel' ? 'Stop for good? Press again' : 'Stop swarm'}</button>` : ''}
       ${editable() && run.state === 'done' ? '<button type="button" class="pl-menu__item" data-act="review-note">Change the result</button>' : ''}
-      <button type="button" class="pl-menu__item" data-act="again">Start a new one from this</button><button type="button" class="pl-menu__item" data-act="copy-id">Copy run ID</button>` : ''}</div></nav>`;
+      <button type="button" class="pl-menu__item" data-act="again">Start a new one from this</button>${window.parent !== window ? '<button type="button" class="pl-menu__item" data-act="details">Run details</button>' : ''}<button type="button" class="pl-menu__item" data-act="copy-id">Copy run ID</button>
+      <p class="small facts">${run.used} of ${run.budget} attempts used${usage ? '<br>' + esc(usage) : ''}</p>` : ''}</div></nav>`;
 }
 function newPage() {
   const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
   const p = prefill || {};
-  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What should the swarm deliver?</label></h1>
-    ${runs.length ? '' : '<p class="muted">A lead splits your goal into parts. Workers each take one part, and a reviewer checks the result before you get it.</p>'}
-    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint">${esc(p.goal || '')}</textarea>
-    <p class="small" id="goal-hint">Name the files or the answer you want, and how they fit together. Workers write new text only. They can't see your project or run code.</p></div>
-    <div class="actions" role="group" aria-label="Examples">${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
+  return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want made?</label></h1>
+    <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: a welcome pack for our hiking club, with a greeting, a packing list and an index page.">${esc(p.goal || '')}</textarea>
+    <p class="small" id="goal-hint">A lead plans it, a few workers each make a part, and a reviewer checks the result. They write new text and files. They can't see your project or run code.</p></div>
+    <div class="actions" role="group" aria-label="Examples" ${runs.length ? 'hidden' : ''}>${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
     <details data-key="options"><summary>Options</summary><div class="stack">
       <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
       <div class="field"><label for="worker_model">Workers</label><select class="pl-select" id="worker_model">${opt('Default for workers', '')}${models.map(m => opt(m, m)).join('')}</select></div>
@@ -345,38 +346,40 @@ function newPage() {
         <p class="small" id="budget-hint">Planning, each worker, each fix and the review use one each. If it runs out, you can allow more.</p></div>
       <div class="field"><label class="check"><input type="checkbox" id="peer_checks" ${p.peer_checks ? 'checked' : ''}> Let workers check each other's findings</label>
         <p class="small">Useful when parts share facts, like two counts that must add up. Adds up to one attempt per worker.</p></div></div></details>
-    <div class="actions wide"><button class="pl-btn pl-btn--primary">Start swarm</button>${runs.length ? btn('Cancel', 'cancel-new', 'ghost') : ''}</div></form></main>`;
+    <div class="actions wide"><button class="pl-btn pl-btn--primary">Start</button>${runs.length ? btn('Cancel', 'cancel-new', 'ghost') : ''}</div></form></main>`;
 }
 function status() {
-  const total = Object.keys(run.rows).length, done = Object.values(run.rows).filter(r => r.state === 'done').length;
-  return { planning: ['info', 'planning', 'The lead is splitting your goal into parts.'], running: ['info', 'working', `${done} of ${total} parts done`],
-    reviewing: ['info', 'reviewing', 'The reviewer is checking everything together.'], done: ['success', 'ready', (run.accepted_by ? 'You accepted it · ' : 'The reviewer accepted it · ') + when(run.updated)],
-    blocked: run.owner ? ['', 'stopped', 'The board card decides what happens next.'] : ['warning', 'needs you', 'Waiting for you'], cancelled: ['', 'stopped', 'You stopped this swarm. Nothing more will run.'] }[run.state];
+  const rows = Object.values(run.rows), total = rows.length, done = rows.filter(r => r.state === 'done').length;
+  const fixing = rows.filter(r => ['repair', 'repairing'].includes(r.state) || (r.correcting && r.state !== 'done' && r.state !== 'failed')).length;
+  const board = run.owner.replace(/^[a-z_]*board:/, 'board card ');
+  return { planning: ['info', 'The lead is making a plan', true], reviewing: ['info', total > 1 ? `The reviewer is checking all ${total} parts together` : 'The reviewer is checking the result', true],
+    running: ['info', `Working · ${done} of ${total} parts done${fixing ? ` · fixing ${fixing > 1 ? fixing + ' parts' : 'one part'}` : ''}`, true],
+    done: ['success', `Ready · ${run.accepted_by ? 'you accepted it' : 'checked by the reviewer'} · ${when(run.updated)}`],
+    blocked: run.owner ? ['', `Stopped · ${board} decides what happens next`] : ['warning', 'Stopped · needs you'], cancelled: ['', 'You stopped this swarm. Nothing more will run.'] }[run.state];
 }
 function page() {
-  const [tone, word, line] = status(), total = Object.keys(run.rows).length, active = ACTIVE.includes(run.state);
-  const done = Object.values(run.rows).filter(r => r.state === 'done').length;
+  const [tone, line, pulse] = status(), total = Object.keys(run.rows).length, active = ACTIVE.includes(run.state);
   const lastChange = run.events.findLast(e => e.revision === run.revision && ['directed', 'redoing'].includes(e.action));
   let body = '';
   if (run.owner && !active) body += callout('info', 'This belongs to ' + run.owner.replace(/^[a-z_]*board:/, 'board card '), '<p>Accept it or send it back on the board. Sending it back starts a fresh swarm.</p>');
-  if (run.state === 'planning') body += `<section class="stack" aria-busy="true"><h2 style="font-size:var(--pl-font-size-base)">The plan</h2><div class="pl-skel skel"></div><div class="pl-skel skel"></div><div class="pl-skel skel"></div></section>`;
+  if (run.state === 'planning') body += `<section class="stack" aria-busy="true"><ol class="plain">${rowHtml('The lead', ['info', 'Working', 'Reading your request and splitting it into parts', true])}</ol><div class="pl-skel skel"></div><div class="pl-skel skel"></div></section>`;
   if (run.state === 'blocked' && !run.owner) body += blocked();
   if (active && lastChange) body += callout('info', lastChange.action === 'redoing' ? `The reviewer sent ${names(lastChange.parts)} back` : 'Working on your change',
     `<p>${esc(lastChange.action === 'redoing' ? 'It is being redone with these notes: ' : 'You asked: ')}“${esc(lastChange.note)}”</p>`);
-  const progress = active && total ? `<div class="pl-progress"><div class="pl-progress__track" role="progressbar" aria-label="Parts done" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}"><div class="pl-progress__fill" style="width:${100 * done / total}%"></div></div></div>` : '';
   if (run.state === 'done') {
     body += result();
-    body += callout('success', run.accepted_by ? 'You accepted this' : 'The reviewer accepted it', run.accepted_by ? `<p>The reviewer had sent it back. Its notes are below.</p><details data-key="review"><summary>Read the review</summary>${markdown(run.summary)}</details>` :
-      `<p>${esc(run.verdict || first(run.summary))}</p><details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>`);
-    body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'worker')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
+    body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>
+      <details data-key="review"><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
+    body += `<details data-key="plan"><summary>How it was made · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
   } else if (total) {
-    body += progress + plan();
-    body += result();
+    body += plan();
+    const { files } = outputs(), n = Object.keys(files).length, so = result();
+    if (so) body += `<details data-key="sofar"><summary>${n ? 'Files' : 'Work'} so far${n ? ` · ${n}` : ''} · not reviewed</summary>${so}</details>`;
   }
-  return `${topBar()}<div class="wrap ${worker || mode === 'add' ? 'split' : ''}"><main class="main"><div class="inner"><h1 class="sr">Swarms</h1>
-    <header class="head"><div class="actions"><span class="pl-badge ${tone && 'pl-badge--' + tone}">${word}</span><span class="muted">${esc(line)}</span></div>
-      <h2 id="title" tabindex="-1">${esc(runTitle(run))}</h2>${run.goal.trim() === runTitle(run) ? '' : `<p class="goal" id="goaltext">${esc(run.goal)}</p>${run.goal.length > 180 ? '<button type="button" class="pl-link small" data-act="goal">Show full goal</button>' : ''}`}</header>
-    ${body}<footer class="foot small"><span>${run.used} of ${run.budget} attempts used${usage ? ' · ' + esc(usage) : ''}</span>${window.parent !== window ? '<button type="button" class="pl-link" data-act="details">Run details</button>' : ''}</footer>
+  return `${topBar()}<div class="wrap ${worker || mode === 'add' ? 'split' : ''}"><main class="main"><div class="inner"><header class="head">
+      <h1 id="title" tabindex="-1">${esc(runTitle(run))}</h1><p class="said muted">${dot(tone, pulse)}<span>${esc(line)}</span></p>
+      ${run.goal.trim() === runTitle(run) ? '' : `<details data-key="request"><summary>Your request</summary><p class="prose">${esc(run.goal)}</p></details>`}</header>
+    ${body}
     </div></main>${mode === 'add' ? form() : worker && run.rows[worker] ? mode === 'edit' ? form(worker) : panel(worker) : ''}</div>`;
 }
 
@@ -417,7 +420,7 @@ function panel(key) {
 function form(key) {
   const s = key ? run.rows[key].spec : { prompt: '', needs: [], files: [], requires: [], title: '' };
   const blockedBy = key ? dependents(key) : [], others = Object.keys(run.rows).filter(k => k !== key);
-  return `<aside class="panel" aria-labelledby="pname" data-scroll="form"><div class="bar"><h2 id="pname" tabindex="-1">${key ? 'Edit ' + esc(nameOf(key)) : 'Add a worker'}</h2></div>
+  return `<aside class="panel" aria-labelledby="pname" data-scroll="form"><div class="bar"><h2 id="pname" tabindex="-1">${key ? 'Edit ' + esc(nameOf(key)) : 'Add a part'}</h2></div>
     <form class="stack" id="edit"><div class="field"><label for="f-title">Name</label><input class="pl-input" id="f-title" maxlength="80" required value="${esc(key ? nameOf(key) : '')}" placeholder="Sign-up sheet"></div>
     <div class="field"><label for="f-prompt">Instructions</label><textarea class="pl-input pl-textarea" id="f-prompt" rows="9" maxlength="6000" required>${esc(s.prompt)}</textarea></div>
     ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
@@ -425,7 +428,7 @@ function form(key) {
     <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
     ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
     <div class="field"><label for="f-delegate">Hand off to another agent</label><input class="pl-input" id="f-delegate" value="${esc(s.delegate || '')}" placeholder="a2a:name or acp:name"><p class="small">It receives the goal and the finished parts this one waits for.</p></div></div></details>
-    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${key ? 'Save and redo' : 'Add worker'}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
+    ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${key ? 'Save and redo' : 'Add part'}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
 }
 
 /* ---------- drawing ---------- */
@@ -438,11 +441,10 @@ function draw(focus) {
     for (const el of root.querySelectorAll('details[data-key]')) (el.open ? open : closed).add(el.dataset.key);
     for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
     const active = document.activeElement, id = active?.id, act = active?.dataset?.act, range = active?.selectionStart != null && [active.selectionStart, active.selectionEnd];
-    const wide = $('goaltext')?.classList.contains('open'), same = draw.key === [selected, worker, mode].join();
+    const same = draw.key === [selected, worker, mode].join();
     root.innerHTML = drawn = html;
     if (same) {
       for (const [k, v] of Object.entries(keep)) { const el = $(k); if (el) el.type === 'checkbox' ? el.checked = v : el.value = v; }
-      if (wide) toggleGoal();
     }
     for (const el of root.querySelectorAll('details[data-key]')) if (open.has(el.dataset.key)) el.open = true;
     for (const el of root.querySelectorAll('[data-scroll]')) if (scroll[el.dataset.scroll]) [el.scrollTop, el.scrollLeft] = scroll[el.dataset.scroll];
@@ -451,14 +453,9 @@ function draw(focus) {
     draw.key = [selected, worker, mode].join();
   }
   if (focus) $(focus)?.focus();
-  const say = run && selected ? run.id + status().slice(1).join('. ') : '';
-  if (say !== announced) { announced = say; $('live').textContent = run && selected ? `${runTitle(run)}: ${status().slice(1).join('. ')}` : ''; }
+  const say = run && selected ? `${runTitle(run)}: ${status()[1]}` : '';
+  if (say !== announced) { announced = say; $('live').textContent = say; }
 }
-function toggleGoal() {
-  const open = $('goaltext')?.classList.toggle('open'), b = $('sw').querySelector('[data-act=goal]');
-  if (b) b.textContent = open ? 'Show less' : 'Show full goal';
-}
-
 /* ---------- server ---------- */
 async function request(url, data) {
   const res = await kit.apiFetch(url, data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {});
@@ -514,7 +511,7 @@ async function send(data, creating, focus = 'title') {
       res = await request(url, { ...command, confirm_attempts: err.attempts.map(e => e.task_id) });
     }
     if (creating) prefill = null;
-    selected = res.id; run = null; worker = null; mode = 'view';
+    selected = res.id; run = null; worker = null; mode = 'view'; pop = ''; confirming = '';
     await refresh(focus);
     return true;
   } catch (err) { showError(err); scrollTo(0, 0); return false; } finally { sending = false; }
@@ -541,6 +538,8 @@ function note(id) {
 
 /* ---------- actions ---------- */
 const show = (focus) => { drawn = ''; draw(focus); };
+/** Ends or overrides the run, so it takes a second press in the same place. */
+const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; return act(); } confirming = what; draw(); };
 const actions = {
   pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
   run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; pop = ''; await refresh('title'); },
@@ -548,13 +547,12 @@ const actions = {
   again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks }; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
   example: d => { $('goal').value = EXAMPLES[d.i][1]; $('goal').focus(); },
-  goal: toggleGoal,
   worker: d => { worker = d.key; mode = 'view'; draw(d.focus || 'pname'); },
   close: () => { const key = worker; worker = null; mode = 'view'; draw(key ? 'row-' + key : 'title'); },
   add: () => { worker = null; mode = 'add'; draw('f-title'); },
   edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
   'cancel-edit': () => { mode = 'view'; draw('pname'); },
-  file: d => { file = d.file; draw('tab-' + file); },
+  file: d => { file = d.file; draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
   source: d => { source = !!d.source; draw(); },
   copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
   'copy-id': (d, b) => copy(run.id, b, 'Copy run ID'),
@@ -563,8 +561,9 @@ const actions = {
   save: async () => { await request(`${path}/${run.id}/artifact?revision=${run.revision}`, {}); run = null; await refresh(); },
   retry: () => send({ action: 'retry' }),
   review: () => send({ action: 'review' }),
-  accept: () => send({ action: 'accept' }),
-  cancel: () => send({ action: 'cancel' }),
+  accept: () => confirm2('accept', () => send({ action: 'accept' })),
+  cancel: () => confirm2('cancel', () => send({ action: 'cancel' })),
+  unconfirm: () => { confirming = ''; draw(); },
   extend: d => send({ action: 'extend', budget: Number(d.budget) }),
   direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text }); },
   'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
@@ -573,7 +572,8 @@ const actions = {
 };
 $('sw').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
-  if (pop && b?.dataset.act !== 'pop' && !(e.target.closest('.pop') && !b)) { pop = ''; if (!b || !['copy-id'].includes(b.dataset.act)) draw(); }
+  if (confirming && !['accept', 'cancel', 'unconfirm'].includes(b?.dataset.act)) { confirming = ''; if (!b) draw(); }
+  if (pop && !['pop', 'cancel'].includes(b?.dataset.act) && !(e.target.closest('.pop') && !b)) { pop = ''; if (!b || !['copy-id'].includes(b.dataset.act)) draw(); }
   if (!b) return;
   showError();
   try { await actions[b.dataset.act](b.dataset, b); } catch (err) { showError(err); }
@@ -596,6 +596,7 @@ $('sw').addEventListener('submit', e => {
     needs: [...e.target.querySelectorAll('[name=needs]:checked')].map(c => c.value), ask: value('f-ask') || null, delegate: value('f-delegate') || null } });
 });
 addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'goal') return e.target.form.requestSubmit();
   if ($('repeat').open) return;
   if (e.key === 'Escape') {
     if (pop) { const from = 'b-' + pop; pop = ''; draw(from); }

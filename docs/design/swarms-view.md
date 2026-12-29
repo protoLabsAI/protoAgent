@@ -26,6 +26,11 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
 - Use worker titles. Show IDs only for support, under **Copy run ID**.
 - Runs owned by a board card are read-only once delivered.
 
+- One title and one status sentence. The request, technical facts and
+  unreviewed files are each one click away.
+- Repairs are normal progress, so they show in the row and raise no alert.
+- Stopping a run and overruling the reviewer take a second press.
+
 ## Words
 
 | Data | In the view |

@@ -26,13 +26,13 @@ first.
    and **Attempts allowed**. A plan with three parts uses five attempts if
    everything succeeds the first time. Leave **Let workers check each other's
    findings** off for this pack.
-4. Choose **Start swarm**. The plan appears as steps, with one row for each
+4. Choose **Start**. The plan appears as steps, with one row for each
    worker that says what it is doing. The index waits for the greeting and
    the packing list. Select a row to read its instructions and history.
 
 The lead creates the plan from your goal. The assignments and IDs can vary.
 To reproduce this exact plan, use the [API example](/reference/swarms#create-a-run).
-When the run shows **ready**, the files open under **The result**. Choose
+When the run shows **Ready**, the files open first. Choose
 **Download all files**, unzip the pack and check that both links in
 `README.md` open the intended files. A prose-only run shows the reviewed
 answer, and its download contains `answer.md`.
@@ -94,7 +94,7 @@ board. After an interruption, the board can dispatch a fresh attempt.
 
 ## Change the plan
 
-Open `kit.md` under **The result** and choose **Change this file**. Enter
+Open `kit.md` and choose **Change this file**. Enter
 “Include a warm hat for the summit” and choose **Send change**. The packing
 list and any part that depends on it run again. The greeting stays. After
 review, download the revised pack and check for the warm hat in `kit.md`. A
@@ -104,7 +104,7 @@ previous download still contains the old files.
 | --- | --- |
 | Give one worker a follow-up | Select the worker and use **Send change**. |
 | Change its inputs, files or full instructions | Select the worker and choose **Edit instructions**. |
-| Give a new file to another worker | Choose **Add a worker**. If the index must link to the file, edit the index too. |
+| Give a new file to another worker | Choose **Add a part**. If the index must link to the file, edit the index too. |
 | Drop a part | Select the worker and choose **Remove from the plan**. Another part must not be waiting for it. |
 | Stop the whole run | Choose **More → Stop swarm**. Use **Start a new one from this** to begin again with the same goal. |
 
@@ -133,7 +133,7 @@ of the run says what happened and offers the next step.
 | **This swarm ran out of attempts** | Choose **Allow more and continue**. Finished parts stay. |
 | **The lead couldn't make a plan** | Change the goal, or ask for a new plan. |
 
-You can read and download finished files at any time under **Finished so far**.
+You can read and download finished files at any time under **Files so far**.
 The reviewer has not accepted them yet.
 
 Some other things to know:
@@ -191,7 +191,7 @@ swarms:
   allowed_delegates: ["acp:reader"]
 ```
 
-In **Swarms**, add a worker or edit an existing one. Under **More options**,
+In **Swarms**, add a part or edit an existing one. Under **More options**,
 enter `acp:reader` in **Hand off to another agent**. Describe the inspection and request
 a text summary. Check what the worker will receive first. The goal,
 assignment, feedback and prerequisite results leave the coordinator.
