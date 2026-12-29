@@ -1090,10 +1090,8 @@ class Swarms:
         self._save(latest)
         return latest.artifacts[run.revision]
 
-    async def save(self, run_id: str, revision: int, *, project: str, folder: str = "", version: str = "",
-                   replace: bool = False, state=None, approve=None) -> dict:
-        """Put an accepted result into a project. In a chat turn, ``state`` makes it part of that
-        turn's undo, and every version becomes a variation the operator can flip between."""
+    def savable(self, run_id: str, revision: int, version: str = "", *, chat: bool = False) -> dict:
+        """The editions a save would write. Raises before anything is touched if it can't."""
         run = self.runs[run_id]
         if not self.online or run.revision != revision or run.state != "done":
             raise Conflict("Refresh and select a finished result")
@@ -1102,10 +1100,20 @@ class Swarms:
             raise Conflict("This swarm wrote an answer, not files")
         if version and version not in editions:
             raise Conflict(f"Choose one of these versions: {', '.join(editions)}")
+        if run_id in self.saving or run_id in self.exports:
+            raise Conflict("Wait for the files to finish saving")
         if version:
-            editions = {version: editions[version]}
-        elif len(editions) > 1 and state is None:
+            return {version: editions[version]}
+        if len(editions) > 1 and not chat:
             raise Conflict("Choose one version")
+        return editions
+
+    async def save(self, run_id: str, revision: int, *, project: str, folder: str = "", version: str = "",
+                   replace: bool = False, state=None, approve=None) -> dict:
+        """Put an accepted result into a project. In a chat turn, ``state`` makes it part of that
+        turn's undo, and every version becomes a variation the operator can flip between."""
+        editions = self.savable(run_id, revision, version, chat=state is not None)
+        run = self.runs[run_id]
         config = sdk.config()
         if len(editions) > 1 and not (code_pane_enabled(config) and turn_key(state)):
             choices = ", ".join(f"{key} ({item['title']})" for key, item in editions.items())
@@ -1113,8 +1121,6 @@ class Swarms:
                            f"then pass its ID as version: {choices}")
         if len(editions) > MAX_VARIANTS:
             raise Conflict(f"Choose one version. At most {MAX_VARIANTS} can be compared")
-        if run_id in self.saving or run_id in self.exports:
-            raise Conflict("Wait for the files to finish saving")
         folder = "/".join(part for part in folder.replace("\\", "/").split("/") if part not in ("", "."))
         at = (folder + "/") if folder else ""
         # Text this run may replace: what it started from, and anything it wrote or could have written.

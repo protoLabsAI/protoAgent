@@ -241,9 +241,7 @@ def _api(service):
         with errors():
             made = None
             if body.path:
-                run = service.runs[run_id]
-                if run.state != "done" or run.revision != body.revision or not run.editions():
-                    raise Conflict("Refresh and select a finished result with files")
+                service.savable(run_id, body.revision, body.version)  # a refused save leaves no project behind
                 made = await project_files.create_project(body.path, body.project, sdk.config())
             return await service.save(run_id, body.revision, project=body.project, folder=body.folder, version=body.version,
                                       replace=body.replace) | {"made": made}

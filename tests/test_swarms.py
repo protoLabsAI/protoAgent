@@ -1406,7 +1406,9 @@ async def test_a_finished_swarm_can_make_its_own_project(swarm, app_project, tmp
     await h.wait("done")
     target = tmp_path.resolve() / "code/reader"
     save = lambda **kw: h.client.post(h.url + "/save", json=dict(revision=1, project="Reader", path=str(target)) | kw)  # noqa: E731
-    assert (await save(revision=2)).status_code == 409 and not target.exists()
+    for bad in (dict(revision=2), dict(version="nope")):
+        assert (await save(**bad)).status_code == 409 and not target.exists()
+    assert not cfg.projects
     done = (await save()).json()
     assert done["made"] == {"name": "Reader", "path": str(target)} and done["created"] == ["index.html"]
     assert (target / "index.html").read_text() == "Create one"
