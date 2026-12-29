@@ -595,3 +595,41 @@ async def test_parent_can_repair_invalid_review_but_never_rerolls_rejection(swar
     refused = await swarm.execute("kit", owner="board:2", tasks=[task("one")])
     assert not refused["ok"] and refused["error"] == "Reviewed"
     assert (await swarm.client.get(RUNS + "/" + refused["id"])).json()["used"] == 2
+
+
+async def test_cancel_cannot_discard_an_accepted_result(swarm):
+    h = swarm
+    await h.start(tasks=[task("doc", files=["doc.md"])])
+    await h.wait("done")
+    refused = await h.change("cancel")
+    assert refused.status_code == 409 and "already finished" in refused.json()["detail"]
+    assert (await h.client.get(h.url)).json()["revision"] == 1
+    assert (await h.client.get(h.url + "/files")).is_success
+
+
+async def test_each_exchange_phase_gets_its_own_correction_and_feedback(swarm):
+    h = swarm
+    seen = []
+
+    async def draft(item):
+        if item["id"] != "writer":
+            return dict(summary="25")
+        seen.append(("draft", h.calls[-1]["feedback"]))
+        return dict(summary="Draft" if len(seen) > 1 else 7, question="@source How many?")
+
+    async def room(data):
+        phase = "answer" if "answer" in data["output_template"] else "revise"
+        seen.append((phase, data["feedback"]))
+        first = sum(name == phase for name, _ in seen) == 1
+        if phase == "answer":
+            return dict(answer=25 if first else "25")
+        return dict(summary=25 if first else "25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=12)
+    run = await h.wait("done")
+    assert run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert [name for name, _ in seen] == ["draft", "draft", "answer", "answer", "revise", "revise"]
+    # Each phase starts clean, and its correction names only its own error.
+    assert [bool(text) for _, text in seen] == [False, True] * 3
+    assert "answer" in seen[3][1] and "answer" not in seen[5][1]
