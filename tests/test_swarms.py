@@ -469,3 +469,14 @@ async def test_cancel_cannot_discard_an_accepted_result(swarm):
     assert refused.status_code == 409 and "already finished" in refused.json()["detail"]
     assert (await h.client.get(h.url)).json()["revision"] == 1
     assert (await h.client.get(h.url + "/files")).is_success
+
+
+async def test_unreadable_checkpoint_reports_an_unknown_swarm(swarm, tmp_path):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    run = await h.wait("done")
+    status = h.tools["swarm_status"]
+    ask = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    assert run["id"] in await status.ainvoke(ask)
+    next(tmp_path.rglob(run["id"] + ".json")).write_text("{")
+    assert await status.ainvoke(ask) == "Unknown swarm"
