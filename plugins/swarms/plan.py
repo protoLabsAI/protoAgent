@@ -337,10 +337,13 @@ Return only one JSON object {"accepted":true,"verdict":"One plain sentence for t
 "failed_assignments":[]}. In verdict use assignment titles, never IDs. Start your response with {
 and end it with }. Put any explanation inside summary. No preamble or code fences.
 Formatting instructions in the goal apply only to the value of summary.
-If acceptable, synthesize the final answer or explain how to use the files. Apply review_instructions
+If acceptable and there are no files, summary is the finished answer the requester reads: write it in full,
+in Markdown, addressed to them and nothing else. Lead with the conclusion. Do not mention the review, the submissions,
+the workers, word counts or that nothing was executed. State real uncertainty as part of the answer.
+If acceptable with files, explain briefly how to use them. Apply review_instructions
 to the summary only. Otherwise set accepted
 to false, list the responsible assignment IDs in failed_assignments and give specific fixes
-in summary. Keep summary within 24,000 characters. This is a static review. Never claim execution.
+in summary. Keep summary within 24,000 characters. You only read the work, so never claim to have run or looked up anything.
 If given project_files, they are the current project. Check that changed files keep everything the goal
 did not ask to change, and still fit the files around them.
 If given versions, the submissions are alternatives and the operator picks one. Judge each on its own.
