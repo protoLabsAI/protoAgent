@@ -276,7 +276,10 @@ def register(registry):
     registry.register_service("topology", service.topology, description="Inspect swarm dependencies and attempt IDs.")
     registry.register_surface(service.start, stop=service.stop, name="swarms")
     # The operator's own tool and web settings still decide whether these exist and what they may reach.
-    web = ["web_search", "fetch_url", "current_time"]
+    # With all of them off, an empty list keeps the worker text-only instead of failing it.
+    config = sdk.config()
+    off = {*(getattr(config, "tools_disabled", None) or ()), *(getattr(config, "tools_hidden", None) or ())}
+    web = [name for name in ("web_search", "fetch_url", "current_time") if name not in off]
     for role, prompt, description in (
         ("swarm-worker", WORKER, "Produce an assigned swarm deliverable."),
         ("swarm-planner", PLANNER, "Plan the assignments for one swarm."),

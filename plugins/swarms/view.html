@@ -222,11 +222,11 @@ function code(text, lang) {
 /** Prose from a model. Everything is escaped, and only links to this run's files are live. */
 function markdown(text, files = {}) {
   const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|https?:\/\/(?:(?!&quot;|&lt;|&gt;)[^\s()<])*[^\s()<>.,;:!?&]/g, (all, label, href = all) => { const f = href.replace(/^\.\//, '');
+    .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|https?:\/\/(?:(?!&quot;|&lt;|&gt;)(?:[^\s()<]|\([^\s()<]*\)))*(?:[^\s()<>.,;:!?&]|\([^\s()<]*\))/g, (all, label, href = all) => { const f = href.replace(/^\.\//, '');
       return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>`
         : /^https?:\/\//i.test(href) ? `<a class="pl-link" href="${href}" target="_blank" rel="noopener noreferrer">${label || href}</a>` : `${label} (${href})`; });
   const out = []; let items = [], tag = '', block = null, lang = '', para = [], rows = [];
-  const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()));
+  const cells = line => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(c => inline(c.trim().replace(/\\\|/g, '|')));
   const flush = () => {
     if (rows.length > 1 && /^[\s|:-]+$/.test(rows[1])) out.push(`<div class="scroll"><table><thead><tr>${cells(rows[0]).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead><tbody>${
       rows.slice(2).map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);

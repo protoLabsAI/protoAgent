@@ -1526,6 +1526,19 @@ async def test_project_requests_are_checked_before_any_work(swarm, app_project):
     assert swarm.calls == []
 
 
+async def test_workers_can_only_read_the_web_and_still_work_with_it_turned_off(swarm, monkeypatch):
+    def worker(**config):
+        monkeypatch.setattr(sdk.STATE, "graph_config", SimpleNamespace(**config))
+        reg = PluginRegistry("swarms", ".")
+        swarms.register(reg)
+        roles = {s.name: s for s in reg.subagents}
+        assert all(not s.tools for name, s in roles.items() if name != "swarm-worker")
+        return roles["swarm-worker"]
+
+    assert worker().tools == ["web_search", "fetch_url", "current_time"] and worker().max_turns > 8
+    assert worker(tools_disabled=["web_search"], tools_hidden=["fetch_url", "current_time"]).tools == []
+
+
 DONE = "[swarm-worker completed: a]\n\n"
 
 
@@ -1542,7 +1555,7 @@ def test_raw_line_breaks_are_kept():
 
 
 @pytest.mark.parametrize("text", [
-    DONE + '{"summary":"ok"', DONE + "Still looking.", DONE + '{"summary":"a"} {"summary":"b"}', DONE + '{"summary":"ok","extra":1}',
+    DONE + '{"summary":"ok"', DONE + "Still looking.", DONE + '{"summary":"a"} {"summary":"b"}', DONE + '{"summary":"ok","extra":1}', DONE + '[{"summary":"ok"}, "unfin',
     '[swarm-worker hard-stopped at max_turns: a — PARTIAL output; x]\n\n{"summary":"ok"}',
 ])
 def test_partial_or_ambiguous_replies_are_refused(text):

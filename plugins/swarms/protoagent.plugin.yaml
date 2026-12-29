@@ -6,7 +6,7 @@ description: >-
   planning or building. Steer them live and get one reviewed answer or set of files.
 enabled: false
 capabilities:
-  network: []
+  network: ["*"]            # workers search the web and read pages, within the agent's egress rules
   filesystem: scoped
 views:
   - { id: swarms, label: Swarms, icon: Orbit, path: /plugins/swarms/view }

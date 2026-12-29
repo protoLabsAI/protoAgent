@@ -261,7 +261,7 @@ def decode(text: str, contract: type[Contract]):
         value, end = json.JSONDecoder(strict=False).raw_decode(text, start)
     except json.JSONDecodeError:
         return contract.model_validate_json(text[start:])
-    if "{" in text[end:]:
+    if "{" in text[end:] or text[:start].rstrip().endswith("["):
         raise ValueError("Return one JSON object, with nothing after it")
     if issubclass(contract, Delivery):
         for name in {"question", "finding", "check_note"} - contract.model_fields.keys():
