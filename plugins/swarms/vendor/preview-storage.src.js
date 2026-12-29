@@ -1,4 +1,4 @@
-// Rebuild: npm i fake-indexeddb@6.2.9 && npx esbuild preview-storage.src.js --bundle --minify --format=iife --target=es2022
+// Rebuild: npm i fake-indexeddb@6.2.6 && npx esbuild preview-storage.src.js --bundle --minify --format=iife --target=es2022
 import * as idb from 'fake-indexeddb';
 // A sandboxed page has no storage of its own. Give the app one that lasts as long as the page.
 const set = (name, value) => { try { Object.defineProperty(globalThis, name, { value, configurable: true, writable: true }); } catch { /* keep the browser's */ } };

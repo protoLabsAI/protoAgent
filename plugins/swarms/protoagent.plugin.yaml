@@ -14,6 +14,8 @@ views:
 # only under a key that the gated run endpoint hands out. Anything else is a 404.
 public_paths:
   - "/plugins/swarms/app/"
+  # The view imports its code highlighter. A module import cannot send a token either.
+  - "/plugins/swarms/highlight.js"
 config:
   allowed_delegates: []
   delegate_timeout_s: 240

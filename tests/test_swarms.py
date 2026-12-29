@@ -1214,6 +1214,11 @@ async def _result(value):
     return value
 
 
+async def test_the_view_can_load_its_highlighter(swarm):
+    script = await swarm.client.get("/plugins/swarms/highlight.js")
+    assert script.headers["content-type"].startswith("text/javascript") and "github-dark" in script.text
+
+
 async def test_a_finished_app_is_served_only_inside_a_sandbox(swarm):
     h = swarm
     files = {"index.html": "<!doctype html><head><title>t</title>", "pages/a.html": "<p>a", "js/app.js": "1"}

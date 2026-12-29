@@ -111,7 +111,7 @@ previous download still contains the old files.
 You can also ask in a regular chat to start a swarm. The agent is woken in that
 chat when the swarm finishes or needs a decision, reads the result and tells you.
 It can also change a swarm for you. The **Swarms** view keeps the full results.
-Incognito and delegated chats cannot use these tools because runs persist.
+Incognito chats and subagents cannot use these tools because runs persist.
 
 To run a swarm on a schedule, ask for it: "Every Monday at 8, start a swarm that
 compares last week's sales reports." The result comes back to the same chat.

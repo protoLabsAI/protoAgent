@@ -51,7 +51,8 @@ on startup.
 
 The agent tools are `swarm_start`, `swarm_status` and `swarm_change`.
 They work in regular chats and in scheduled, waiting and watch turns. Incognito
-chats and subagents cannot use them. `swarm_status` returns a compact summary,
+chats and subagents cannot use them. As with other tools, a connected agent that
+may message this one can ask it to run a swarm. `swarm_status` returns a compact summary,
 or one full file or answer when given `file`. Without a run ID it lists recent
 swarms. Supply an explicit task list through the API.
 

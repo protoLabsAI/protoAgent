@@ -1,2 +1,2 @@
-- **Finished swarm apps run in the console.** A website or app a swarm built opens running in the Swarms view, in a sandbox, with a full view and its source one click away.
+- **Finished swarm apps run in the console.** A website or app a swarm built opens running in the Swarms view, in a sandbox, with a full view and its source one click away. Code is highlighted with the same colours as the code viewer.
 - **Agents manage their own swarms.** Scheduled jobs and check-ins can start, read and change swarms, and a chat is woken when its swarm finishes or needs a decision.

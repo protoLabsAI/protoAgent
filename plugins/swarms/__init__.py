@@ -8,7 +8,7 @@ from weakref import WeakValueDictionary
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
@@ -32,7 +32,8 @@ STORAGE = "__preview-storage.js"
 
 
 def _access(state):
-    # Scheduled, waiting and watch turns manage swarms like any other turn. Records persist, so incognito chats cannot.
+    # Scheduled, waiting, watch and connected-agent turns manage swarms like any other turn.
+    # Records persist, so incognito chats cannot.
     return isinstance(state, dict) and not state.get("subagent_fence") and not state.get("incognito")
 
 
@@ -214,6 +215,10 @@ def register(registry):
     @public.get("/view")
     async def view():
         return HTMLResponse(Path(__file__).with_name("view.html").read_text(encoding="utf-8"))
+
+    @public.get("/highlight.js")
+    async def highlighter():
+        return FileResponse(Path(__file__).with_name("vendor") / "highlight.js", media_type="text/javascript")
 
     @public.get("/app/{run_id}/{revision}/{key}/{name:path}")
     async def app(run_id: str, revision: int, key: str, name: str):
