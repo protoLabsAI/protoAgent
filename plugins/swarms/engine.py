@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import io
+import json
 import logging
 import tempfile
 import time
@@ -41,6 +42,14 @@ class Conflict(ValueError):
     """A valid command incompatible with the current revision or lifecycle."""
 
 
+class Unavailable(Conflict):
+    """A parent can requeue after an interruption or capacity refusal."""
+
+
+class InvalidReply(ValueError):
+    """A worker returned a completion that failed its output contract."""
+
+
 class Row(BaseModel):
     spec: Assignment
     state: str = "pending"
@@ -53,6 +62,8 @@ class Row(BaseModel):
     previous: Delivery | None = None
     feedback: str = ""
     error: str = ""
+    collect: str = ""
+    correcting: bool = False
     attempt: int = 0
     started: float | None = None
     ended: float | None = None
@@ -64,6 +75,8 @@ class Row(BaseModel):
         else:
             self.previous = self.result or self.previous
             self.feedback = self.error or feedback or self.feedback
+        self.collect = ""
+        self.correcting = False
         self.draft, self.check_note = None, ""
         self.question = self.reply = self.message_id = ""
         self.state, self.result, self.error = "pending", None, ""
@@ -80,6 +93,7 @@ class Run(RunOptions):
     rows: dict[str, Row] = Field(default_factory=dict)
     summary: str = ""
     artifacts: dict[int, dict] = Field(default_factory=dict)
+    failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
 
@@ -134,6 +148,17 @@ class Run(RunOptions):
         return checks + exchanges + [k for k, row in self.rows.items() if row.state == "pending"
                          and all(self.rows[d].state == "done" for d in row.spec.needs)]
 
+    def remaining(self):
+        """Minimum future reservations to complete the current plan, including review."""
+        peers = self.peers()
+        required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
+        for row in self.rows.values():
+            if row.spec.ask:
+                required += {"pending": 2, "running": 2, "asking": 2, "answering": 1, "resume": 1}.get(row.state, 0)
+        if len(peers) > 1:
+            required += sum(r.state not in {"done", "checking"} for r in peers.values())
+        return required
+
     def amend(self, change: Change) -> set[str]:
         """Return the work to revoke. Caller applies this to a private copy."""
         if self.owner and self.state not in ACTIVE:
@@ -162,9 +187,14 @@ class Run(RunOptions):
                 raise Conflict("Provide a new assignment with a unique id")
             key = change.task.id
             self.rows[key] = Row(spec=change.task)
+        elif change.action == "review":
+            if key or self.state != "blocked" or not all(row.state == "done" for row in self.rows.values()):
+                raise Conflict("Review again requires a blocked run with complete submissions")
         elif change.action == "retry" and not key:
             if self.state != "blocked":
                 raise Conflict("Only blocked runs need retry")
+            if self.rows and all(row.state == "done" for row in self.rows.values()) and not self.failed_assignments:
+                raise Conflict("Use Review again to recheck unchanged results")
         elif key not in self.rows:
             raise Conflict("Select an assignment")
         elif change.action == "replace":
@@ -183,6 +213,10 @@ class Run(RunOptions):
         if self.rows or change.action == "remove":
             Plan(tasks=[row.spec for row in self.rows.values()]).validate_contacts(self.peer_checks)
         affected = {key} if key else {k for k, row in self.rows.items() if row.state == "failed"}
+        rejected = set(self.failed_assignments)
+        if change.action == "retry" and not key:
+            affected.update(rejected)
+        self.failed_assignments = []
         peers = self.peers()
         preserved = set()
         if affected.intersection(prior_peers.keys() | peers.keys()):
@@ -196,14 +230,8 @@ class Run(RunOptions):
         while more := {k for k, row in self.rows.items() if row.spec.ask in affected or affected.intersection(row.spec.needs)} - affected:
             affected.update(more)
         for k in (affected - preserved) & self.rows.keys():
-            self.rows[k].reset(feedback, independent=self.peer_checks)
-        required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
-        for row in self.rows.values():
-            if row.spec.ask:
-                required += {"pending": 2, "running": 2, "asking": 2, "answering": 1, "resume": 1}.get(row.state, 0)
-        if len(peers) > 1:
-            required += sum(r.state not in {"done", "checking"} for r in peers.values())
-        if self.used + (required if self.rows else 3) > self.budget:
+            self.rows[k].reset(feedback, independent=self.peer_checks and k not in rejected)
+        if self.used + (self.remaining() if self.rows else 3) > self.budget:
             raise Conflict("Insufficient dispatches left for this edit and review. Start a new swarm.")
         self.state = "running"
         self.record(change.action, key or "")
@@ -232,7 +260,7 @@ def worker_input(run: Run, key: str):
     if row.state == "answering":
         recipient = run.rows[task.ask]
         return dict(goal=run.goal, assignment=recipient.spec.model_dump(), previous=recipient.result.model_dump(),
-                    room=room_message(key, task.ask, row.question), output_template={"answer": "Short reply"}), Answer
+                    feedback=row.feedback if row.correcting else "", room=room_message(key, task.ask, row.question), output_template={"answer": "Short reply"}), Answer
     if row.state == "revising":
         data["room"] = room_message(task.ask, key, row.reply)
     elif task.ask:
@@ -280,7 +308,14 @@ async def dispatch(run: Run, key: str, external):
                 role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
                 extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
             )
-    result = decode(text, contract)
+    try:
+        result = decode(text, contract)
+        if isinstance(result, Delivery):
+            result.check(run.rows[key].spec)
+    except ValueError as exc:
+        if key in run.rows and not run.rows[key].spec.delegate:
+            raise InvalidReply(f"Invalid {key} response at {error_message(exc)[:240]}") from exc
+        raise
     if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
         raise ValueError("Only the operator can authorize a room or delegate")
     if isinstance(result, QuestionDraft) and result.question:
@@ -288,16 +323,99 @@ async def dispatch(run: Run, key: str, external):
         if address != run.rows[key].spec.ask or not question:
             raise ValueError("Question must address the authorized recipient")
         result.question = question
-    if isinstance(result, Delivery):
-        result.check(run.rows[key].spec)
+    if isinstance(result, Verdict):
+        if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
+            raise ValueError("Review returned inconsistent assignment IDs")
+        if not result.accepted and not result.failed_assignments:
+            result.failed_assignments = list(run.rows)
     return result
+
+
+class Records:
+    """Keep active runs in memory. Read closed submissions only when requested."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.active: dict[str, Run] = {}
+        self.index: dict[str, dict] = {}
+        self.next_sweep = 0.0
+
+    def _read(self, path):
+        data = json.loads(path.read_bytes())
+        run = Run.model_validate(data.get("run", data))  # original flat checkpoints
+        if run.id != path.stem:
+            raise ValueError("Mismatched run id")
+        if run.rows:
+            Plan(tasks=[row.spec for row in run.rows.values()]).validate_contacts(run.peer_checks)
+        return run
+
+    def __getitem__(self, rid):
+        if rid in self.active:
+            return self.active[rid]
+        if rid not in self.index:
+            raise KeyError(rid)
+        try:
+            return self._read(self.root / f"{rid}.json")
+        except (ValueError, OSError) as exc:
+            raise KeyError(rid) from exc
+
+    def get(self, rid):
+        return self[rid] if rid in self.index else None
+
+    def save(self, run):
+        brief = run.brief()
+        if not run.owner or run.state not in ACTIVE:
+            # One atomic JSON document. A bounded first line indexes the record
+            # without parsing the assignments or their file bodies at startup.
+            text = '{"brief":' + json.dumps(brief) + ',\n"run":' + run.model_dump_json() + '}'
+            atomic_write(self.root / f"{run.id}.json", text, mode=0o600)
+        self.index[run.id] = brief
+        if run.state in ACTIVE:
+            self.active[run.id] = run
+        else:
+            self.active.pop(run.id, None)
+
+    def restore(self):
+        for path in self.root.glob("sw-*.json"):
+            try:
+                with path.open("rb") as stream:
+                    header = stream.readline(8192)
+                if header.startswith(b'{"brief":') and header.endswith(b',\n'):
+                    brief = json.loads(header[9:-2])
+                    if brief["id"] != path.stem:
+                        raise ValueError("Mismatched run id")
+                    if brief["state"] not in ACTIVE:
+                        self.index[path.stem] = brief
+                        continue
+                run = self._read(path)
+                self.save(run)
+            except (OSError, KeyError, ValueError, TypeError, AttributeError):
+                log.error("Cannot load swarm record %s", path.name)
+        self.expire()
+
+    def expire(self):
+        now = time.time()
+        if now < self.next_sweep:
+            return
+        self.next_sweep = now + 3600
+        for rid, brief in list(self.index.items()):
+            if rid in self.active or brief["updated"] >= now - 30 * 86400:
+                continue
+            try:
+                (self.root / f"{rid}.json").unlink(missing_ok=True)
+                del self.index[rid]
+            except OSError:
+                log.warning("Cannot expire swarm %s", rid)
+
+    def briefs(self):
+        self.expire()
+        return sorted(self.index.values(), key=lambda item: -item["updated"])
 
 
 class Swarms:
     def __init__(self, root: Path, config):
         self.config = config
-        self.root = root
-        self.runs: dict[str, Run] = {}
+        self.runs = Records(root)
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.waiters: dict[str, asyncio.Future[Run]] = {}
         self.exports: dict[str, asyncio.Task] = {}
@@ -306,9 +424,7 @@ class Swarms:
     def _save(self, run):
         # The parent owns recovery for a plugin call. Only its immutable receipt
         # belongs on disk here. Standalone calls checkpoint every reservation.
-        if not run.owner or run.state not in ACTIVE:
-            atomic_write(self.root / f"{run.id}.json", run.model_dump_json(), mode=0o600)
-        self.runs[run.id] = run
+        self.runs.save(run)
         if run.state not in ACTIVE:
             waiter = self.waiters.pop(run.id, None)
             if waiter is not None and not waiter.done():
@@ -318,35 +434,29 @@ class Swarms:
         if self.online:
             return
         self.online = True
-        for path in self.root.glob("sw-*.json"):
-            try:
-                run = Run.model_validate_json(path.read_bytes())
-                if path.stem != run.id:
-                    raise ValueError("Mismatched run id")
-                if run.rows:
-                    Plan(tasks=[row.spec for row in run.rows.values()]).validate_contacts(run.peer_checks)
-                self.runs[run.id] = run
-                if run.state in ACTIVE and not run.owner:
-                    recovering = set()
-                    for key, row in run.rows.items():
-                        if row.spec.delegate and row.state == "running":
-                            attempt = run.attempt(key)
-                            if attempt.get("peer_task_id"):
-                                recovering.add(key)
-                            else:
-                                row.state = "failed"
-                                row.error = "Interrupted external call. Verify the outcome before authorizing another attempt."
-                        else:
-                            row.state = RESUME.get(row.state, row.state)
-                    run.revoke({PLAN, REVIEW, *run.rows} - recovering, "interrupted")
-                    run.record("recovered")
-                    self._pump(run, collect=recovering)
-            except (OSError, ValueError):
-                log.error("Cannot load swarm record %s", path.name)
+        self.runs.restore()
+        for run in list(self.runs.active.values()):
+            recovering = set()
+            for key, row in run.rows.items():
+                if row.spec.delegate and row.state == "running":
+                    attempt = run.attempt(key)
+                    if attempt.get("peer_task_id"):
+                        recovering.add(key)
+                    else:
+                        row.state = "failed"
+                        row.error = "Interrupted external call. Verify the outcome before authorizing another attempt."
+                else:
+                    row.state = RESUME.get(row.state, row.state)
+            run.revoke({PLAN, REVIEW, *run.rows} - recovering, "interrupted")
+            run.record("recovered")
+            self._pump(run, collect=recovering)
 
     async def stop(self):
         jobs = list(self.jobs.values())
         for rid in list(self.waiters):
+            waiter = self.waiters.pop(rid)
+            if not waiter.done():
+                waiter.set_exception(Unavailable("Swarm service interrupted"))
             self._cancel(rid)
         self.online = False
         self.jobs.clear()
@@ -355,8 +465,9 @@ class Swarms:
         await asyncio.gather(*jobs, *self.exports.values(), return_exceptions=True)
 
     def _require_capacity(self):
-        if not self.online or sum(r.state in ACTIVE for r in self.runs.values()) >= 8:
-            raise Conflict("Swarm service unavailable or at capacity")
+        self.runs.expire()
+        if not self.online or len(self.runs.active) >= 8:
+            raise Unavailable("Swarm service unavailable or at capacity")
 
     def _authorize(self, run):
         allowed = (self.config() or {}).get("allowed_delegates", [])
@@ -387,33 +498,40 @@ class Swarms:
         """
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 200:
             return {"ok": False, "error": "Supply a task owner of 1–200 characters"}
+        if sdk.in_background_slot():
+            return {"ok": False, "error": "Cannot await a swarm inside a background slot"}
         owner = owner.strip()
-        if any(r.owner == owner and r.state in ACTIVE for r in self.runs.values()):
+        if any(r.owner == owner for r in self.runs.active.values()):
             return {"ok": False, "error": f"Already executing {owner}"}
         try:
             run = self.create(Request(goal=goal, **options), owner=owner, review_instructions=review_instructions)
+        except Unavailable as exc:
+            return {"ok": False, "retryable": True, "error": str(exc)}
         except ValueError as exc:
             return {"ok": False, "error": error_message(exc)}
         waiter = self.waiters[run.id] = asyncio.get_running_loop().create_future()
         try:
             result = await waiter
+        except Unavailable as exc:
+            return {"ok": False, "id": run.id, "retryable": True, "error": str(exc)}
         except asyncio.CancelledError:
             self._cancel(run.id)
             raise
         if result.state != "done":
             return {"ok": False, "id": result.id, "error": result.summary or result.state}
+        files = {name: body for row in result.rows.values() for name, body in row.result.files.items()}
         return dict(ok=True, id=result.id, revision=result.revision, summary=result.summary,
-                    files=[path for row in result.rows.values() for path in row.result.files])
+                    files=list(files), file_contents=files)
 
     def change(self, run_id: str, change: Change) -> Run:
         if not self.online:
             raise Conflict("Swarm service stopped")
         if run_id in self.exports:
             raise Conflict("Wait for the artifact to finish saving")
-        run = self.runs[run_id].model_copy(deep=True)
+        prior = self.runs[run_id]
+        run = prior.model_copy(deep=True)
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
-        prior = self.runs[run_id]
         revoked = run.amend(change)
         if change.action != "cancel":
             self._authorize(run)
@@ -422,6 +540,9 @@ class Swarms:
                 if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
                     if row.state in BUSY:
                         raise Conflict("Wait for the external call or cancel the run")
+                    if change.action == "retry" and row.collect and row.state == "failed":
+                        run.rows[key].collect = row.collect
+                        continue
                     attempt = prior.attempt(key)["task_id"]
                     if attempt not in change.confirm_attempts:
                         raise Conflict(f"Verify external outcome before repeating {attempt}")
@@ -430,7 +551,7 @@ class Swarms:
 
     def topology(self, run_id=""):
         """Expose only plan identity and attempt state. Timing and costs belong to the ledger."""
-        result = {"runs": [r.id for r in sorted(self.runs.values(), key=lambda r: -r.updated)]}
+        result = {"runs": [r["id"] for r in self.runs.briefs()]}
         if run := self.runs.get(run_id):
             result.update(id=run.id, revision=run.revision, state=run.state,
                           tasks={k: dict(needs=row.spec.needs, state=row.state) for k, row in run.rows.items()},
@@ -439,8 +560,8 @@ class Swarms:
 
     def work(self):
         # No contents from a private submission enter the host's shared working state.
-        return [{"id": r.id, "title": "Swarm", "state": r.state, "hint": f"revision {r.revision}"}
-                for r in self.runs.values() if not r.owner and (r.state in ACTIVE or r.state == "blocked")][-12:]
+        return [{"id": r["id"], "title": "Swarm", "state": r["state"], "hint": f"revision {r['revision']}"}
+                for r in self.runs.briefs() if not r["owner"] and (r["state"] in ACTIVE or r["state"] == "blocked")][:12]
 
     def _pump(self, run: Run, revoked=(), collect=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
@@ -472,6 +593,8 @@ class Swarms:
             run.record("checking" if phase == "check" else "started", key,
                        task_id=f"{run.id}:{run.used}", phase=phase, state="running",
                        worker=row.spec.ask if phase == "answer" else key)
+            if row and row.collect:
+                run.attempt(key)["peer_task_id"] = row.collect
         self._save(run)
         for key in revoked:
             if job := self.jobs.pop((run.id, key), None):
@@ -483,6 +606,7 @@ class Swarms:
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
         error = ""
+        invalid = timed_out = False
 
         async def external(prompt):
             self._authorize(snapshot)
@@ -504,12 +628,20 @@ class Swarms:
                               record=record, collect=attempt.get("peer_task_id", ""))
 
         try:
-            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external), timeout=240)
+            timeout = 240
+            if key in snapshot.rows and snapshot.rows[key].spec.delegate:
+                timeout = (self.config() or {}).get("delegate_timeout_s", timeout)
+                if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
+                    raise ValueError("Set delegate_timeout_s above zero and at most 3600 seconds")
+            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external), timeout=timeout)
         except asyncio.CancelledError:
             return
+        except InvalidReply as exc:
+            invalid, error = True, str(exc)
         except ValidationError as exc:
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
+            timed_out = isinstance(exc, TimeoutError)
             error = str(exc)[:300] or "Model request timed out"
         except Exception as exc:
             error = f"{type(exc).__name__} during dispatch. Check background execution, model access and server logs."
@@ -530,6 +662,7 @@ class Swarms:
         if key == PLAN:
             run.install(value)
         elif key == REVIEW:
+            run.failed_assignments = value.failed_assignments
             run.state, run.summary = ("done" if value.accepted else "blocked"), value.summary
             run.attempt(key)["state"] = run.state
             run.record(run.state)
@@ -538,7 +671,15 @@ class Swarms:
         else:
             row = run.rows[key]
             row.ended = time.time()
-            if error:
+            if timed_out:
+                row.collect = run.attempt(key).get("peer_task_id", "")
+            elif not error:
+                row.collect = ""
+            if invalid and not row.correcting and run.used + run.remaining() < run.budget:
+                row.state, row.correcting = RESUME[row.state], True
+                row.feedback = (row.feedback + "\n" + error).strip()
+                run.record("correcting", key)
+            elif error:
                 row.state, row.error = "failed", error
             elif isinstance(value, QuestionDraft) and value.question:
                 row.previous = Delivery(summary=value.summary, files=value.files)
@@ -579,7 +720,7 @@ class Swarms:
             raise Conflict("Enable Artifact or download the ZIP directly")
 
         def write():
-            with tempfile.TemporaryDirectory(dir=self.root) as temp:
+            with tempfile.TemporaryDirectory(dir=self.runs.root) as temp:
                 path = Path(temp) / f"{run.id}-r{run.revision}.zip"
                 path.write_bytes(self.archive(run.id, run.revision))
                 previous = run.artifacts.get(max(run.artifacts, default=0), {})

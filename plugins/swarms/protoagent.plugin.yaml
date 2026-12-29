@@ -12,3 +12,4 @@ views:
   - { id: swarms, label: Swarms, icon: Network, path: /plugins/swarms/view }
 config:
   allowed_delegates: []
+  delegate_timeout_s: 240

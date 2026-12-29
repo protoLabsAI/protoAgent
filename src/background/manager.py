@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 import logging
 import os
 import uuid
@@ -52,6 +52,16 @@ def track_peer_dispatch(record):
         yield
     finally:
         _PEER_RECORDER.reset(token)
+
+
+_SLOT = contextvars.ContextVar("background_slot", default=None)
+
+# The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
+# — set by ``_run_work`` so code deep inside the work (an A2A delegate adapter) can record
+# what the peer called the request without the job id being threaded through it (#5053).
+_CURRENT_WORK_JOB: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
+    "protoagent_background_work_job", default=None
+)
 
 
 def note_peer_dispatch(peer_task_id: str, peer_message_id: str = "") -> None:
@@ -292,6 +302,18 @@ class BackgroundManager:
 
     # ── deterministic work jobs (ADR 0050 — non-subagent background) ──────────
 
+    @asynccontextmanager
+    async def _slot(self):
+        async with self._sem:
+            token = _SLOT.set(self)
+            try:
+                yield
+            finally:
+                _SLOT.reset(token)
+
+    def holds_slot(self) -> bool:
+        return _SLOT.get() is self
+
     async def run_step(self, work, *, timeout: float | None = None):
         """Await a child of a managed run under the shared background limit.
 
@@ -299,7 +321,9 @@ class BackgroundManager:
         second chat turn for an intermediate result. Cancellation propagates
         while queued and while executing.
         """
-        async with self._sem, asyncio.timeout(timeout):
+        if self.holds_slot():
+            raise RuntimeError("Cannot await another step inside a background slot")
+        async with self._slot(), asyncio.timeout(timeout):
             return await work()
 
     async def spawn_work(
@@ -388,7 +412,7 @@ class BackgroundManager:
             self._track_work(job.id, task)
 
     async def _recover(self, job: BackgroundJob, delegates) -> None:
-        async with self._sem:
+        async with self._slot():
             if job.peer_task_id:
                 # GetTask spends no local resume attempt. Still check for a stop
                 # or settlement while this collector waited for a slot.
@@ -463,7 +487,7 @@ class BackgroundManager:
                 raise
             except Exception:  # noqa: BLE001 — the wait is advisory; the work still runs
                 log.exception("[background] pre-start wait failed for %s — running it now", job_id)
-        async with (nullcontext() if adopted else self._sem):  # adopted work already started
+        async with (nullcontext() if adopted else self._slot()):  # adopted work already started
             try:
                 # A coding delegate this job dispatches reports its live progress onto the
                 # job's own `background.progress` lane (#3979) — never into the card of the
@@ -768,7 +792,7 @@ class BackgroundManager:
         # exactly the bound we want (concurrent running turns, not just in-flight requests).
         from background import fire_auth
 
-        async with self._sem:
+        async with self._slot():
             try:
                 await self._send_a2a_message(
                     # Dedicated, isolated context per job — keeps the background turn's
