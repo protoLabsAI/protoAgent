@@ -591,8 +591,27 @@ describe("the reconciler never idles a live turn, and always idles an ended one"
 });
 
 // ---------------------------------------------------------------------------
-// run(): the resubscribe stream closed, GetTask reports a PAUSED state
+// run(): the resubscribe stream closed before the task finished
 // ---------------------------------------------------------------------------
+
+it.each(["working", "offline"])("resubscribes after a premature close (%s)", async (state) => {
+  vi.useFakeTimers();
+  try {
+    const sessionId = seedStuckSession();
+    resumeTask.mockResolvedValue(undefined);
+    if (state === "offline") getTask.mockRejectedValueOnce(new TypeError("Load failed"));
+    else getTask.mockResolvedValueOnce({ state: "TASK_STATE_WORKING", text: "partial answer" });
+    getTask.mockResolvedValue({ state: "TASK_STATE_COMPLETED", text: "Final answer" });
+    attach(sessionId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assistantMessage(sessionId)?.status).toBe("streaming");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(resumeTask.mock.calls.map(([id]) => id)).toEqual([TASK_ID, TASK_ID]);
+    expect(assistantMessage(sessionId)).toMatchObject({ status: "done", content: "Final answer" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("reattach run(): paused states", () => {
   it("applies the first full subscription snapshot exactly once after hydration", async () => {

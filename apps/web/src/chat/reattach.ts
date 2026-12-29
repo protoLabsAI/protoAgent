@@ -55,7 +55,7 @@ import {
   stopBubble,
   unpauseBubble,
 } from "./turnReducers";
-import { isTaskCanceled, isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
+import { isTaskActive, isTaskCanceled, isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
 import { ownedByAnotherLiveTab, whenTurnFree } from "./turnOwner";
 import { applyCanonicalTurnText, resetTurnForSnapshot, settleTurnBubbles } from "./turnText";
 import { formResponseText } from "./useHitl";
@@ -634,11 +634,14 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
           settlePaused();
           return;
         }
-        // Stream closed = the turn is over (terminal-by-state, A2A 1.0). Confirm
-        // and finalize off the durable task.
+        // A dropped mobile connection can also look like a clean stream close.
+        // Confirm against the durable task before marking the reply complete.
         const { state, text, supersededBy, settledAt } = await api
           .getTask(taskId)
-          .catch(() => ({ state: "completed", text: "", supersededBy: undefined, settledAt: undefined }));
+          .catch((error) => {
+            if (COLD.test(String(error))) throw error;
+            return { state: "completed", text: "", supersededBy: undefined, settledAt: undefined };
+          });
         // Cancelled while GetTask was out: the cancel already handed the session back, and a
         // turn started since owns it now — finalize would set it idle mid-turn (Stop gone,
         // Send live), inviting a second concurrent turn into this slot.
@@ -649,22 +652,21 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
           settlePaused();
           return;
         }
-        await settle(state || "completed", text, supersededBy, settledAt);
-        return;
+        if (!isTaskActive(state)) {
+          await settle(state || "completed", text, supersededBy, settledAt);
+          return;
+        }
       } catch (err) {
         if (cancelled) return;
         if (paused) {
           settlePaused();
           return;
         }
-        if (COLD.test(String(err))) {
-          await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]));
-          continue;
-        }
         // Not a cold agent: most likely the task already ENDED (resubscribe
         // rejects terminal tasks) — replay the snapshot once and finalize.
-        break;
+        if (!COLD.test(String(err))) break;
       }
+      await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]));
     }
     if (!cancelled) await fallbackPoll();
   }

@@ -67,7 +67,7 @@ import { inputHistory, pushInputHistory } from "./inputHistory";
 import { dismissedToolCallSet, rememberDismissedToolCall } from "./dismissedToolCalls";
 import { registerChatEscapeHandler, resolveEscapeAction } from "./escapeStop";
 import { prefixDraft, registerSlashDispatcher } from "./slashDispatch";
-import { isTaskCanceled, isTaskFailed, isTaskPaused } from "./taskState";
+import { isTaskActive, isTaskCanceled, isTaskFailed, isTaskPaused, isTaskTerminal } from "./taskState";
 import { resolveComposerUp } from "./queuedRecall";
 import { isDuplicateRiskActive, nextDuplicateRisk, type DuplicateRisk } from "./duplicateRisk";
 import { finalizeStoppedMessages, resolveStopTarget } from "./stopTurn";
@@ -134,6 +134,13 @@ function withConfigHint(detail: string): string {
     return `${detail}\n\n→ Check your model API key in **System → Settings** (or re-run setup), then “Test connection”.`;
   }
   return detail;
+}
+
+function isTransportFailure(error: unknown): boolean {
+  if (error instanceof ApiError) return false;
+  const message = errMsg(error);
+  return !/^\d{3}\b/.test(message) &&
+    /Failed to fetch|NetworkError|Load failed|network error|network connection|error decoding response body/i.test(message);
 }
 
 function useSession(sessionId: string) {
@@ -1416,6 +1423,11 @@ export function ChatSessionSlot({
     const clearWatchdog = () => watchdog.stop();
 
     let failed = false;
+    let taskActive = false;
+    let closedWhileActive = false;
+    const consumeDraftContext = () => {
+      if (opts.composer && !opts.hitlResume && !failed && !controller.signal.aborted) saveDraftContext(session.id, "");
+    };
     try {
       endLocalTurn = beginLocalTurn(session.id);
       bumpWatchdog();
@@ -1492,6 +1504,7 @@ export function ChatSessionSlot({
           );
         },
         onTaskState: (state) => {
+          taskActive = isTaskActive(state);
           canceledByServer = isTaskCanceled(state);
           // The latest state wins: a turn that parks is marked paused at once, so its
           // in-flight card reads "waiting for you" while the form is up (#3956).
@@ -1685,6 +1698,12 @@ export function ChatSessionSlot({
           // Stream over — reveal everything still queued before the settle
           // below, so the done bubble never withholds tail text (#2993).
           reveal.flush();
+          // WebKit can report a broken stream as EOF. Preserve the live bubble
+          // and its tool cards until the subscription confirms the outcome.
+          if (taskActive && turnTaskId && !failed && !park.parked && !sawAuthoritativeText && !controller.signal.aborted) {
+            closedWhileActive = true;
+            return;
+          }
           // Mid-conversation with a participant, re-typing the address every message is
           // friction — prefill the run that was just ANSWERED (#3049). Only when their
           // reply actually came back (a failed address prefills nothing), only into an
@@ -1804,7 +1823,11 @@ export function ChatSessionSlot({
       // A successful non-streaming response may have no task id.
       if (!turnTaskId && opts.picks && !failed && !controller.signal.aborted) removePicks(session.id, opts.picks);
       // The reference has reached the agent. Failed sends retain it for retry.
-      if (opts.composer && !opts.hitlResume && !failed && !controller.signal.aborted) saveDraftContext(session.id, "");
+      consumeDraftContext();
+      if (closedWhileActive) {
+        setReattachRequest((request) => request + 1);
+        return;
+      }
       // Stream returned: reveal any withheld tail NOW, before the reconcile
       // below — flushing after it would append the tail on top of the
       // canonical replace and double that text. (Redundant after onDone, which
@@ -1862,16 +1885,30 @@ export function ChatSessionSlot({
         chatStore.setSessionStatus(session.id, "idle");
         setStatusMessage("idle");
       } else {
-        const message = errMsg(exc);
-        // The socket may fail before its park frame is read (#5477). Confirm the
-        // durable pause once, then let the reload reattach effect replay its form.
-        const transportFailure = !(exc instanceof ApiError) &&
-          !/^\d{3}\b/.test(message) &&
-          /Failed to fetch|NetworkError|Load failed|network error|network connection|error decoding response body/i.test(message);
-        if (turnTaskId && transportFailure) {
-          const task = await api.getTask(turnTaskId).catch(() => null);
+        // A phone can lose the socket while the accepted task continues. Recover by
+        // task ID only. Replaying the original send could repeat an external action.
+        if (turnTaskId && isTransportFailure(exc)) {
+          let disconnected = false;
+          const task = await api.getTask(turnTaskId).catch((error) => {
+            disconnected = isTransportFailure(error);
+            return null;
+          });
           // Stop/unmount may have released this turn while the read was pending.
           if (controller.signal.aborted) return;
+          if (task && isTaskTerminal(task.state) && !isTaskFailed(task.state)) {
+            consumeDraftContext();
+            reveal.flush();
+            finalizeFromTask(task.state, task.text, task.settledAt);
+            return;
+          }
+          if (disconnected || isTaskActive(task?.state)) {
+            // Keep the bubble streaming. After finally releases the local claim,
+            // the reload path resubscribes with its normal backoff and polling.
+            consumeDraftContext();
+            setReattachRequest((request) => request + 1);
+            return;
+          }
+          // The socket may have failed before its park frame was read (#5477).
           if (isTaskPaused(task?.state)) {
             reveal.flush();
             const latest = chatStore.getSnapshot().sessions.find((item) => item.id === session.id);
@@ -1888,6 +1925,7 @@ export function ChatSessionSlot({
             return;
           }
         }
+        const message = errMsg(exc);
         onError(message);
         setStatusMessage(message);
         chatStore.setSessionStatus(session.id, "error");

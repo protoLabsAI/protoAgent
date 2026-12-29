@@ -1,0 +1,1 @@
+- **Chat reconnects when a phone loses its connection during a job.** The conversation follows the running task or shows its completed reply without sending the request again.
