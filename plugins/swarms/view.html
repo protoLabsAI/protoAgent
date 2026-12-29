@@ -247,7 +247,7 @@ function outputs() {
 function result() {
   const { files, answers } = outputs(), all = Object.keys(files), done = run.state === 'done';
   if (!all.length && !answers.length) return '';
-  if (!files[file]) file = all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
+  if (!files[file]) file = all.find(f => /(^|\/)readme\.md$/i.test(f)) || all.find(f => /(^|\/)index\.html$/i.test(f)) || all[0] || '';
   const saved = run.artifacts[run.revision];
   const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
       (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
