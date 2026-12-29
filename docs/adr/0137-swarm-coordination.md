@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-28
-- Implementation: Initial local pilot. The phases below distinguish implemented behavior from planned experiments.
+- Implementation: Implemented for review behind the optional Swarms plugin.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)
@@ -84,10 +84,9 @@ document and software tasks.
 
 ## Pilot record
 
-The local implementation covers steps 1 and 2. The console opens the existing
-Run Inspector and Org Chart sees each role. The chart still groups concurrent
-workers by role. The current Project Board adapter uses the default with peer
-checks off.
+The first pilot covered steps 1 and 2. It grouped concurrent workers by
+role. The [current run filter](/guides/swarms#trace-one-swarm) splits
+assignments by ID. The Project Board adapter uses independent drafts by default.
 
 On 2026-12-28, two Sonnet workers received different bus reservation counts.
 The reviewer produced the correct total of 25 free seats in both runs.
@@ -99,4 +98,47 @@ The reviewer produced the correct total of 25 free seats in both runs.
 
 This single comparison used the same inputs and models. Token budgets were
 unmatched and timing included one-second polling. It demonstrates that the
-exchange works and costs extra on a simple task. Step 3 remains open.
+exchange works and costs extra on a simple task.
+
+## Follow-up experiment
+
+On 2026-12-28, 76 live Sonnet 4.6 trials exercised the same role runner
+and background manager. Each trial had a 3,600 generated-token allowance
+split across the maximum scheduled calls. Prompts and input tokens varied
+by strategy. Each case supplied its plan, so planning cost was zero.
+No retries or model-based judges were used. We counted exact integer answers
+after schema validation. A blocked review, invalid JSON or a wrong answer
+counted as a miss. The comparison below uses two repeats of seven cases
+with up to two concurrent workers and no reusable rule.
+
+| Strategy | Exact answers | Calls | Input / output tokens | Mean seconds | Reported USD per exact answer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solo | 2/14 | 16 | 7,826 / 370 | 1.79 | 0.0145 |
+| Independent drafts and selection | 14/14 | 50 | 25,190 / 1,735 | 3.67 | 0.0073 |
+| Prerequisites and review | 6/14 | 38 | 19,725 / 1,650 | 4.40 | 0.0140 |
+| Peer checks and review | 11/14 | 83 | 49,960 / 8,520 | 8.74 | 0.0252 |
+
+The cases included shared and split evidence, a seeded incorrect answer,
+a changed requirement, trivial arithmetic and a four-part sum. These are
+end-to-end results. For example, eight prerequisite runs stopped at a
+worker failure. A strategy that stops early can have lower total spend.
+The solo prompt requests the final number directly. Team prompts also ask
+for calculations. This small comparison measures those specific prompts,
+validation and coordination together. It cannot isolate a general model
+capability or predict performance on code. Two groups of trials ran at
+the same time, so latency includes contention. Prices are host estimates.
+
+For the four-part sum, one, two and four slots averaged 9.75, 6.56 and
+5.03 seconds across the three team strategies. Exact answers fell from
+5/6 to 4/6 at four slots. For the transfer case, a calculation rule from
+the verified pilot and the control each scored 4/8. Keep peer checks
+optional. No learned skill or training corpus is installed.
+
+## Implementation boundaries
+
+[Targeted questions](/reference/swarms#targeted-questions) share a bounded
+exchange. [Artifact versions](/reference/swarms#local-artifacts) require an
+explicit save. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
+are opt-in for standalone work. A remote peer controls its own permissions.
+The board still owns task retries and verification. There is no second
+chat queue, separate activity ledger or automatic publication.
