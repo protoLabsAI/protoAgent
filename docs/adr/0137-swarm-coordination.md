@@ -62,7 +62,7 @@ Standalone operators review the final answer before using it.
 A swarm builds something in parallel. The [Engineer workspace](./0112-console-code-pane.md) refines it in
 a real project. They stay separate and meet in two places, through what the workspace already has:
 
-- **In:** the operator or agent names project files. The run copies them once. Workers still have no tools
+- **In:** the operator or agent names project files. The run copies them once. Workers still have no project tools
   and no access to the project.
 - **Out:** one explicit save writes the accepted files through the project fence, the per-file edit locks
   and the per-turn undo journal. A save from the console gets its own journal entry, so there is no second

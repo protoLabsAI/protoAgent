@@ -87,6 +87,9 @@ button.row:hover { border-color:var(--pl-color-border-strong) }
 .md { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
 .md h3 { font-size:var(--pl-font-size-lg) } .md h4 { font-size:var(--pl-font-size-base); margin:0 }
 .md ul,.md ol { padding-left:var(--pl-space-5) }
+.md .scroll { overflow-x:auto } .md table { border-collapse:collapse; width:100% } .md hr { border:0; border-top:1px solid var(--pl-color-border); width:100% }
+.md th,.md td { border-bottom:1px solid var(--pl-color-border); min-width:7rem; padding:var(--pl-space-2) var(--pl-space-3) var(--pl-space-2) 0; text-align:left; vertical-align:top }
+.md a { overflow-wrap:anywhere }
 details > summary { cursor:pointer; color:var(--pl-color-fg-muted) }
 details[open] > summary { margin-bottom:var(--pl-space-3) }
 .panel { position:sticky; top:57px; max-height:calc(100vh - 57px); overflow:auto; min-height:calc(100vh - 57px); padding:var(--pl-space-4);
@@ -219,10 +222,16 @@ function code(text, lang) {
 /** Prose from a model. Everything is escaped, and only links to this run's files are live. */
 function markdown(text, files = {}) {
   const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => { const f = href.replace(/^\.\//, '');
-      return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>` : `${label} (${href})`; });
-  const out = []; let items = [], tag = '', block = null, lang = '', para = [];
+    .replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|https?:\/\/(?:(?!&quot;|&lt;|&gt;)[^\s()])*[^\s().,;:!?&]/g, (all, label, href = all) => { const f = href.replace(/^\.\//, '');
+      return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>`
+        : /^https?:\/\//i.test(href) ? `<a class="pl-link" href="${href}" target="_blank" rel="noopener noreferrer">${label || href}</a>` : `${label} (${href})`; });
+  const out = []; let items = [], tag = '', block = null, lang = '', para = [], rows = [];
+  const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()));
   const flush = () => {
+    if (rows.length > 1 && /^[\s|:-]+$/.test(rows[1])) out.push(`<div class="scroll"><table><thead><tr>${cells(rows[0]).map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead><tbody>${
+      rows.slice(2).map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+    else if (rows.length) out.push(`<p>${rows.map(inline).join('<br>')}</p>`);
+    rows = [];
     if (items.length) out.push(`<${tag}>${items.map(i => `<li>${i}</li>`).join('')}</${tag}>`);
     if (para.length) out.push(`<p>${para.join('<br>')}</p>`);
     items = []; para = [];
@@ -230,6 +239,9 @@ function markdown(text, files = {}) {
   for (const line of String(text).split('\n')) {
     if (/^\s*```/.test(line)) { if (block) { out.push(code(block.join('\n'), lang)); block = null; } else { flush(); block = []; lang = line.trim().slice(3).trim().toLowerCase(); } continue; }
     if (block) { block.push(line); continue; }
+    if (/^\s*\|.*\|\s*$/.test(line)) { if (!rows.length) flush(); rows.push(line); continue; }
+    if (rows.length) flush();
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out.push('<hr>'); continue; }
     const head = line.match(/^(#{1,6})\s+(.*)/), item = line.match(/^\s*(?:([-*+])|\d+[.)])\s+(.*)/);
     if (head) { flush(); const h = head[1].length === 1 ? 'h3' : 'h4'; out.push(`<${h}>${inline(head[2])}</${h}>`); }
     else if (item) { const next = item[1] ? 'ul' : 'ol'; if (para.length || (items.length && tag !== next)) flush(); tag = next;
@@ -442,7 +454,7 @@ function newPage() {
   const p = prefill || {};
   return `${topBar()}<main class="main"><form class="inner" id="create"><h1 style="font-size:var(--pl-font-size-xl)"><label for="goal">What do you want done?</label></h1>
     <div class="field"><textarea class="pl-input pl-textarea" id="goal" rows="6" required maxlength="64000" aria-describedby="goal-hint" placeholder="For example: compare three ways to run our spring hike, with the cost and risk of each, and recommend one.">${esc(p.goal || '')}</textarea>
-    <p class="small" id="goal-hint">Good for writing, comparing, exploring ideas, planning or building. A lead splits up the work, a few workers each take a part, and a reviewer checks the result. They work from what you write here and the project files you choose. They can't browse the web or run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
+    <p class="small" id="goal-hint">Good for writing, comparing, exploring ideas, planning or building. A lead splits up the work, a few workers each take a part, and a reviewer checks the result. They work from what you write here, the project files you choose and what they find on the web. They can't run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
     <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, start fresh</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="versions">Versions</label><select class="pl-input pl-select" id="versions">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === (p.versions || 1) ? 'selected' : ''}>${n === 1 ? 'One' : n + ' to choose from'}</option>`).join('')}</select></div></div>
     ${pick.project ? picker() : ''}

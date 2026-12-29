@@ -60,7 +60,7 @@ def _tools(service):
         """Start a standalone swarm when the operator or a scheduled job asks for one. For work owned by a Project Manager,
         use the board task assigned to "swarm". It suits any work that splits into parts: writing, comparing options,
         exploring ideas, analysing given material, planning or building. Workers draft answers or new text files, then a
-        reviewer checks the whole. They have no web or tools, so look up the facts they need first and put them in goal. Model names are optional qualified chat models.
+        reviewer checks the whole. They can search the web and read pages, and nothing else: put what only you can see, such as this chat, in goal. Model names are optional qualified chat models.
         To change an existing project, pass project and in context the files or folders workers must read
         (up to 96,000 characters). They get a copy and nothing else, so include every file they should change
         or match. Nothing reaches the project until swarm_save.
@@ -275,6 +275,8 @@ def register(registry):
     registry.register_service("execute", service.execute, description="Run a swarm for one task and await its reviewed delivery.")
     registry.register_service("topology", service.topology, description="Inspect swarm dependencies and attempt IDs.")
     registry.register_surface(service.start, stop=service.stop, name="swarms")
+    # The operator's own tool and web settings still decide whether these exist and what they may reach.
+    web = ["web_search", "fetch_url", "current_time"]
     for role, prompt, description in (
         ("swarm-worker", WORKER, "Produce an assigned swarm deliverable."),
         ("swarm-planner", PLANNER, "Plan the assignments for one swarm."),
@@ -282,8 +284,8 @@ def register(registry):
         ("swarm-reviewer", REVIEWER, "Verify the combined swarm delivery."),
     ):
         registry.register_subagent(SubagentConfig(
-            name=role, description=description, system_prompt=prompt, tools=[], inherit_read_tools=False,
-            max_turns=2, lead_visible=False, allow_skill_emission=False,
+            name=role, description=description, system_prompt=prompt, tools=web if role == "swarm-worker" else [], inherit_read_tools=False,
+            max_turns=12 if role == "swarm-worker" else 2, lead_visible=False, allow_skill_emission=False,
         ))
     registry.register_tools(_tools(service))
     registry.register_work_provider("swarms", service.work, label="OPEN SWARMS")
