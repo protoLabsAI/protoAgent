@@ -1142,13 +1142,20 @@ def stop_goal_loop(*, plugin_id: str, loop_id: str) -> dict:
 # the ``GET /api/background/{id}`` route.
 
 
+def in_background_slot() -> bool:
+    """True when awaiting another background step could deadlock this coordinator."""
+    mgr = STATE.background_mgr
+    return mgr is not None and mgr.holds_slot()
+
+
 async def run_background_step(work, *, timeout: float | None = None):
     """Await a zero-argument async callable under the instance background limit.
 
     For a coordinator that already owns the run, calls outside a background
     slot and needs the typed result directly. The timeout in seconds starts
     after admission. Cancellation propagates. No separate job, notification
-    or retry is created. Raises RuntimeError if background work is disabled.
+    or retry is created. Raises RuntimeError if background work is disabled
+    or the caller already holds a background slot.
     For an independently tracked report use :func:`spawn_background`.
     """
     mgr = STATE.background_mgr

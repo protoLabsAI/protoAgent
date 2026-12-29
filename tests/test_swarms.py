@@ -35,7 +35,7 @@ async def swarm(tmp_path, monkeypatch):
             return json.dumps(dict(tasks=h.plan))
         if name == "swarm-reviewer":
             h.review = data
-            return json.dumps(dict(accepted=h.accepted, summary="Reviewed"))
+            return json.dumps(dict(accepted=h.accepted, summary="Reviewed", failed_assignments=[] if h.accepted else getattr(h, "failed", [])))
         h.calls.append(data)
         if "room" in data:
             return json.dumps(await h.room(data))
@@ -65,6 +65,8 @@ async def swarm(tmp_path, monkeypatch):
         h.tools = {t.name: t for t in reg.tools}
         await reg.surfaces[0]["start"]()
         h.stop = reg.surfaces[0]["stop"]
+        h.surface = reg.surfaces[0]
+        h.reload = boot
 
     async def restart():
         await h.stop()
@@ -116,7 +118,8 @@ async def test_parent_owns_one_delivery_and_steering_is_live_only(swarm):
     h.url = RUNS + "/" + run["id"]
     assert (await h.change("steer", target="kit", prompt="Add a hat")).is_success
     result = await asyncio.wait_for(delivery, 2)
-    assert result == dict(ok=True, id=run["id"], revision=2, summary="Reviewed", files=["kit.md"])
+    assert result == dict(ok=True, id=run["id"], revision=2, summary="Reviewed", files=["kit.md"],
+                          file_contents={"kit.md": "Create kit\nOperator update: Add a hat"})
     assert h.review["review_instructions"] == "Report ledger"
     assert "Report ledger" not in json.dumps(h.calls)
     await h.restart()
@@ -146,7 +149,7 @@ async def test_parent_cancel_and_failures_return_control_without_detached_retrie
     assert {a["state"] for a in attempts if a["phase"] == "draft"} == {"cancelled"}
     h.respond = work
     failure = await h.execute("Kit", owner=owner, tasks=[task("kit", requires=["missing"])])
-    assert not failure["ok"] and "kit: Missing required text" in failure["error"]
+    assert not failure["ok"] and "Missing required text" in failure["error"]
     assert not h.work()
 
 
@@ -221,12 +224,16 @@ async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_
     rows = (await h.wait("blocked"))["rows"]
     assert [rows[k]["state"] for k in "abc"] == ["failed", "pending", "done"]
     h.accepted = False
+    h.failed = ["a"]
     assert (await h.change("steer", target="a", prompt="must")).is_success
     assert (await h.wait("blocked"))["summary"] == "Reviewed"
     assert (await h.client.get(h.url + "/files")).status_code == 409
     h.accepted = True
     assert (await h.change("retry", 2)).is_success
-    assert (await h.wait("done"))["used"] == 6
+    done = await h.wait("done")
+    assert done["used"] == 9
+    assert [done["rows"][k]["attempt"] for k in "abc"] == [4, 2, 1]
+    assert h.calls[-2]["feedback"] == "Reviewed"
 
 
 @pytest.mark.parametrize("tasks", [
@@ -248,8 +255,10 @@ async def test_budget_survives_retry_and_cancel_is_terminal(swarm):
     h.accepted = False
     await h.start(tasks=[task("one")], budget=3)
     await h.wait("blocked")
-    assert (await h.change("retry")).is_success
+    assert (await h.change("retry")).status_code == 409
+    assert (await h.change("review")).is_success
     assert (await h.wait("blocked"))["used"] == 3
+    assert len(h.calls) == 1
     assert (await h.change("retry", 2)).status_code == 409
     assert (await h.change("cancel", 2)).is_success
     await h.restart()
@@ -480,3 +489,95 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     await h.restart()
     assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
     assert len(saved) == 2
+
+
+async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):
+    from server.plugin_wiring import _plan_surface_reconcile
+
+    h = swarm
+    started = asyncio.Event()
+
+    async def hold(item):
+        started.set()
+        await asyncio.Event().wait()
+
+    h.respond = hold
+    parent = asyncio.create_task(h.execute("kit", owner="board:1", tasks=[task("a")]))
+    await asyncio.wait_for(started.wait(), 2)
+    await h.start(tasks=[task("a"), task("b")])
+    for _ in range(3):
+        surface = h.surface
+        await h.client.aclose()
+        await h.reload()
+        assert _plan_surface_reconcile([surface], [h.surface]) == ([], [], [surface], [])
+        assert (await h.wait("running"))["used"] == 2
+        assert not parent.done()
+    for _ in range(6):
+        await h.start(tasks=[task("a")])
+    assert (await h.execute("kit", owner="board:2"))["retryable"]
+    await h.stop()
+    assert (await parent)["retryable"]
+
+
+async def test_nested_parent_refused_instead_of_waiting_for_own_slot(swarm):
+    swarm.manager._sem = asyncio.Semaphore(1)
+    reply = await asyncio.wait_for(swarm.manager.run_step(lambda: swarm.execute("kit", owner="board:1")), 1)
+    assert not reply["ok"] and "background slot" in reply["error"]
+    assert not (await swarm.client.get(RUNS)).json()["runs"]
+
+
+async def test_correct_once_with_validation_feedback_and_reserve_review(swarm):
+    h = swarm
+
+    async def respond(item):
+        return {"summary": 25 if len(h.calls) == 1 else "x" * 6500}
+
+    h.respond = respond
+    result = await h.execute("g" * 10000, owner="board:1", tasks=[task("one")], budget=3)
+    assert result["ok"] and len(h.review["assignments"][0]["submission"]["summary"]) == 6500
+    assert len(h.calls) == 2 and "string" in h.calls[-1]["feedback"]
+    h.calls.clear()
+    await h.start(tasks=[task("one"), task("two", needs=["one"])], budget=3)
+    assert (await h.wait("blocked"))["used"] == 1
+
+
+async def test_operator_status_work_and_review_retry(swarm):
+    h = swarm
+    h.accepted = False
+    await h.start(tasks=[task("one")])
+    run = await h.wait("blocked")
+    assert h.work()[0]["id"] == run["id"]
+    args = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    status = json.loads(await h.tools["swarm_status"].ainvoke(args))
+    assert status["failed_assignments"] == ["one"]
+    h.accepted = True
+    await h.tools["swarm_change"].ainvoke(dict(**args, action="retry", revision=status["revision"]))
+    assert (await h.wait("done"))["used"] == 4
+    assert h.calls[-1]["feedback"] == "Reviewed"
+
+
+async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(swarm, tmp_path, monkeypatch):
+    from plugins.swarms.engine import Records
+
+    h = swarm
+    await h.start(tasks=[task("a", files=["a.txt"])])
+    old = await h.wait("done")
+    old["updated"] = 1
+    (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
+    await h.start(tasks=[task("b")])
+    recent = await h.wait("done")
+    reads = []
+    read = Records._read
+
+    def track(self, path):
+        reads.append(path.stem)
+        return read(self, path)
+
+    monkeypatch.setattr(Records, "_read", track)
+    await h.restart()
+    assert (await h.client.get(RUNS + "/" + old["id"])).status_code == 404
+    assert not (tmp_path / (old["id"] + ".json")).exists()
+    assert len((await h.client.get(RUNS)).json()["runs"]) == 1
+    assert reads == [old["id"]]
+    assert (await h.wait("done"))["id"] == recent["id"]
+    assert reads[-1] == recent["id"]
