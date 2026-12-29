@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 import logging
 import os
 import uuid
@@ -40,28 +40,31 @@ _DEFAULT_BATCH_JOIN_TIMEOUT_S = 900.0
 _RESUME_CONNECT_DELAYS_S = (0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0, 2.0)
 _TERMINAL_STATUSES = ("completed", "failed", "canceled")
 
-_SLOT = contextvars.ContextVar("background_slot", default=None)
+# The owner of this operation persists the handle in its existing checkpoint.
+_PEER_RECORDER = contextvars.ContextVar("protoagent_peer_recorder", default=None)
 
-# The ``spawn_work`` job whose coroutine is running in this context, as ``(store, job_id)``
-# — set by ``_run_work`` so code deep inside the work (an A2A delegate adapter) can record
-# what the peer called the request without the job id being threaded through it (#5053).
-_CURRENT_WORK_JOB: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
-    "protoagent_background_work_job", default=None
-)
+
+@contextmanager
+def track_peer_dispatch(record):
+    """Route peer receipts to the owner of an awaited operation."""
+    token = _PEER_RECORDER.set(record)
+    try:
+        yield
+    finally:
+        _PEER_RECORDER.reset(token)
+
+
+_SLOT = contextvars.ContextVar("background_slot", default=None)
 
 
 def note_peer_dispatch(peer_task_id: str, peer_message_id: str = "") -> None:
-    """Record, on the running background job, the task id a peer gave the message this
-    job sent it, and that message's id (#5053). A no-op outside a ``spawn_work`` job, so
-    foreground callers can call it unconditionally. Never raises."""
-    current = _CURRENT_WORK_JOB.get()
-    if current is None or not peer_task_id:
-        return
-    store, job_id = current
-    try:
-        store.set_peer_identity(job_id, str(peer_task_id), str(peer_message_id or ""))
-    except Exception:  # noqa: BLE001 — bookkeeping must never fail a delegation
-        log.exception("[background] could not record peer identity for %s", job_id)
+    """Record a remote task as soon as it is accepted, before polling for its result."""
+    record = _PEER_RECORDER.get()
+    if record and peer_task_id:
+        try:
+            record(str(peer_task_id), str(peer_message_id or ""))
+        except Exception:
+            log.exception("[background] could not record peer identity")
 
 
 def _accepted_send_error(exc: BaseException) -> bool:
@@ -475,7 +478,7 @@ class BackgroundManager:
         from graph.delegate_progress import progress_sink
 
         # This task's own context (a copy made by create_task), so the binding never leaks.
-        _CURRENT_WORK_JOB.set((self.store, job_id))
+        _PEER_RECORDER.set(lambda task, message: self.store.set_peer_identity(job_id, task, message))
         adopted = job_id in self._adopted_jobs
         self._adopted_jobs.discard(job_id)
         if before is not None and not adopted:

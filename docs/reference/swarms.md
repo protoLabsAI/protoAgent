@@ -237,3 +237,30 @@ or manual removal can expire the underlying file. Saving a later revision
 starts a new chain at version 1 if the previous artifact is gone. Add `?revision=2` to the
 files route to reject a download if the run has since changed. Neither action
 publishes externally.
+
+## Delegate permissions and recovery
+
+An explicit standalone assignment can set `delegate` to an entry in
+`swarms.allowed_delegates` (empty by default). The value includes the
+connection type, for example `acp:reader` or `a2a:analyst`. Both the
+allowlist and the live Delegates roster must match. Supply no URLs, paths,
+credentials or permission overrides. Chat and generated plans cannot assign
+delegates. Chat can still cancel a run with delegates. Use the Swarms view
+or operator API for other changes to these runs, including retries.
+External runs exclude peer checks and targeted questions.
+
+The `delegates.assignment` service uses the existing adapter and ledger.
+It disables managed Git, requests a fresh read-only ACP session, and records
+A2A task and message handles in the reservation. Set `swarms.delegate_timeout_s`
+above zero and up to 3,600 seconds (default 240). After a timeout with a known
+handle, **Retry** spends a reservation collecting the existing result without
+sending a second prompt. If that collection fails, the next **Retry** asks you to
+confirm a resend. Explicit edits still require confirmation. After interruption, only a
+read of a known peer task is automatic. Missing handles and unconfirmed
+outcomes require operator attention. Inspect the prior invocation and any
+side effects before repeating it. Include the last `task_id` of each
+affected external assignment in the change's `confirm_attempts` array.
+If confirmation is missing or stale, HTTP 409 returns `detail.attempts`
+with the affected targets, task IDs and any known peer IDs. Verify those
+outcomes before resubmitting the same revision with exactly those task IDs. To abandon external work, cancel
+the run and check any remaining peer activity separately.

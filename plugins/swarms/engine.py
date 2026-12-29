@@ -28,7 +28,7 @@ from graph.mentions import parse_mention
 from graph.room_rounds import plan_round
 from infra.paths import atomic_write
 
-from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, decode, error_message, payload
+from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, WORKER, decode, error_message, payload
 
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "reviewing"}
@@ -40,6 +40,14 @@ PHASES = {"checking": "check", "answering": "answer", "revising": "revise", "run
 
 class Conflict(ValueError):
     """A valid command incompatible with the current revision or lifecycle."""
+
+
+class ConfirmRepeat(Conflict):
+    """External work whose prior outcome the operator must verify before resending."""
+
+    def __init__(self, attempts):
+        super().__init__("Verify external outcomes before repeating these attempts")
+        self.attempts = attempts
 
 
 class Unavailable(Conflict):
@@ -62,6 +70,7 @@ class Row(BaseModel):
     previous: Delivery | None = None
     feedback: str = ""
     error: str = ""
+    collect: str = ""
     correcting: bool = False
     attempt: int = 0
     started: float | None = None
@@ -74,6 +83,7 @@ class Row(BaseModel):
         else:
             self.previous = self.result or self.previous
             self.feedback = self.error or feedback or self.feedback
+        self.collect = ""
         self.correcting = False
         self.draft, self.check_note = None, ""
         self.question = self.reply = self.message_id = ""
@@ -277,7 +287,7 @@ def worker_input(run: Run, key: str):
     return data, Delivery
 
 
-async def dispatch(run: Run, key: str):
+async def dispatch(run: Run, key: str, external):
     """Run every phase through the same ledger, tool fence and usage accounting."""
     if key == PLAN:
         limit = min(12, run.budget - run.used - 1)
@@ -304,20 +314,23 @@ async def dispatch(run: Run, key: str):
     if key in (PLAN, REVIEW):
         model = run.lead_model or model_field_primary(getattr(sdk.config(), "model_name", ""))
     with sdk.run_scope(run_id=run.id, session_id=run.id), sdk.llm_priority("bulk"):
-        text = await sdk.run_subagent(
-            role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
-            extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
-        )
+        if key in run.rows and run.rows[key].spec.delegate:
+            text = await external(WORKER + "\n" + payload(**data))
+        else:
+            text = await sdk.run_subagent(
+                role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
+                extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
+            )
     try:
         result = decode(text, contract)
         if isinstance(result, Delivery):
             result.check(run.rows[key].spec)
     except ValueError as exc:
-        if key in run.rows:
+        if key in run.rows and not run.rows[key].spec.delegate:
             raise InvalidReply(f"Invalid {key} response at {error_message(exc)[:240]}") from exc
         raise
-    if isinstance(result, Plan) and any(t.ask for t in result.tasks):
-        raise ValueError("Only the operator can authorize a room")
+    if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
+        raise ValueError("Only the operator can authorize a room or delegate")
     if isinstance(result, QuestionDraft) and result.question:
         address, question = parse_mention(result.question) or ("", "")
         if address != run.rows[key].spec.ask or not question:
@@ -420,7 +433,8 @@ class Records:
 
 
 class Swarms:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, config):
+        self.config = config
         self.runs = Records(root)
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.waiters: dict[str, asyncio.Future[Run]] = {}
@@ -442,11 +456,20 @@ class Swarms:
         self.online = True
         self.runs.restore()
         for run in list(self.runs.active.values()):
-            for row in run.rows.values():
-                row.state = RESUME.get(row.state, row.state)
-            run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
+            recovering = set()
+            for key, row in run.rows.items():
+                if row.spec.delegate and row.state == "running":
+                    attempt = run.attempt(key)
+                    if attempt.get("peer_task_id"):
+                        recovering.add(key)
+                    else:
+                        row.state = "failed"
+                        row.error = "Interrupted external call. Verify the outcome before authorizing another attempt."
+                else:
+                    row.state = RESUME.get(row.state, row.state)
+            run.revoke({PLAN, REVIEW, *run.rows} - recovering, "interrupted")
             run.record("recovered")
-            self._pump(run)
+            self._pump(run, collect=recovering)
 
     async def stop(self):
         jobs = list(self.jobs.values())
@@ -466,11 +489,18 @@ class Swarms:
         if not self.online or len(self.runs.active) >= 8:
             raise Unavailable("Swarm service unavailable or at capacity")
 
+    def _authorize(self, run):
+        allowed = (self.config() or {}).get("allowed_delegates", [])
+        for row in run.rows.values():
+            if row.spec.delegate and (run.owner or not isinstance(allowed, list) or row.spec.delegate not in allowed):
+                raise Conflict("Only standalone assignments to explicitly allowed delegates are supported")
+
     def create(self, request: Request, *, owner: str = "", review_instructions: str = "") -> Run:
         self._require_capacity()
         run = Run(owner=owner, review_instructions=review_instructions, **request.model_dump(exclude={"tasks"}))
         if request.tasks:
             run.install(Plan(tasks=request.tasks))
+            self._authorize(run)
         run.record("created")
         self._pump(run)
         return run
@@ -518,10 +548,26 @@ class Swarms:
             raise Conflict("Swarm service stopped")
         if run_id in self.exports:
             raise Conflict("Wait for the artifact to finish saving")
-        run = self.runs[run_id].model_copy(deep=True)
+        prior = self.runs[run_id]
+        run = prior.model_copy(deep=True)
         if run.state not in ACTIVE and change.action != "cancel":
             self._require_capacity()
         revoked = run.amend(change)
+        if change.action != "cancel":
+            self._authorize(run)
+            repeats = []
+            for key in sorted(revoked & prior.rows.keys()):
+                row = prior.rows[key]
+                if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
+                    if row.state in BUSY:
+                        raise Conflict("Wait for the external call or cancel the run")
+                    if change.action == "retry" and row.collect and row.state == "failed":
+                        run.rows[key].collect = row.collect
+                        continue
+                    attempt = prior.attempt(key)
+                    repeats.append(dict(target=key, task_id=attempt["task_id"], peer_task_id=attempt.get("peer_task_id")))
+            if repeats and {item["task_id"] for item in repeats} != set(change.confirm_attempts):
+                raise ConfirmRepeat(repeats)
         self._pump(run, revoked)
         return run
 
@@ -539,7 +585,7 @@ class Swarms:
         return [{"id": r["id"], "title": "Swarm", "state": r["state"], "hint": f"revision {r['revision']}"}
                 for r in self.runs.briefs() if not r["owner"] and (r["state"] in ACTIVE or r["state"] == "blocked")][:12]
 
-    def _pump(self, run: Run, revoked=()):
+    def _pump(self, run: Run, revoked=(), collect=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
         run.revoke(revoked, "cancelled" if run.state == "cancelled" else "superseded")
         launch = []
@@ -569,20 +615,47 @@ class Swarms:
             run.record("checking" if phase == "check" else "started", key,
                        task_id=f"{run.id}:{run.used}", phase=phase, state="running",
                        worker=row.spec.ask if phase == "answer" else key)
+            if row and row.collect:
+                run.attempt(key)["peer_task_id"] = row.collect
         self._save(run)
         for key in revoked:
             if job := self.jobs.pop((run.id, key), None):
                 job.cancel()
-        for key in launch:
+        for key in [*launch, *collect]:
             # Detached work must not inherit the spawning tool's context or cancellation.
             self.jobs[run.id, key] = asyncio.create_task(self._call(run, key), context=contextvars.Context())
 
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
         error = ""
-        invalid = False
+        invalid = timed_out = False
+
+        async def external(prompt):
+            self._authorize(snapshot)
+            send = sdk.service("delegates.assignment")
+            if not send:
+                raise Conflict("Enable Delegates to use external assignments")
+            attempt = snapshot.attempt(key)
+
+            def record(task_id, message_id):
+                if slot not in self.jobs:
+                    return
+                current = self.runs[snapshot.id].model_copy(deep=True)
+                if current.attempt(key)["task_id"] != attempt["task_id"]:
+                    return
+                current.attempt(key).update(peer_task_id=task_id, peer_message_id=message_id)
+                self._save(current)
+
+            return await send(snapshot.rows[key].spec.delegate, prompt, task_id=attempt["task_id"],
+                              record=record, collect=attempt.get("peer_task_id", ""))
+
         try:
-            value = await sdk.run_background_step(lambda: dispatch(snapshot, key), timeout=240)
+            timeout = 240
+            if key in snapshot.rows and snapshot.rows[key].spec.delegate:
+                timeout = (self.config() or {}).get("delegate_timeout_s", timeout)
+                if type(timeout) not in (float, int) or not 0 < timeout <= 3600:
+                    raise ValueError("Set delegate_timeout_s above zero and at most 3600 seconds")
+            value = await sdk.run_background_step(lambda: dispatch(snapshot, key, external), timeout=timeout)
         except asyncio.CancelledError:
             return
         except InvalidReply as exc:
@@ -591,6 +664,7 @@ class Swarms:
             invalid = key == REVIEW
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
+            timed_out = isinstance(exc, TimeoutError)
             error = str(exc)[:300] or "Model request timed out"
         except Exception as exc:
             error = f"{type(exc).__name__} during dispatch. Check background execution, model access and server logs."
@@ -627,6 +701,9 @@ class Swarms:
         else:
             row = run.rows[key]
             row.ended = time.time()
+            # Only a timeout leaves a result worth collecting. Any other failure must reach
+            # the resend confirmation on the next retry, not the same dead handle.
+            row.collect = run.attempt(key).get("peer_task_id", "") if timed_out else ""
             if invalid and not row.correcting and run.used + run.remaining() < run.budget:
                 row.state, row.correcting = RESUME[row.state], True
                 row.feedback = (row.feedback + "\n" + error).strip()

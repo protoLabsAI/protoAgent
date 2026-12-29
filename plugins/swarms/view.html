@@ -96,6 +96,8 @@ progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
 <div id="adding" class="stack">
 <label>Assignment ID<input name="id" pattern="[a-z][a-z0-9_\-]{0,39}" placeholder="icon"></label>
 <label>Prerequisite IDs, comma separated<input name="needs"></label>
+<label>Allowed delegate<input name="delegate" placeholder="Optional acp:name or a2a:name"></label>
+<small>Delegates receive the goal and inputs. ACP requests read-only access. A2A peers use their own permissions.</small>
 <label>May ask one question of<input name="ask" placeholder="Optional assignment ID"></label>
 <label>Output files, comma separated<input name="files" placeholder="icon.svg"></label>
 <label>Required text, one check per line<textarea name="requires" placeholder="Optional exact matches"></textarea></label>
@@ -103,6 +105,15 @@ progress { width:100%; height:6px; accent-color:var(--pl-color-accent) }
 <label>Instructions<textarea name="prompt" required maxlength="6000"></textarea></label>
 <small id="hint"></small><p id="editError" role="alert"></p>
 <div class="bar"><button type="button" id="dismiss" class="pl-btn">Back</button><button class="pl-btn pl-btn--primary push">Apply</button></div>
+</form>
+</dialog>
+<dialog id="repeat">
+<form method="dialog" class="stack">
+<h2>Repeat external work?</h2>
+<p>Check the outcome and any remote side effects before authorizing another call.</p>
+<p class="prose" id="receipts"></p>
+<div class="bar"><button class="pl-btn" value="cancel" autofocus>Back</button>
+<button class="pl-btn pl-btn--primary push" value="verified">I verified these attempts</button></div>
 </form>
 </dialog>
 </main>
@@ -132,7 +143,12 @@ async function request(url, data) {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   } : {});
   const body = await res.json();
-  if (!res.ok) throw Error(Array.isArray(body.detail) ? body.detail[0].msg : body.detail || res.statusText);
+  if (!res.ok) {
+    const detail=body.detail;
+    const err=Error(Array.isArray(detail) ? detail[0].msg : detail?.message || detail || res.statusText);
+    if (res.status===409) err.attempts=detail?.attempts;
+    throw err;
+  }
   return body;
 }
 function showError(err) { $(editing ? 'editError' : 'error').textContent = err.message; }
@@ -169,7 +185,22 @@ async function send(data, run) {
   sending = true;
   $('error').textContent = $('editError').textContent = '';
   try {
-    const r = run ? await request(path+'/'+run.id+'/change', {...data,revision:run.revision}) : await request(path,data);
+    const url = run ? path+'/'+run.id+'/change' : path;
+    const command = run ? {...data,revision:run.revision} : data;
+    let r;
+    try {
+      r = await request(url,command);
+    } catch (err) {
+      const attempts=err.attempts;
+      if (!attempts?.length) throw err;
+      const dialog=$('repeat');
+      $('receipts').textContent=attempts.map(e=>[e.target,e.task_id,e.peer_task_id].filter(Boolean).join(' · ')).join('\n');
+      dialog.returnValue='';
+      dialog.showModal();
+      await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+      if (dialog.returnValue!=='verified') return;
+      r = await request(url,{...command,confirm_attempts:attempts.map(e=>e.task_id)});
+    }
     if (editing) $('editor').close();
     if (!run) create.elements.goal.value='';
     selected = r.id;
@@ -188,6 +219,7 @@ function openEditor(run, target, replace=false) {
     const spec=run.rows[target].spec;
     for (const key of ['id','prompt']) edit.elements[key].value=spec[key];
     for (const key of ['needs','files']) edit.elements[key].value=spec[key].join(', ');
+    edit.elements.delegate.value=spec.delegate || '';
     edit.elements.ask.value=spec.ask || '';
     edit.elements.requires.value=spec.requires.join('\n');
   }
@@ -202,7 +234,7 @@ edit.onsubmit = event => {
   const {run,target,replace} = editing;
   const data = Object.fromEntries(new FormData(edit));
   const parts = s => s.split(',').map(x=>x.trim()).filter(Boolean);
-  const task={id:data.id,ask:data.ask||null,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
+  const task={id:data.id,delegate:data.delegate||null,ask:data.ask||null,prompt:data.prompt,needs:parts(data.needs),files:parts(data.files),
     requires:data.requires.split('\n').map(t=>t.trim()).filter(Boolean)};
   send(target && !replace ? {action:'steer',target,prompt:data.prompt} :
     {action:replace?'replace':'add',target,task},run);
@@ -293,6 +325,7 @@ function draw(run) {
     card.append(title,detail(s.id,'Instructions',s.prompt));
     if (row.started && row.ended)
       card.append(node('small','Attempt '+row.attempt+' · '+(row.ended-row.started).toFixed(1)+' s'));
+    if (s.delegate) card.append(node('small',s.delegate));
     if (s.ask) card.append(node('small','May ask @'+s.ask));
     if (row.question) card.append(detail(s.id+':room','Question for @'+s.ask,row.question+'\n'+(row.reply||'Awaiting reply')));
     if (s.needs.length) card.append(node('small','Needs '+s.needs.join(', ')));
