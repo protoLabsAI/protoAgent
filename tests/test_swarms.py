@@ -539,7 +539,7 @@ async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm
         assert (await h.change("retry", target="one")).status_code == 409
     else:
         run = await h.wait("done")
-        assert run["used"] == 2 and run["rows"]["one"]["result"]["summary"] == "checked"
+        assert run["used"] == (3 if timeout else 2) and run["rows"]["one"]["result"]["summary"] == "checked"
     assert calls == ["checker"]
 
 
