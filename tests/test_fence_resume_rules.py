@@ -196,7 +196,7 @@ async def test_background_fire_mints_a_token_only_for_a_fenced_job_and_drops_it_
     mgr = BackgroundManager.__new__(BackgroundManager)
     import asyncio
 
-    mgr._sem = asyncio.Semaphore(1)
+    mgr._sem, mgr._firing = asyncio.Semaphore(1), set()
     mgr.store = SimpleNamespace(mark_complete=lambda *a, **k: None)
 
     await mgr._fire("j1", "prompt", ["web_search"])
