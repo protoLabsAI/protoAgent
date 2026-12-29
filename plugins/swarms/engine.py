@@ -701,10 +701,9 @@ class Swarms:
         else:
             row = run.rows[key]
             row.ended = time.time()
-            if timed_out:
-                row.collect = run.attempt(key).get("peer_task_id", "")
-            elif not error:
-                row.collect = ""
+            # Only a timeout leaves a result worth collecting. Any other failure must reach
+            # the resend confirmation on the next retry, not the same dead handle.
+            row.collect = run.attempt(key).get("peer_task_id", "") if timed_out else ""
             if invalid and not row.correcting and run.used + run.remaining() < run.budget:
                 row.state, row.correcting = RESUME[row.state], True
                 row.feedback = (row.feedback + "\n" + error).strip()

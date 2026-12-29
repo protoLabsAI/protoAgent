@@ -767,3 +767,33 @@ async def test_unreadable_checkpoint_reports_an_unknown_swarm(swarm, tmp_path):
     assert run["id"] in await status.ainvoke(ask)
     next(tmp_path.rglob(run["id"] + ".json")).write_text("{")
     assert await status.ainvoke(ask) == "Unknown swarm"
+
+
+async def test_failed_collection_returns_to_resend_confirmation(swarm, monkeypatch):
+    h = swarm
+    seen = []
+
+    async def send(target, prompt, *, task_id, record, collect="", **kwargs):
+        seen.append(collect or "sent")
+        if collect:
+            raise ValueError("Cannot confirm the previous peer result")
+        if seen.count("sent") == 1:
+            record("peer-17", "message-5")
+            await asyncio.Event().wait()
+        return '{"summary":"checked"}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    h.config.update(allowed_delegates=["a2a:checker"], delegate_timeout_s=0.1)
+    await h.start(tasks=[task("one", delegate="a2a:checker")])
+    assert (await h.wait("blocked"))["rows"]["one"]["collect"] == "peer-17"
+    assert (await h.change("retry", target="one")).is_success
+    run = await h.wait("blocked")
+    assert "Cannot confirm" in run["summary"] and seen == ["sent", "peer-17"]
+    refusal = await h.change("retry", revision=2, target="one")
+    assert refusal.status_code == 409
+    (attempt,) = refusal.json()["detail"]["attempts"]
+    assert attempt["peer_task_id"] == "peer-17" and seen == ["sent", "peer-17"]
+    confirmed = await h.change("retry", revision=2, target="one", confirm_attempts=[attempt["task_id"]])
+    assert confirmed.is_success
+    await h.wait("done")
+    assert seen == ["sent", "peer-17", "sent"]
