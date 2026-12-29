@@ -1017,6 +1017,7 @@ def test_view_run_asks_the_console_for_our_own_runs_only():
     assert ".run-open" in css
 
 
+@pytest.mark.platform_sensitive
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_a_failed_swarm_fetch_never_holds_back_the_fleet():
     """The swarm scope is optional: run the view's own poll body with that fetch failing."""
