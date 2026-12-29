@@ -229,6 +229,8 @@ async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_
 
 
 @pytest.mark.parametrize("tasks", [
+    [task("a", ask="b"), task("b", ask="a")],
+    [task("a", ask="b", needs=["b"]), task("b")],
     [task("a", needs=["missing"])], [task("a"), task("a")],
     [task("a", needs=["b"]), task("b", needs=["a"])],
     [task("a", files=["../x"])], [task("a", files=["a", "A/test.md"])],
@@ -375,6 +377,35 @@ async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swa
     assert revised["rows"]["writer"]["message_id"] != run["rows"]["writer"]["message_id"]
     await h.restart()
     assert (await h.wait("done"))["used"] == 10
+
+
+async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_chat(swarm):
+    h = swarm
+    tasks = [task("writer", ask="source"), task("source")]
+    conflict = await h.client.post(RUNS, json=dict(goal="test", tasks=tasks, peer_checks=True))
+    assert conflict.status_code == 422
+    await h.start(tasks=tasks)
+    run = await h.wait("done")
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    change = h.tools["swarm_change"]
+    edit = dict(**context, revision=1, action="replace")
+    denied = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
+    assert "Authorize" in denied
+    reply = await change.ainvoke(dict(**edit, target="writer", task=task("writer")))
+    assert json.loads(reply)["revision"] == 2
+    status = json.loads(await h.tools["swarm_status"].ainvoke(context))
+    assert status["assignments"][0]["ask"] == "source"
+
+
+async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkeypatch):
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@b long question"} if item["ask"] else {}))
+
+    monkeypatch.setattr(sdk, "config", lambda: SimpleNamespace(room_catchup_max_chars=4))
+    swarm.respond = draft
+    await swarm.start(tasks=[task("a", ask="b"), task("b")])
+    assert "catch-up limit" in (await swarm.wait("blocked"))["summary"]
+    assert len(swarm.calls) == 2
 
 
 async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):

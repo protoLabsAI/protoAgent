@@ -48,7 +48,7 @@ def _tools(service):
         if not (run := service.runs.get(run_id)):
             return "Unknown swarm"
         return payload(**run.brief(), summary=run.summary, assignments=[
-            dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, files=row.spec.files,
+            dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, files=row.spec.files,
                  state=row.state, error=row.error, check_note=row.check_note,
                  summary=row.result.summary[:500] if row.result else "")
             for k, row in run.rows.items()
@@ -60,13 +60,18 @@ def _tools(service):
         """Change a swarm at the revision returned by swarm_status. Use add with task
         {id,prompt,needs:[],files:[]}, steer with target ID and prompt, replace with target ID
         and a full task of the same ID to change dependencies or checks, remove with target ID,
-        retry with optional target, or cancel for the whole swarm. Steering reruns affected tasks."""
+        retry with optional target, or cancel for the whole swarm. Steering reruns affected tasks.
+        Replacing a task preserves its room permission. Only the operator can change it."""
         if not _access(state):
             return denied
         try:
             command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task)
-            if command.task and command.task.ask:
-                return "Authorize worker communication in the Swarms view."
+            if command.task:
+                row = service.runs[run_id].rows.get(command.target)
+                allowed = row.spec.ask if row and command.action == "replace" else None
+                if "ask" in command.task.model_fields_set and command.task.ask != allowed:
+                    return "Authorize worker communication in the Swarms view."
+                command.task.ask = allowed
             return payload(**service.change(run_id, command).brief())
         except KeyError:
             return "Unknown swarm"
