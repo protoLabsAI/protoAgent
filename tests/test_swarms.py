@@ -1562,6 +1562,19 @@ async def test_new_failures_go_back_to_the_part_they_name(tested, app_project):
     assert next(e for e in run["events"] if e["action"] == "redoing")["parts"] == ["page"]
 
 
+async def test_documents_are_not_blamed_and_workers_see_the_tests(tested, app_project):
+    h = tested
+    (app_project / "tests").mkdir()
+    (app_project / "tests/index.test.js").write_text("checks the page")
+    (app_project / "tests/huge.test.js").write_text("x" * 40_000)
+    h.said = [verdict("failed", ["something broke"]), verdict()]
+    await h.begin(context=["index.html"], tasks=[task("page", files=["index.html"]), task("readme", files=["README.md"])])
+    run = await h.wait("done")
+    assert run["base"] == ["index.html", "tests/index.test.js"]
+    assert h.calls[0]["project_files"]["tests/index.test.js"] == "checks the page"
+    assert [c["assignment"]["id"] for c in h.calls[2:]] == ["page"]
+
+
 async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested):
     h = tested
     h.said = [verdict("failed", ["t > one"])]

@@ -251,11 +251,11 @@ class Run(RunOptions):
             return "On a copy, the only failing tests also failed before. "
         return "The project's tests did not all give a clear pass: read tests in swarm_status and tell the operator. "
 
-    def owners(self, result) -> list[str]:
-        """The parts whose files a failing test names, or every part with files when it names none."""
-        said = "\n".join([*result["failing"], result["output"]])
+    def owners(self, notes: str) -> list[str]:
+        """The parts whose files a failing test names. When it names none, every part that is not only documents."""
         parts = {k: row.result.files for k, row in self.rows.items() if row.result and row.result.files}
-        return [k for k, files in parts.items() if any(name in said for name in files)] or list(parts)
+        return ([k for k, files in parts.items() if any(name in notes for name in files)]
+                or [k for k, files in parts.items() if any(not name.endswith(checks.DOCS) for name in files)] or list(parts))
 
     def context_for(self, key) -> dict[str, str]:
         """The project files one worker sees: those the plan names and those it changes."""
@@ -816,6 +816,18 @@ class Swarms:
             request.tests = approved
         elif request.tests not in ("", approved) and not granted:
             raise Conflict("The operator has to approve this test command first")
+        if request.tests and base:
+            # Workers follow the tests better when they can see them, and can update one that the goal makes wrong.
+            def with_tests():
+                config = sdk.config()
+                listed = project_files.list_files(request.project, limit=CONTEXT_LIMIT, config=config)
+                names = checks.related_tests(listed, base, min(30_000, CONTEXT_LIMIT - sum(map(len, base.values()))))
+                return project_files.read_files(request.project, names, limit=CONTEXT_LIMIT, config=config) if names else {}
+
+            try:
+                base |= await asyncio.to_thread(with_tests)
+            except project_files.ProjectFilesError as exc:
+                log.info("Swarm starts without the project's test files: %s", exc)
         return self.create(request, base=base, **options)
 
     def create(self, request: Request, *, owner: str = "", chat: str = "", review_instructions: str = "", base=None) -> Run:
@@ -1003,8 +1015,8 @@ class Swarms:
         if not bad:
             self._pump(run)
             return
-        parts = [k for version, result in bad.items() for k in ([version] if version else run.owners(result))]
         notes = "\n\n".join(await asyncio.gather(*(asyncio.to_thread(self._explain, run, result, config) for result in bad.values())))
+        parts = [version for version in bad if version] or run.owners(notes)
         if self.runs[run.id].revision != run.revision or self.runs[run.id].state != "testing":
             return  # the operator changed the plan while the failing tests were being read
         if run.fixes < MAX_FIXES and not any(row.spec.delegate for row in run.rows.values()):
@@ -1043,7 +1055,7 @@ class Swarms:
                 continue
         return (f"The project's own tests fail with these files in place. They ran as: {result['command']}\n"
                 f"New failures: {', '.join(result['failing'][:20]) or 'not named, see the output'}\n"
-                "Fix the cause in your files. Never weaken a test. If your files are not the cause, return them unchanged.\n"
+                "Fix the cause in your files. Change a test only if the goal makes what it checks out of date. If your files are not the cause, return them unchanged.\n"
                 f"Output:\n{result['output'][-5000:]}" + (f"\n\nTest files, to read only:{source[:16_000]}" if source else ""))
 
     async def _call(self, snapshot: Run, key: str):

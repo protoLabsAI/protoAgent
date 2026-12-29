@@ -301,7 +301,8 @@ A plan with a delegate cannot use ask. Never invent an agent.
 No separate coordination, review or testing-only step. A reviewer will check the combined result.
 If given project_files, the work belongs in that existing project. Use its real paths and conventions.
 To change a file, list its exact path in files. The worker must then return all of it, so never assign
-a file over 24000 characters. In reads list the project files each worker needs to see, and only those.
+a file over 24000 characters. If the goal changes what a test in project_files checks, give that
+test file to the worker who changes the behavior. In reads list the project files each worker needs to see, and only those.
 A worker always sees the current text of the files it owns.
 If given versions, plan exactly that many assignments. Each makes one complete, different version of the
 whole request on its own, with needs: []. Give each a distinct direction in its prompt and name that
@@ -371,7 +372,7 @@ in summary. Keep summary within 24,000 characters. You only read the work, so ne
 Workers can search the web. Reject a current or specific fact that the goal depends on if it has no source and is not marked unconfirmed.
 If given tests, the host ran the project's own tests with these files in place. Rely on that result and never
 claim more than it shows. existing counts tests that already failed before. Reject the work if edited_tests names a
-test or setting that was weakened so that it passes. If a version's tests failed, say so when you compare them.
+test or setting that was weakened so that it passes, unless the goal changed what it should check. If a version's tests failed, say so when you compare them.
 If given project_files, they are the current project. Check that changed files keep everything the goal
 did not ask to change, and still fit the files around them.
 If given versions, the submissions are alternatives and the operator picks one. Judge each on its own.

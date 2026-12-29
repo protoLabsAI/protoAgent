@@ -44,6 +44,23 @@ TEST_FILE = re.compile(
     r"|(^|/)(package\.json|pyproject\.toml|pytest\.ini|tox\.ini|setup\.cfg|Makefile|Cargo\.toml|(vite|vitest|jest|playwright)\.config\.[^/]+)$")
 
 
+DOCS = (".md", ".txt", ".rst")
+
+
+def related_tests(listed: list[dict], chosen: dict[str, str], room: int) -> list[str]:
+    """The project's test files that fit in ``room`` characters, those named after a chosen file first."""
+    stems = {Path(name).stem.lower() for name in chosen}
+    tests = [f for f in listed if TEST_FILE.search(f["path"]) and f["path"] not in chosen
+             and re.search(r"\.(py|[cm]?[jt]sx?|go|rs|rb|java|kt|php|vue|svelte)$", f["path"]) and ".config." not in f["path"]]
+    tests.sort(key=lambda f: (not any(s in f["path"].lower() for s in stems), f["size"]))
+    picked = []
+    for f in tests:
+        if f["size"] <= room and len(picked) < 30:
+            picked.append(f["path"])
+            room -= f["size"]
+    return picked
+
+
 class NotTested(Exception):
     """The tests could not be run. This says nothing about the work."""
 
