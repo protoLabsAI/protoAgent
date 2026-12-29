@@ -1143,7 +1143,10 @@ def stop_goal_loop(*, plugin_id: str, loop_id: str) -> dict:
 
 
 def in_background_slot() -> bool:
-    """True when awaiting another background step could deadlock this coordinator."""
+    """True when awaiting another background step could deadlock this coordinator.
+
+    Covers work run by :func:`spawn_work` and tools inside a background agent turn.
+    """
     mgr = STATE.background_mgr
     return mgr is not None and mgr.holds_slot()
 

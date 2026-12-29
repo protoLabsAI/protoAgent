@@ -149,6 +149,11 @@ def current_session_id() -> str:
     return str(parent.get("session_id") or scope.get("session_id") or "")
 
 
+def turn_session_id() -> str:
+    """The session of the enclosing turn itself, even when its edges inherit a parent's."""
+    return str((_SCOPE.get() or {}).get("session_id") or "")
+
+
 def current_run_id() -> str:
     """The run the calling task belongs to: the open edge's run, else the scope's, else ""."""
     edge = _LIVE.get(_CURRENT.get() or "")

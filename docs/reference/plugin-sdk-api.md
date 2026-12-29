@@ -729,6 +729,8 @@ sdk.in_background_slot() -> bool
 
 True when awaiting another background step could deadlock this coordinator.
 
+Covers work run by `spawn_work` and tools inside a background agent turn.
+
 ### `sdk.run_background_step` {#sdk-run-background-step}
 
 ```python
