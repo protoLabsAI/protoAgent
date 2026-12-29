@@ -36,7 +36,24 @@ def test_register_mounts_page_and_data_routers():
     prefixes = {p for (p, _r) in reg.routers}
     assert prefixes == {"/plugins/orgchart", "/api/plugins/orgchart"}
     paths = {r.path for (_p, router) in reg.routers for r in router.routes}
-    assert {"/view", "/topology"} <= paths
+    assert {"/view", "/topology", "/swarms"} <= paths
+
+
+async def test_swarm_filter_uses_the_current_optional_service(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from graph import sdk
+    from plugins.orgchart.view import build_data_router
+
+    app = FastAPI()
+    app.include_router(build_data_router(dict))
+    services = {}
+    monkeypatch.setattr(sdk, "service", services.get)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/swarms")).json() == {"runs": []}
+        services["swarms.topology"] = lambda rid: {"id": rid}
+        assert (await client.get("/swarms?run_id=sw-a")).json() == {"id": "sw-a"}
 
 
 def test_view_page_is_self_contained_and_kit_backed():

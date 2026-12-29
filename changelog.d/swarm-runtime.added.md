@@ -1,1 +1,1 @@
-- **Share background capacity.** Plugins can run bounded work inside a parent job. An optional task ID connects each subagent attempt to its ledger entry.
+- **Share background capacity.** Coordinators outside a background slot can await bounded steps under the shared concurrency limit. An optional task ID connects each subagent attempt to its ledger entry.

@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-28
-- Implementation: Initial local pilot. The phases below distinguish implemented behavior from planned experiments.
+- Implementation: The pilot results below came from an unmerged local prototype. The coordinator and board adapter follow in separate reviews.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)

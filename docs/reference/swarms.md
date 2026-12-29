@@ -211,6 +211,8 @@ no calls. The draft task ID is the message ID. A checkpoint records the
 current phase before sending, so recovery can repeat interrupted generation
 without applying a reply twice. Editing either side invalidates the exchange
 and dependent work. A model-generated plan or chat edit cannot grant contact.
+`swarm_status` reports the permitted recipient. A chat replacement keeps
+the current permission. Use the operator view or API to change or clear it.
 
 ## Local artifacts
 
@@ -218,7 +220,8 @@ and dependent work. A model-generated plan or chat edit cannot grant contact.
 revision with `artifact.save_file` and returns `id` and `version`. The run's
 `artifacts` map keeps the receipt by revision. Concurrent saves share one
 request. Repeating the request returns the stored receipt. Artifact retention
-or manual removal can expire the underlying file. Add `?revision=2` to the
+or manual removal can expire the underlying file. Saving a later revision
+starts a new chain at version 1 if the previous artifact is gone. Add `?revision=2` to the
 files route to reject a download if the run has since changed. Neither action
 publishes externally.
 

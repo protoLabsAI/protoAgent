@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import threading
 import zipfile
 from types import SimpleNamespace
 
@@ -142,6 +143,8 @@ async def test_parent_cancel_and_failures_return_control_without_detached_retrie
     await h.restart()
     [run] = (await h.client.get(RUNS)).json()["runs"]
     assert run["state"] == "cancelled"
+    attempts = h.topology(run["id"])["attempts"]
+    assert {a["state"] for a in attempts if a["phase"] == "draft"} == {"cancelled"}
     h.respond = work
     failure = await h.execute("Kit", owner=owner, tasks=[task("kit", requires=["missing"])])
     assert not failure["ok"] and "kit: Missing required text" in failure["error"]
@@ -172,6 +175,8 @@ async def test_ready_work_advances_independently_and_live_edits_survive_restart(
     await h.restart()
     run = await h.wait("done")
     assert run["rows"]["slow"]["attempt"] == 2
+    history = h.topology(run["id"])["attempts"]
+    assert [a["state"] for a in history if a["target"] == "slow"] == ["interrupted", "finished"]
     assert run["rows"]["search"]["attempt"] == 1
     attempts = {k: row["attempt"] for k, row in run["rows"].items()}
     with zipfile.ZipFile(io.BytesIO((await h.client.get(h.url + "/files")).content)) as archive:
@@ -204,7 +209,11 @@ async def test_revoked_worker_cannot_overwrite_replacement(swarm):
     await h.wait("done")
     late.set()
     await asyncio.sleep(0)
-    assert (await h.wait("done"))["rows"]["first"]["result"]["summary"] == "new"
+    run = await h.wait("done")
+    assert run["rows"]["first"]["result"]["summary"] == "new"
+    old, new, _ = h.topology(run["id"])["attempts"]
+    assert (old["state"], new["state"]) == ("superseded", "finished")
+    assert old["task_id"] != new["task_id"]
 
 
 async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_download(swarm):
@@ -222,6 +231,8 @@ async def test_required_check_blocks_only_dependents_and_rejected_review_blocks_
 
 
 @pytest.mark.parametrize("tasks", [
+    [task("a", ask="b"), task("b", ask="a")],
+    [task("a", ask="b", needs=["b"]), task("b")],
     [task("a", needs=["missing"])], [task("a"), task("a")],
     [task("a", needs=["b"]), task("b", needs=["a"])],
     [task("a", files=["../x"])], [task("a", files=["a", "A/test.md"])],
@@ -370,6 +381,35 @@ async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swa
     assert (await h.wait("done"))["used"] == 10
 
 
+async def test_room_grants_survive_chat_replacement_but_cannot_be_created_in_chat(swarm):
+    h = swarm
+    tasks = [task("writer", ask="source"), task("source")]
+    conflict = await h.client.post(RUNS, json=dict(goal="test", tasks=tasks, peer_checks=True))
+    assert conflict.status_code == 422
+    await h.start(tasks=tasks)
+    run = await h.wait("done")
+    context = dict(run_id=run["id"], state={"operator_chat_turn": True})
+    change = h.tools["swarm_change"]
+    edit = dict(**context, revision=1, action="replace")
+    denied = await change.ainvoke(dict(**edit, target="source", task=task("source", ask="writer")))
+    assert "Authorize" in denied
+    reply = await change.ainvoke(dict(**edit, target="writer", task=task("writer")))
+    assert json.loads(reply)["revision"] == 2
+    status = json.loads(await h.tools["swarm_status"].ainvoke(context))
+    assert status["assignments"][0]["ask"] == "source"
+
+
+async def test_oversized_room_message_is_blocked_before_forwarding(swarm, monkeypatch):
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@b long question"} if item["ask"] else {}))
+
+    monkeypatch.setattr(sdk, "config", lambda: SimpleNamespace(room_catchup_max_chars=4))
+    swarm.respond = draft
+    await swarm.start(tasks=[task("a", ask="b"), task("b")])
+    assert "catch-up limit" in (await swarm.wait("blocked"))["summary"]
+    assert len(swarm.calls) == 2
+
+
 async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
     h = swarm
     h.plan = [task("first", ask="second"), task("second")]
@@ -385,6 +425,36 @@ async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
     assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]
 
 
+async def test_prose_export_refusals_and_edit_lock(swarm, monkeypatch):
+    h = swarm
+    await h.start(tasks=[task("a")])
+    await h.wait("done")
+    url = h.url + "/artifact?revision=1"
+    services = {}
+    monkeypatch.setattr(sdk, "service", services.get)
+    assert (await h.client.post(url)).status_code == 409
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+
+    def save(path, **options):
+        with zipfile.ZipFile(path) as bundle:
+            assert bundle.read("answer.md") == b"Reviewed"
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(4)
+        return dict(ok=False, message="Blob limit exceeded")
+
+    services["artifact.save_file"] = save
+    pending = asyncio.create_task(h.client.post(url))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await h.change("steer", target="a", prompt="Change")).status_code == 409
+    finally:
+        release.set()
+    response = await pending
+    assert response.status_code == 409 and response.json()["detail"] == "Blob limit exceeded"
+    assert (await h.wait("done"))["artifacts"] == {}
+
+
 async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypatch):
     h = swarm
     await h.start(tasks=[task("a", files=["a.md"])])
@@ -394,6 +464,7 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     def save(path, **options):
         with zipfile.ZipFile(path) as bundle:
             saved.append((options["artifact_id"], bundle.read("a.md")))
+        assert options["create_if_missing"]
         return dict(ok=True, id="pack", version=len(saved))
 
     monkeypatch.setattr(sdk, "service", {"artifact.save_file": save}.get)
@@ -407,6 +478,9 @@ async def test_artifact_versions_are_explicit_and_revision_bound(swarm, monkeypa
     assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
     assert saved[-1][0] == "pack" and b"Revise" in saved[-1][1]
 
+    await h.restart()
+    assert (await h.client.post(publish + "2")).json() == {"id": "pack", "version": 2}
+    assert len(saved) == 2
 
 @pytest.mark.parametrize("kind", ["acp", "a2a"])
 async def test_interrupted_external_work_is_collected_or_held_never_resent(swarm, monkeypatch, tmp_path, kind):
