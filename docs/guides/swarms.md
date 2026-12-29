@@ -3,16 +3,16 @@
 Use a swarm to split one request across workers and steer them as they work. It suits
 writing, comparing options, exploring ideas, analysing material you supply, planning and building.
 You need a running protoAgent instance with background execution
-enabled, the bundled **Swarms** plugin and a
+enabled and a
 [connected chat model](/guides/model-connections). If you're starting from
 source, [build the console and start the server](/tutorials/first-agent#_1-install-and-start)
 first.
 
 ## Start a swarm
 
-1. In **Settings → Plugins → Installed**, find **Swarms** and enable it.
-   If you manage the instance through YAML, add `swarms` to the existing
-   `plugins.enabled` list in [your configuration](/tutorials/first-agent#find-your-configuration)
+1. Choose **Swarms** in the left rail. It's on by default. If it isn't there, turn it on in
+   **Settings → Plugins → Installed**. To turn it off for an instance you manage through YAML, add `swarms` to
+   `plugins.disabled` in [your configuration](/tutorials/first-agent#find-your-configuration)
    and restart that instance.
 2. If a Project Manager owns this work, [use one board task](#use-one-board-task).
    For standalone work, open **Swarms → New swarm**. Enter a goal that names the outputs and how
@@ -138,9 +138,8 @@ revision and attempt.
 
 ## Use one board task
 
-Enable Swarms on the [Project Manager](/guides/build-with-a-coding-agent)
-instance. You need a running Project Board loop with support for the
-`swarm` assignee. A configured delegate of that name takes precedence.
+You need a [Project Manager](/guides/build-with-a-coding-agent) instance with Swarms on, and a
+running Project Board loop with support for the `swarm` assignee. A configured delegate of that name takes precedence.
 
 1. Ask the PM to create one **task**, assign it to `swarm`, and mark it ready.
    For example, ask for the welcome pack above, with acceptance criteria that

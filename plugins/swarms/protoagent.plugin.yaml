@@ -4,7 +4,7 @@ version: 0.1.0
 description: >-
   Split one request across parallel workers: writing, comparing, exploring ideas,
   planning or building. Steer them live and get one reviewed answer or set of files.
-enabled: false
+enabled: true
 capabilities:
   network: ["*"]            # workers search the web and read pages, within the agent's egress rules
   filesystem: scoped
