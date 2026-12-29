@@ -21,6 +21,10 @@ behind it is in [ADR 0137](/adr/0137-swarm-coordination#recovery).
   not reviewed.
 - Selecting a worker opens a side panel that starts with the change box. In a
   narrow view the panel replaces the page. The view measures its own width.
+- A website or app opens running, never as source. Updating the text around it
+  must not reload it. It reloads when the run changes state, for example when
+  the review finishes.
+- Code is highlighted with the code viewer's themes. It shows as plain text first.
 - Refreshing never discards text, focus, scroll position or open sections.
 - Model output is escaped. Only links between the run's own files are live.
 - Use worker titles. Show IDs only for support, under **Copy run ID**.

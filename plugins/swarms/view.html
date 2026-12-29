@@ -52,6 +52,15 @@ button.pl-link { background:none; border:0; padding:0; font:inherit; cursor:poin
 .facts { padding:var(--pl-space-2); margin-top:var(--pl-space-1); border-top:var(--pl-border-width) solid var(--pl-color-border) }
 .bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--pl-space-2) }
 .bar h2 { font-size:var(--pl-font-size-base) }
+.shiki, .shiki span { color:var(--shiki-dark) }
+[data-theme=light] :is(.shiki, .shiki span) { color:var(--shiki-light) }
+@media (prefers-color-scheme:light) { :root:not([data-theme]) :is(.shiki, .shiki span) { color:var(--shiki-light) } }
+.app { display:block; width:100%; height:min(72vh,760px); border:0; background:#fff; color-scheme:light }
+#sw:has(.files[data-full]) { position:relative; height:100vh; overflow:hidden }
+.files[data-full] { position:absolute; inset:0; z-index:20; display:grid; grid-template-rows:auto auto minmax(0,1fr); background:var(--pl-color-bg); border-radius:0 }
+.files[data-full] .app { height:100% }
+.files[data-full] > .small { display:none }
+.files > .small { padding:var(--pl-space-2) var(--pl-space-3) }
 .pl-callout { display:grid; gap:var(--pl-space-3); grid-template-columns:minmax(0,1fr) }
 .pl-callout h2 { font-size:var(--pl-font-size-base) }
 .tried { padding-left:var(--pl-space-5); display:grid; gap:var(--pl-space-1) }
@@ -138,7 +147,7 @@ const EXAMPLES = [
   ['Welcome pack for a hiking club', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
   ['Free seats on two buses', 'Two buses go to a spring hike. Red has 26 seats, 14 reservations and 3 cancellations. Blue has 30 seats, 22 reservations and 1 cancellation. Have one worker count each bus, then give the total free seats in one short answer.'],
 ];
-let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false;
+let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
 let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
 
 /* ---------- words ---------- */
@@ -160,19 +169,37 @@ const btn = (label, act, style = '', data = '') => `<button type="button" class=
 const dot = (tone, pulse) => `<span aria-hidden="true" class="pl-dot ${tone === 'hollow' ? 'dot-hollow' : tone ? 'pl-dot--' + tone : ''} ${pulse ? 'pl-dot--pulse' : ''}"></span>`;
 
 /** Prose from a model. Everything is escaped, and only links to this run's files are live. */
+/** Code shows plain at once. Colour follows when the highlighter is ready, and is kept for redraws. */
+const coloured = new Map();
+let highlighter;
+function code(text, lang) {
+  const key = lang + '\n' + text;
+  if (coloured.has(key)) return coloured.get(key) || `<pre>${esc(text)}</pre>`;
+  highlighter ??= import(base + '/plugins/swarms/highlight.js').catch(() => null);
+  highlighter.then(async mod => {
+    if (coloured.has(key)) return;
+    await new Promise(done => setTimeout(done));
+    if (coloured.size > 60) coloured.clear();
+    let html = null;
+    try { html = mod?.highlight(text, lang)?.replace(' tabindex="0"', '') || null; } catch { /* plain is fine */ }
+    coloured.set(key, html);
+    if (html) draw();
+  });
+  return `<pre>${esc(text)}</pre>`;
+}
 function markdown(text, files = {}) {
   const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => { const f = href.replace(/^\.\//, '');
       return Object.hasOwn(files, f) ? `<button type="button" class="pl-link" data-act="file" data-file="${f}">${label}</button>` : `${label} (${href})`; });
-  const out = []; let items = [], tag = '', code = null, para = [];
+  const out = []; let items = [], tag = '', block = null, lang = '', para = [];
   const flush = () => {
     if (items.length) out.push(`<${tag}>${items.map(i => `<li>${i}</li>`).join('')}</${tag}>`);
     if (para.length) out.push(`<p>${para.join('<br>')}</p>`);
     items = []; para = [];
   };
   for (const line of String(text).split('\n')) {
-    if (/^\s*```/.test(line)) { if (code) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else { flush(); code = []; } continue; }
-    if (code) { code.push(line); continue; }
+    if (/^\s*```/.test(line)) { if (block) { out.push(code(block.join('\n'), lang)); block = null; } else { flush(); block = []; lang = line.trim().slice(3).trim().toLowerCase(); } continue; }
+    if (block) { block.push(line); continue; }
     const head = line.match(/^(#{1,6})\s+(.*)/), item = line.match(/^\s*(?:([-*+])|\d+[.)])\s+(.*)/);
     if (head) { flush(); const h = head[1].length === 1 ? 'h3' : 'h4'; out.push(`<${h}>${inline(head[2])}</${h}>`); }
     else if (item) { const next = item[1] ? 'ul' : 'ol'; if (para.length || (items.length && tag !== next)) flush(); tag = next;
@@ -180,7 +207,7 @@ function markdown(text, files = {}) {
     else if (!line.trim()) flush();
     else { if (items.length) flush(); para.push(inline(line)); }
   }
-  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+  if (block) out.push(code(block.join('\n'), lang));
   flush();
   return `<div class="md">${out.join('')}</div>`;
 }
@@ -247,20 +274,22 @@ function outputs() {
 function result() {
   const { files, answers } = outputs(), all = Object.keys(files), done = run.state === 'done';
   if (!all.length && !answers.length) return '';
-  if (!files[file]) file = all.find(f => /(^|\/)readme\.md$/i.test(f)) || all.find(f => /(^|\/)index\.html$/i.test(f)) || all[0] || '';
+  // A website opens running. Anything else opens on its README.
+  if (!files[file]) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
   const saved = run.artifacts[run.revision];
   const buttons = done ? btn(all.length ? 'Download all files' : 'Download', 'download', 'primary') +
       (saved ? `<span class="small">Saved to Artifacts · version ${esc(saved.version)}</span>` : btn('Save to Artifacts', 'save'))
     : btn(all.length ? 'Download finished files' : 'Download finished work', 'download');
   const note = done ? '' : `<p class="small">Finished, but the reviewer hasn't accepted ${all.length === 1 || !all.length ? 'it' : 'them'} yet.</p>`;
-  const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file);
-  const viewer = all.length ? `<div class="files"><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
+  const texts = Object.fromEntries(all.map(f => [f, files[f].text])), md = /\.(md|markdown|txt)$/i.test(file), app = /\.html?$/i.test(file);
+  const viewer = all.length ? `<div class="files" ${app && !source && full ? 'data-full' : ''}><div class="tabs" role="tablist" aria-label="Files" data-scroll="tabs">${all.map(f =>
       `<button type="button" role="tab" class="pl-tab" id="tab-${esc(f)}" data-act="file" data-file="${esc(f)}" aria-selected="${f === file}" tabindex="${f === file ? 0 : -1}">${esc(f)}</button>`).join('')}</div>
-    <div class="bar">${md ? `<div class="pl-segmented" role="group" aria-label="Show as">${[['Preview', false], ['Source', true]].map(([t, v]) =>
+    <div class="bar">${md || app ? `<div class="pl-segmented" role="group" aria-label="Show as">${[['Preview', false], ['Source', true]].map(([t, v]) =>
       `<button type="button" class="pl-seg ${source === v ? 'pl-seg--active' : ''}" data-act="source" data-source="${v ? 1 : ''}" aria-pressed="${source === v}">${t}</button>`).join('')}</div>` :
       `<span class="small">${texts[file].length.toLocaleString()} characters</span>`}
-      <div class="actions">${btn('Copy', 'copy', 'ghost')}${editable() ? btn('Change this file', 'worker', 'ghost', `data-key="${files[file].key}" data-focus="change"`) : ''}</div></div>
-    <div class="body" role="tabpanel" tabindex="0" aria-label="${esc(file)}" data-scroll="file-${esc(file)}">${md && !source ? markdown(texts[file], texts) : `<pre>${esc(texts[file])}</pre>`}</div></div>` : '';
+      <div class="actions">${app && !source ? btn(full ? 'Exit full view' : 'Full view', 'full', 'ghost') : btn('Copy', 'copy', 'ghost')}${editable() ? btn('Change this file', 'worker', 'ghost', `data-key="${files[file].key}" data-focus="change"`) : ''}</div></div>
+    ${app && !source ? `<iframe class="app" id="app" title="${esc(runTitle(run))}, running" src="${esc(base + '/plugins/swarms/' + run.preview + file.split('/').map(encodeURIComponent).join('/'))}" sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-popups" allow="fullscreen"></iframe>
+    <p class="small">Runs on its own here. Anything you type into it is cleared when you leave.</p></div>` : `<div class="body" role="tabpanel" tabindex="0" aria-label="${esc(file)}" data-scroll="file-${esc(file)}">${md && !source ? markdown(texts[file], texts) : code(texts[file], file.split('.').pop().toLowerCase())}</div></div>`}` : '';
   // The last step holds the final answer. Earlier answers are its ingredients.
   const last = new Set(steps().at(-1)), final = answers.filter(([k]) => last.has(k));
   // An accepted answer is the reviewer's synthesis, the same text the download contains.
@@ -449,7 +478,9 @@ function draw(focus) {
     for (const el of root.querySelectorAll('[data-scroll]')) scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft];
     const active = document.activeElement, id = active?.id, act = active?.dataset?.act, range = active?.selectionStart != null && [active.selectionStart, active.selectionEnd];
     const same = draw.key === [selected, worker, mode].join();
-    root.innerHTML = drawn = html;
+    drawn = html;
+    // Patching keeps a running app alive while the text around it updates.
+    if (same && $('app')) { const next = root.cloneNode(false); next.innerHTML = html; patch(root, next); } else root.innerHTML = html;
     if (same) {
       for (const [k, v] of Object.entries(keep)) { const el = $(k); if (el) el.type === 'checkbox' ? el.checked = v : el.value = v; }
     }
@@ -462,6 +493,20 @@ function draw(focus) {
   if (focus) $(focus)?.focus();
   const say = run && selected ? `${runTitle(run)}: ${status()[1]}` : '';
   if (say !== announced) { announced = say; $('live').textContent = say; }
+}
+/** Make `now` match `next` and touch only what differs. */
+function patch(now, next) {
+  const old = [...now.childNodes], want = [...next.childNodes];
+  want.forEach((b, i) => {
+    const a = old[i];
+    if (!a) return now.append(b);
+    if (a.isEqualNode(b)) return;
+    if (a.nodeName !== b.nodeName || a.nodeType !== 1) return a.replaceWith(b);
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    patch(a, b);
+  });
+  old.slice(want.length).forEach(n => n.remove());
 }
 /* ---------- server ---------- */
 async function request(url, data) {
@@ -550,7 +595,7 @@ const show = (focus) => { drawn = ''; draw(focus); };
 const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; return act(); } confirming = what; draw(); };
 const actions = {
   pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
-  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; pop = ''; await refresh('title'); },
+  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; full = false; pop = ''; await refresh('title'); },
   new: () => { prefill = null; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks }; selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
@@ -561,7 +606,8 @@ const actions = {
   edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
   'cancel-edit': () => { mode = 'view'; draw('pname'); },
   file: d => { file = d.file; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
-  source: d => { source = !!d.source; draw(); },
+  source: d => { source = !!d.source; full = false; draw(); },
+  full: () => { full = !full; if (full) scrollTo(0, 0); draw(); $('sw').querySelector('[data-act=full]')?.focus(); },
   copy: (d, b) => copy(outputs().files[file].text, b, 'Copy'),
   'copy-id': (d, b) => copy(run.id, b, 'Copy run ID'),
   details: () => parent.postMessage({ type: 'protoagent:run:open', run_id: run.id }, location.origin),
@@ -607,6 +653,7 @@ addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'goal') return e.target.form.requestSubmit();
   if ($('repeat').open) return;
   if (e.key === 'Escape') {
+    if (full) return actions.full();
     if (pop) { const from = 'b-' + pop; pop = ''; draw(from); }
     else if (mode === 'edit') actions['cancel-edit']();
     else if (worker || mode === 'add') actions.close();

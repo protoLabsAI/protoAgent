@@ -286,11 +286,11 @@ async def test_budget_survives_retry_and_cancel_is_terminal(swarm):
     assert (await h.wait("cancelled"))["used"] == 3
 
 
-async def test_only_regular_operator_turns_can_spawn_through_chat(swarm):
+async def test_incognito_and_delegated_turns_cannot_spawn_through_chat(swarm):
     start = swarm.tools["swarm_start"]
-    for state in [{}, {"operator_chat_turn": True, "incognito": True},
+    for state in [None, {"operator_chat_turn": True, "incognito": True},
                   {"operator_chat_turn": True, "subagent_fence": "child"}]:
-        assert "operator chat" in await start.ainvoke({"goal": "g", "state": state})
+        assert "regular chat" in await start.ainvoke({"goal": "g", "state": state})
     assert (await swarm.client.get(RUNS)).json()["runs"] == []
     result = await start.ainvoke({"goal": "g", "state": {"operator_chat_turn": True}})
     assert json.loads(result)["state"] == "planning"
@@ -676,6 +676,7 @@ async def test_restart_indexes_closed_runs_lazily_and_expires_only_old_receipts(
     await h.start(tasks=[task("a", files=["a.txt"])])
     old = await h.wait("done")
     old["updated"] = 1
+    old.pop("preview")  # derived by the endpoint, never stored
     (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
     await h.start(tasks=[task("b")])
     recent = await h.wait("done")
@@ -1009,6 +1010,7 @@ async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swar
     for field in ("kind", "repaired", "rejected"):
         del old["rows"]["big"][field]
     await h.stop()
+    old.pop("preview")  # derived by the endpoint, never stored
     (tmp_path / (old["id"] + ".json")).write_text(json.dumps(old))
     await h.restart()
     h.respond = oversized(h, 0)
@@ -1143,3 +1145,109 @@ async def test_a_rejection_beside_external_work_asks_for_direction(swarm, monkey
     h.accepted, h.failed = False, ["one"]
     await h.start(tasks=[task("one"), task("two", delegate="a2a:checker")])
     assert (await h.wait("blocked"))["problem"]["kind"] == "direction"
+
+
+@pytest.fixture
+def wakes(monkeypatch):
+    sent = []
+
+    class Scheduler:
+        def add_job(self, prompt, schedule, *, job_id, context_id, enqueue_key):
+            if all(enqueue_key != s["key"] for s in sent):
+                sent.append(dict(prompt=prompt, chat=context_id, key=enqueue_key))
+            return SimpleNamespace(id=job_id, next_fire=schedule)
+
+        def origin_for_context(self, context):
+            return {"job:nightly": "chat-1"}.get(context, "")
+
+    monkeypatch.setattr(sdk.STATE, "scheduler", Scheduler())
+    monkeypatch.setattr(sdk, "deleted_chat_sessions", lambda ids: {"chat-gone"} & set(ids))
+    return sent
+
+
+@pytest.mark.parametrize("session", ["chat-1", "job:nightly"])
+async def test_an_agent_manages_its_swarm_from_a_scheduled_turn(swarm, wakes, session):
+    """A wake after a wait and a scheduled job carry no operator stamp."""
+    h = swarm
+    state = dict(session_id=session, operator_chat_turn=False)
+    h.accepted, h.failed = False, ["one"]
+    run = json.loads(await h.tools["swarm_start"].ainvoke(dict(goal="Two notes", state=state)))
+    h.url = f"{RUNS}/{run['id']}"
+    await h.wait("blocked")
+    assert [w["chat"] for w in wakes] == ["chat-1"] and "needs a decision (direction)" in wakes[0]["prompt"]
+    status = json.loads(await h.tools["swarm_status"].ainvoke(dict(run_id=run["id"], state=state)))
+    assert status["stopped"]["parts"] == ["one"]
+    h.accepted = True
+    await h.tools["swarm_change"].ainvoke(dict(run_id=run["id"], revision=status["revision"], action="retry", prompt="Shorter", state=state))
+    await h.wait("done")
+    assert len(wakes) == 2 and "accepted the result" in wakes[1]["prompt"]
+    await h.restart()
+    assert len(wakes) == 2
+    assert run["id"] in await h.tools["swarm_status"].ainvoke(dict(state=state))
+
+
+async def test_a_connected_agents_turn_may_start_a_swarm(swarm):
+    """Intended: whoever may message this agent can ask it to use its tools. Children and incognito chats cannot."""
+    peer = dict(session_id="a2a:peer", operator_chat_turn=False)
+    run = json.loads(await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=peer)))
+    assert run["state"] == "planning"
+    for refused in (peer | {"subagent_fence": "child"}, peer | {"incognito": True}):
+        assert "regular chat" in await swarm.tools["swarm_start"].ainvoke(dict(goal="g", state=refused))
+    assert len((await swarm.client.get(RUNS)).json()["runs"]) == 1
+
+
+async def test_only_the_chat_that_manages_a_run_is_woken(swarm, wakes):
+    h = swarm
+    await h.start(tasks=[task("one")])
+    await h.wait("done")
+    await h.execute("Board work", owner="board:1", tasks=[task("one")])
+    run = json.loads(await h.tools["swarm_start"].ainvoke(dict(goal="g", state=dict(session_id="chat-gone"))))
+    h.url = f"{RUNS}/{run['id']}"
+    await h.wait("done")
+    assert wakes == []
+
+
+async def test_an_agent_can_read_the_files_it_must_judge(swarm):
+    h = swarm
+    h.respond = lambda item: _result(dict(summary="Wrote it", files={"a.md": "x" * 30_000}))
+    await h.start(tasks=[task("one", files=["a.md"])])
+    run = await h.wait("done")
+    read = h.tools["swarm_status"].ainvoke
+    args = dict(run_id=run["id"], file="a.md", state={})
+    first, rest = json.loads(await read(args)), json.loads(await read(args | dict(offset=20_000)))
+    assert first["total"] == 30_000 and len(first["text"]) == 20_000 and len(rest["text"]) == 10_000
+    assert json.loads(await read(args | dict(file="one")))["text"] == "Wrote it"
+    assert json.loads(await read(args | dict(file="b.md")))["available"] == ["one", "a.md"]
+
+
+async def _result(value):
+    return value
+
+
+async def test_the_view_can_load_its_highlighter(swarm):
+    script = await swarm.client.get("/plugins/swarms/highlight.js")
+    assert script.headers["content-type"].startswith("text/javascript") and "github-dark" in script.text
+
+
+async def test_a_finished_app_is_served_only_inside_a_sandbox(swarm):
+    h = swarm
+    files = {"index.html": "<!doctype html><head><title>t</title>", "pages/a.html": "<p>a", "js/app.js": "1"}
+    h.respond = lambda item: _result(dict(summary="Built", files=files))
+    await h.start(tasks=[task("site", files=list(files))])
+    run = await h.wait("done")
+    get = lambda name, base=run["preview"]: h.client.get("/plugins/swarms/" + base + name)  # noqa: E731
+    page = await get("index.html")
+    policy = page.headers["content-security-policy"]
+    assert policy.startswith("sandbox ") and "allow-same-origin" not in policy and "escape" not in policy
+    assert '<head><script src="__preview-storage.js"></script><title>' in page.text
+    assert '<script src="../__preview-storage.js">' in (await get("pages/a.html")).text
+    assert "javascript" in (await get("js/app.js")).headers["content-type"]
+    assert "indexedDB" in (await get("__preview-storage.js")).text
+    assert (await get("missing.js")).status_code == 404
+    forged = f"app/{run['id']}/{run['revision']}/{'0' * 32}/"
+    for name in ("index.html", "__preview-storage.js"):
+        assert (await get(name, forged)).status_code == 404
+    old = run["preview"].replace(f"/{run['revision']}/", "/99/")
+    assert (await get("index.html", old)).status_code == 404
+    await h.restart()
+    assert (await h.wait("done"))["preview"] == run["preview"]

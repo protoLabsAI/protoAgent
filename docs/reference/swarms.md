@@ -50,9 +50,25 @@ on startup.
 | `GET /api/plugins/swarms/runs/{id}/files` | A ZIP of accepted files, or `answer.md` for a prose-only run. Available only in `done`. |
 
 The agent tools are `swarm_start`, `swarm_status` and `swarm_change`.
-They require a regular operator chat. The status tool returns a compact
-summary. Use the run endpoint for full worker outputs. Supply an explicit
-task list through the API.
+They work in regular chats and in scheduled, waiting and watch turns. Incognito
+chats and subagents cannot use them. As with other tools, a connected agent that
+may message this one can ask it to run a swarm. `swarm_status` returns a compact summary,
+or one full file or answer when given `file`. Without a run ID it lists recent
+swarms. Supply an explicit task list through the API.
+
+A swarm started or changed from a chat wakes that chat when it finishes or
+stops for a decision. A scheduled job's swarm wakes the chat that scheduled it.
+Runs started in the Swarms view do not wake a chat.
+
+### App preview
+
+`GET /api/plugins/swarms/runs/{id}` returns `preview`, a base path under
+`/plugins/swarms/` that serves the run's finished files for the current revision.
+The path contains a key because a framed page cannot send a bearer token. Every
+response is sandboxed without `allow-same-origin`, so an app cannot read the
+console, its storage or its API. Browser storage is replaced by an in-memory
+copy that lasts until the page closes, and service workers do nothing. Apps can
+load public resources, as any website can.
 
 ## Create a run
 
