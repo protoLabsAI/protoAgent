@@ -19,7 +19,7 @@ import zipfile
 from pathlib import Path
 
 from langchain_core.messages import AIMessage
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from graph import sdk
 from graph.config import model_field_primary
@@ -28,14 +28,20 @@ from graph.mentions import parse_mention
 from graph.room_rounds import plan_round
 from infra.paths import atomic_write
 
-from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, WORKER, decode, error_message, payload
+from .plan import (
+    FILE_LIMIT, RUN_LIMIT, WORKER, Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Repair,
+    Request, RunOptions, Verdict, decode, error_message, payload, too_long,
+)
 
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "reviewing"}
 PLAN, REVIEW = "@plan", "@review"
-RESUME = {"running": "pending", "checking": "waiting", "answering": "asking", "revising": "resume"}
+RESUME = {"running": "pending", "checking": "waiting", "answering": "asking", "revising": "resume", "repairing": "repair"}
+START = {state: ready for ready, state in RESUME.items()}
 BUSY = set(RESUME)
-PHASES = {"checking": "check", "answering": "answer", "revising": "revise", "running": "draft"}
+PHASES = {"checking": "check", "answering": "answer", "revising": "revise", "running": "draft", "repairing": "repair"}
+# Repeating these with the same input cannot help. The rest can clear on their own.
+CONTENT = {"too_long", "wrong_files", "empty", "missing_text", "unreadable"}
 
 
 class Conflict(ValueError):
@@ -57,6 +63,10 @@ class Unavailable(Conflict):
 class InvalidReply(ValueError):
     """A worker returned a completion that failed its output contract."""
 
+    def __init__(self, message, kind="unreadable", reply=None):
+        super().__init__(message)
+        self.kind, self.reply = kind, reply
+
 
 class Row(BaseModel):
     spec: Assignment
@@ -72,19 +82,28 @@ class Row(BaseModel):
     error: str = ""
     collect: str = ""
     correcting: bool = False
+    repaired: bool = False
+    kind: str = ""
+    rejected: Delivery | None = None
     attempt: int = 0
     started: float | None = None
     ended: float | None = None
 
     def reset(self, feedback="", *, independent=False):
+        # After an outage the worker still needs the reason its own reply was refused.
+        outage = self.kind and self.kind not in CONTENT
+        own = (self.feedback if self.rejected and not self.draft else "") if outage else self.error
+        if independent and self.draft:
+            self.rejected = None  # written after reading other workers' findings
         if independent:
             # A prior check and collective feedback can contain other workers' findings.
-            self.previous, self.feedback = None, ""
+            # A rejected reply's own error cannot, and the retry needs it.
+            self.previous, self.feedback = None, own
         else:
             self.previous = self.result or self.previous
-            self.feedback = self.error or feedback or self.feedback
-        self.collect = ""
-        self.correcting = False
+            self.feedback = own or feedback or self.feedback
+        self.collect = self.kind = ""
+        self.correcting = self.repaired = False
         self.draft, self.check_note = None, ""
         self.question = self.reply = self.message_id = ""
         self.state, self.result, self.error = "pending", None, ""
@@ -100,11 +119,27 @@ class Run(RunOptions):
     revision: int = 1
     state: str = "running"
     rows: dict[str, Row] = Field(default_factory=dict)
+    title: str = ""
+    verdict: str = ""
     summary: str = ""
+    problem: dict = Field(default_factory=dict)
+    redone: bool = False
+    accepted_by: str = ""
+    plan_error: str = Field(default="", exclude=True)
     artifacts: dict[int, dict] = Field(default_factory=dict)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
+
+    @model_validator(mode="after")
+    def explain(self):
+        """Runs stopped by an earlier version have no recorded problem."""
+        if self.state == "blocked" and not self.problem:
+            failed = [k for k, row in self.rows.items() if row.state == "failed"] or self.failed_assignments
+            kind = ("attempts" if self.used >= self.budget else "planning" if not self.rows else
+                    "direction" if self.failed_assignments else "temporary")
+            self.problem = dict(kind=kind, parts=failed, message=self.summary)
+        return self
 
     def record(self, action: str, target: str = "", **details):
         self.updated = time.time()
@@ -121,12 +156,58 @@ class Run(RunOptions):
 
     def brief(self):
         return dict(id=self.id, owner=self.owner, state=self.state, revision=self.revision, goal=self.goal[:160],
+                    title=self.title, problem=self.problem.get("kind", ""),
                     peer_checks=self.peer_checks,
                     updated=self.updated, total=len(self.rows),
                     done=sum(row.state == "done" for row in self.rows.values()))
 
     def install(self, plan: Plan):
+        self.title = plan.title or self.title
         self.rows = {spec.id: Row(spec=spec) for spec in plan.tasks}
+
+    def name(self, key):
+        return (self.rows[key].spec.title or key) if key in self.rows else key
+
+    def block(self, kind: str, parts, message: str):
+        """Stop for the operator. `temporary` can clear on its own. `direction` needs a decision."""
+        self.state = "blocked"
+        self.problem = dict(kind=kind, parts=list(parts), message=message)
+        self.record("blocked")
+
+    def split_limit(self, key):
+        """How many parts the lead may use to replace one assignment."""
+        spec = self.rows[key].spec
+        if len(spec.files) < 2 or spec.requires or spec.ask or any(r.spec.ask == key for r in self.rows.values()):
+            return 1
+        spare = (self.budget - self.used - self.remaining()) // (2 if key in self.peers() else 1)
+        return max(1, min(3, len(spec.files), 1 + spare, 13 - len(self.rows)))
+
+    def repair(self, key, fix: Repair):
+        """Replace one failed assignment. Finished work and its files stay."""
+        row = self.rows[key]
+        spec, files = row.spec, [name for part in fix.parts for name in part.files]
+        if sorted(files) != sorted(spec.files) or len(fix.parts) > self.split_limit(key):
+            raise ValueError("The lead's fix did not cover the same files")
+        added = []
+        for i, part in enumerate(fix.parts):
+            values = spec.model_dump() | dict(prompt=part.prompt, files=part.files, title=part.title or spec.title)
+            # Each part starts from what the last reply already contained.
+            kept = row.rejected and Delivery(summary=row.rejected.summary, files={
+                name: row.rejected.files[name] for name in part.files if name in row.rejected.files})
+            if i:
+                new = next(k for n in range(2, 99) if (k := f"{key[:36]}-{n}") not in self.rows)
+                values["id"] = new
+                added.append(new)
+            fresh = Row(spec=Assignment.model_validate(values), repaired=True, kind=row.kind, rejected=kept,
+                        feedback=row.feedback, attempt=0 if i else row.attempt)
+            self.rows[values["id"]] = fresh
+        for other in self.rows.values():
+            if key in other.spec.needs:
+                other.spec.needs = [*other.spec.needs, *added]
+        Plan(tasks=[r.spec for r in self.rows.values()]).validate_contacts(self.peer_checks)
+        if self.used + self.remaining() > self.budget:
+            raise ValueError("Not enough attempts left for the lead's fix")
+        self.record("repaired", key, note=fix.note, parts=[key, *added])
 
     def peers(self) -> dict[str, Row]:
         return {k: row for k, row in self.rows.items() if self.peer_checks and not row.spec.needs}
@@ -153,17 +234,18 @@ class Run(RunOptions):
                     row.state = "done"
                     row.result = Delivery(summary=row.draft.summary, files=row.draft.files)
         exchanges = [k for k, row in self.rows.items() if row.state == "resume" or
-                     (row.state == "asking" and self.rows[row.spec.ask].state == "done")]
+                     row.state == "repair" or (row.state == "asking" and self.rows[row.spec.ask].state == "done")]
         return checks + exchanges + [k for k, row in self.rows.items() if row.state == "pending"
                          and all(self.rows[d].state == "done" for d in row.spec.needs)]
 
     def remaining(self):
         """Minimum future reservations to complete the current plan, including review."""
         peers = self.peers()
-        required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
+        required = 1 + sum({"pending": 1, "failed": 1, "repair": 2, "repairing": 1}.get(row.state, 0)
+                           for row in self.rows.values())
         for row in self.rows.values():
             if row.spec.ask:
-                required += {"pending": 2, "running": 2, "asking": 2, "answering": 1, "resume": 1}.get(row.state, 0)
+                required += {"pending": 2, "running": 2, "asking": 2, "answering": 1, "resume": 1, "repair": 2, "repairing": 2}.get(row.state, 0)
         if len(peers) > 1:
             required += sum(r.state not in {"done", "checking"} for r in peers.values())
         return required
@@ -178,13 +260,31 @@ class Run(RunOptions):
             raise Conflict("Cancelled swarm")
         if change.action == "cancel" and self.state == "done":
             raise Conflict("This swarm already finished. Its accepted result stays available.")
-        self.revision += 1
-        feedback, self.summary = self.summary, ""
         key = change.target
+        failed = {k for k, row in self.rows.items() if row.state == "failed"} | set(self.failed_assignments)
+        if change.action == "retry" and self.state == "blocked" and not change.prompt:
+            targets = {key} if key else failed
+            if any(self.rows[k].kind in CONTENT or k in self.failed_assignments for k in targets & failed):
+                raise Conflict("Trying again with the same instructions will not help. Add a note that says what to change.")
+        if change.action == "accept":
+            if self.state != "blocked" or not self.rows or any(row.state != "done" for row in self.rows.values()):
+                raise Conflict("Only a finished draft that the reviewer sent back can be accepted as it is")
+            self.revision += 1
+            self.state, self.accepted_by, self.problem = "done", "operator", {}
+            self.failed_assignments = []
+            self.record("accepted")
+            return set()
+        if change.action == "extend":
+            return self.extend(change.budget)
+        if change.budget and change.budget > self.budget:
+            self.budget = change.budget  # the operator allowed more attempts along with this change
+        self.revision += 1
+        self.problem, self.redone, self.accepted_by = {}, False, ""
+        feedback, self.summary, self.verdict = self.summary, "", ""
         if change.action == "cancel":
             self.state = "cancelled"
             for row in self.rows.values():
-                if row.state in BUSY or row.state in {"pending", "waiting", "asking", "resume"}:
+                if row.state in BUSY or row.state in {"pending", "waiting", "asking", "resume", "repair"}:
                     row.state = "cancelled"
             self.record("cancelled")
             return {PLAN, REVIEW, *self.rows}
@@ -205,28 +305,73 @@ class Run(RunOptions):
             if self.state != "blocked":
                 raise Conflict("Only blocked runs need retry")
             if self.rows and all(row.state == "done" for row in self.rows.values()) and not self.failed_assignments:
-                raise Conflict("Use Review again to recheck unchanged results")
+                raise Conflict("Choose the part to change, or check the unchanged results again")
+            if change.prompt:
+                for k in failed & self.rows.keys():
+                    self.direct(k, change.prompt)
         elif key not in self.rows:
             raise Conflict("Select an assignment")
         elif change.action == "replace":
             if not change.task or change.task.id != key:
                 raise Conflict("Keep the assignment ID when editing its specification")
-            self.rows[key].spec = change.task
+            row = self.rows[key]
+            # The old attempt answered a different assignment. Its error and reply no longer apply.
+            row.spec, row.error, row.rejected = change.task, "", None
         elif change.action == "steer":
             if not change.prompt:
                 raise Conflict("Give the worker an instruction")
-            spec = self.rows[key].spec
-            self.rows[key].spec = Assignment.model_validate({
-                **spec.model_dump(), "prompt": spec.prompt + "\nOperator update: " + change.prompt,
-            })
+            self.direct(key, change.prompt)
+        elif change.action == "retry" and change.prompt:
+            self.direct(key, change.prompt)
         elif change.action == "remove":
             del self.rows[key]
         if self.rows or change.action == "remove":
             Plan(tasks=[row.spec for row in self.rows.values()]).validate_contacts(self.peer_checks)
         affected = {key} if key else {k for k, row in self.rows.items() if row.state == "failed"}
-        rejected = set(self.failed_assignments)
         if change.action == "retry" and not key:
-            affected.update(rejected)
+            affected.update(self.failed_assignments)
+        affected = self.redo(affected, feedback, prior_peers)
+        self.record(change.action, key or "", **({"note": change.prompt} if change.prompt else {}))
+        return affected | {REVIEW}
+
+    def direct(self, key, note):
+        spec = self.rows[key].spec
+        self.rows[key].spec = Assignment.model_validate({
+            **spec.model_dump(), "prompt": spec.prompt + "\nOperator update: " + note,
+        })
+        self.record("directed", key, note=note)
+
+    def extend(self, budget) -> set[str]:
+        """Allow more attempts and continue where the run stopped. Finished work stays."""
+        if self.state != "blocked" or self.problem.get("kind") != "attempts":
+            raise Conflict("This swarm has not run out of attempts")
+        if not budget or budget <= self.budget:
+            raise Conflict(f"Allow more than {self.budget} attempts")
+        self.revision += 1
+        self.budget, self.problem = budget, {}
+        self.record("extended", budget=budget)
+        peers = self.peers()
+        for key, row in self.rows.items():
+            if row.state != "failed" or row.spec.delegate:
+                continue  # external work needs its own confirmed retry
+            if row.kind not in CONTENT:
+                row.reset(independent=key in peers)
+                continue
+            # Continue the correction or repair that the limit interrupted.
+            repair = row.correcting and not row.repaired
+            row.state, row.feedback, row.error, row.correcting = "repair" if repair else "pending", row.error, "", True
+        affected = set()
+        if self.failed_assignments:
+            self.redone = True
+            affected = self.redo(set(self.failed_assignments), self.summary, self.peers())
+        self.state = "running"
+        if self.used + (self.remaining() if self.rows else 3) > self.budget:
+            raise Conflict(f"Allow at least {self.used + (self.remaining() if self.rows else 3)} attempts to finish")
+        return affected | {REVIEW}
+
+    def redo(self, affected: set[str], feedback: str, prior_peers) -> set[str]:
+        """Reset assignments and everything built on them. Returns the work to revoke."""
+        rejected = set(self.failed_assignments)
         self.failed_assignments = []
         peers = self.peers()
         preserved = set()
@@ -245,8 +390,7 @@ class Run(RunOptions):
         if self.used + (self.remaining() if self.rows else 3) > self.budget:
             raise Conflict("Insufficient dispatches left for this edit and review. Start a new swarm.")
         self.state = "running"
-        self.record(change.action, key or "")
-        return affected | {REVIEW}
+        return affected
 
 
 def room_message(author, target, text):
@@ -268,6 +412,8 @@ def worker_input(run: Run, key: str):
     data = dict(goal=run.goal, assignment=task.model_dump(), feedback=row.feedback,
                 prerequisites={k: run.rows[k].result.model_dump() for k in task.needs},
                 previous=row.previous.model_dump() if row.previous else None, output_template=template)
+    if row.rejected and row.state != "answering":
+        data["rejected_reply"] = row.rejected.model_dump()
     if row.state == "answering":
         recipient = run.rows[task.ask]
         return dict(goal=run.goal, assignment=recipient.spec.model_dump(), previous=recipient.result.model_dump(),
@@ -287,6 +433,13 @@ def worker_input(run: Run, key: str):
     return data, Delivery
 
 
+def kept_reply(result):
+    """The worker's own refused reply, unless it is too big to be worth sending back."""
+    if isinstance(result, Delivery) and result.size <= 2 * FILE_LIMIT:
+        return Delivery(summary=result.summary, files=result.files)
+    return None
+
+
 async def dispatch(run: Run, key: str, external):
     """Run every phase through the same ledger, tool fence and usage accounting."""
     if key == PLAN:
@@ -294,6 +447,8 @@ async def dispatch(run: Run, key: str, external):
         if run.peer_checks:
             limit = max(1, limit // 2)
         data, contract = dict(goal=run.goal, max_tasks=limit), Plan
+        if run.plan_error:
+            data["validation_error"] = run.plan_error
         role, label = "swarm-planner", "plan"
     elif key == REVIEW:
         data = dict(goal=run.goal, review_instructions=run.review_instructions, assignments=[
@@ -305,13 +460,20 @@ async def dispatch(run: Run, key: str, external):
         if run.review_error:
             data["validation_error"] = run.review_error
         contract, role, label = Verdict, "swarm-reviewer", "review"
+    elif run.rows[key].state == "repairing":
+        row = run.rows[key]
+        data = dict(goal=run.goal, assignment=row.spec.model_dump(), problem=row.feedback, max_parts=run.split_limit(key),
+                    last_sizes={name: len(body) for name, body in row.rejected.files.items()} if row.rejected else {},
+                    other_assignments=[r.spec.model_dump(include={"id", "title", "prompt", "files", "needs"})
+                                       for k, r in run.rows.items() if k != key])
+        contract, role, label = Repair, "swarm-repair", f"{key} / repair"
     else:
         data, contract = worker_input(run, key)
         row = run.rows[key]
         phase = PHASES[row.state]
         role, label = "swarm-worker", f"{key} / {phase} {row.attempt}"
     model = run.worker_model
-    if key in (PLAN, REVIEW):
+    if key in (PLAN, REVIEW) or contract is Repair:
         model = run.lead_model or model_field_primary(getattr(sdk.config(), "model_name", ""))
     with sdk.run_scope(run_id=run.id, session_id=run.id), sdk.llm_priority("bulk"):
         if key in run.rows and run.rows[key].spec.delegate:
@@ -321,26 +483,30 @@ async def dispatch(run: Run, key: str, external):
                 role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
                 extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
             )
+    result = None
     try:
         result = decode(text, contract)
         if isinstance(result, Delivery):
             result.check(run.rows[key].spec)
+        if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
+            raise ValueError("Only the operator can authorize a room or delegate. Leave out ask and delegate.")
+        if isinstance(result, Verdict):
+            if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
+                raise ValueError(f"failed_assignments must be empty when accepted, or use only these IDs: {list(run.rows)}")
+            if not result.accepted and not result.failed_assignments:
+                result.failed_assignments = list(run.rows)
     except ValueError as exc:
-        if key in run.rows and not run.rows[key].spec.delegate:
-            raise InvalidReply(f"Invalid {key} response at {error_message(exc)[:240]}") from exc
-        raise
-    if isinstance(result, Plan) and any(t.ask or t.delegate for t in result.tasks):
-        raise ValueError("Only the operator can authorize a room or delegate")
+        if key in run.rows and run.rows[key].spec.delegate:
+            raise
+        kind = getattr(exc, "kind", "unreadable")
+        problem = str(exc) if result is not None else f"The reply was not in the expected format ({error_message(exc)[:200]})"
+        raise InvalidReply(problem[:600], kind, kept_reply(result)) from exc
+    # An unauthorized recipient is a refusal, not a format error to correct.
     if isinstance(result, QuestionDraft) and result.question:
         address, question = parse_mention(result.question) or ("", "")
         if address != run.rows[key].spec.ask or not question:
             raise ValueError("Question must address the authorized recipient")
         result.question = question
-    if isinstance(result, Verdict):
-        if set(result.failed_assignments) - run.rows.keys() or (result.accepted and result.failed_assignments):
-            raise ValueError("Review returned inconsistent assignment IDs")
-        if not result.accepted and not result.failed_assignments:
-            result.failed_assignments = list(run.rows)
     return result
 
 
@@ -577,7 +743,7 @@ class Swarms:
         if run := self.runs.get(run_id):
             result.update(id=run.id, revision=run.revision, state=run.state,
                           tasks={k: dict(needs=row.spec.needs, state=row.state) for k, row in run.rows.items()},
-                          attempts=[dict(e) for e in run.events if "task_id" in e])
+                          attempts=[{k: v for k, v in e.items() if k not in {"error", "kind"}} for e in run.events if "task_id" in e])
         return result
 
     def work(self):
@@ -589,7 +755,7 @@ class Swarms:
         """Reserve only eligible work, then commit before launching or revoking calls."""
         run.revoke(revoked, "cancelled" if run.state == "cancelled" else "superseded")
         launch = []
-        if run.state != "cancelled":
+        if run.state not in {"cancelled", "done"}:  # an accepted draft is already done
             run.state = "running"
             busy = sum(row.state in BUSY for row in run.rows.values())
             ready = run.ready()
@@ -601,15 +767,21 @@ class Swarms:
                 launch = ready[:max(0, run.concurrency - busy)]
             launch = launch[:run.budget - run.used]
             if not launch and not busy:
-                run.state = "blocked"
-                failed = [f"{key}: {row.error}" for key, row in run.rows.items() if row.error]
-                run.summary = "Dispatch budget exhausted" if run.used >= run.budget else "\n".join(failed)
-                run.record("blocked")
+                failed = {key: row for key, row in run.rows.items() if row.error}
+                run.summary = "\n".join(f"{run.name(key)}: {row.error}" for key, row in failed.items())
+                # A run can also stop with attempts left over but too few to repair, redo and review.
+                if run.used >= run.budget or any(row.kind in CONTENT and not row.repaired for row in failed.values()
+                                                 if not row.spec.delegate and run.used + run.remaining() + 1 > run.budget):
+                    run.summary = "\n".join(filter(None, ["Out of attempts", run.summary]))
+                    run.block("attempts", failed, "The swarm used the attempts it was allowed.")
+                else:
+                    content = any(row.kind in CONTENT for row in failed.values())
+                    run.block("direction" if content else "temporary", failed, run.summary)
         for key in launch:
             if row := run.rows.get(key):
-                row.state = {"waiting": "checking", "asking": "answering", "resume": "revising"}.get(row.state, "running")
+                row.state = START[row.state]
                 row.started, row.ended = time.time(), None
-                row.attempt += 1
+                row.attempt += row.state != "repairing"
             run.used += 1
             phase = PHASES[row.state] if row else key[1:]
             run.record("checking" if phase == "check" else "started", key,
@@ -627,7 +799,8 @@ class Swarms:
 
     async def _call(self, snapshot: Run, key: str):
         slot = snapshot.id, key
-        error = ""
+        error = kind = ""
+        value = reply = None
         invalid = timed_out = False
 
         async def external(prompt):
@@ -659,14 +832,16 @@ class Swarms:
         except asyncio.CancelledError:
             return
         except InvalidReply as exc:
-            invalid, error = True, str(exc)
+            invalid, error, kind, reply = True, str(exc), exc.kind, exc.reply
         except ValidationError as exc:
-            invalid = key == REVIEW
+            invalid = key in (PLAN, REVIEW)
             error = f"Invalid {key} response at {error_message(exc)[:240]}"
         except (ValueError, TimeoutError) as exc:
             timed_out = isinstance(exc, TimeoutError)
+            kind = "timeout" if timed_out else "setup"
             error = str(exc)[:300] or "Model request timed out"
         except Exception as exc:
+            kind = "model"
             error = f"{type(exc).__name__} during dispatch. Check background execution, model access and server logs."
             log.warning("Swarm %s task %s failed (%s)", snapshot.id, key, type(exc).__name__)
         if self.jobs.get(slot) is not asyncio.current_task():
@@ -674,40 +849,91 @@ class Swarms:
         del self.jobs[slot]
         # Disjoint work can commit across changes. Always merge into the latest revision.
         run = self.runs[snapshot.id].model_copy(deep=True)
+        if isinstance(value, Delivery) and key in run.rows:
+            # Siblings may have finished since this call started.
+            work = [r.result or r.draft for k, r in run.rows.items() if k != key]
+            others = sum(w.size for w in work if w)
+            if value.size + others > RUN_LIMIT:
+                kind, error = "too_long", str(too_long(value.size, max(1, RUN_LIMIT - others)))
+                invalid, reply = not run.rows[key].spec.delegate, kept_reply(value)
         if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
-            error = "Plan exceeds dispatch budget. Start a new swarm with a larger budget."
+            kind, error = "attempts", "The plan needs more attempts than this swarm is allowed."
         run.attempt(key)["state"] = "failed" if error else "finished"
+        if error:
+            # A retry clears the row. Keep why this attempt failed.
+            run.attempt(key).update(error=error, kind=kind)
         run.record("failed" if error else "finished", key)
-        # Parent receipts are immutable and cannot use Review again. Repair
-        # one malformed envelope here. Never retry an actual rejection.
-        if key == REVIEW and invalid and run.owner and not run.review_error and run.used < run.budget:
-            run.review_error = error
+        # A malformed plan or review gets one more try with the validation error.
+        slot_error = {PLAN: "plan_error", REVIEW: "review_error"}.get(key)
+        if slot_error and invalid and not getattr(run, slot_error) and run.used < run.budget:
+            setattr(run, slot_error, error)
             run.record("correcting", key)
             self._pump(run)
             return
-        if error and key in (PLAN, REVIEW):
-            run.state, run.summary = "blocked", error
+        if error and slot_error:
+            setattr(run, slot_error, "")
+            run.summary = error
+            run.block("attempts" if kind == "attempts" or run.used >= run.budget else "temporary" if key == REVIEW else "planning", [], error)
             self._save(run)
             return
         if key == PLAN:
+            run.plan_error = ""
             run.install(value)
         elif key == REVIEW:
-            run.failed_assignments = value.failed_assignments
-            run.state, run.summary = ("done" if value.accepted else "blocked"), value.summary
-            run.attempt(key)["state"] = run.state
-            run.record(run.state)
+            run.review_error = ""
+            run.summary, run.verdict = value.summary, value.verdict
+            run.failed_assignments = [k for k in value.failed_assignments if k in run.rows]
+            run.attempt(key)["state"] = "done" if value.accepted else "blocked"
+            if value.accepted:
+                run.failed_assignments, run.state = [], "done"
+                run.record("done")
+            elif again := self._redo_once(run):
+                self._pump(*again)
+                return
+            else:
+                parts = run.failed_assignments
+                short = parts and not run.redone and not any(row.spec.delegate for row in run.rows.values())
+                run.block("attempts" if short else "direction", parts, run.verdict or run.summary[:400])
             self._save(run)
             return
+        elif isinstance(value, Repair) or run.rows[key].state == "repairing":
+            row = run.rows[key]
+            if error and not invalid:
+                # An outage says nothing about the work. Keep the reason it needs repair for the next attempt.
+                row.state, row.error, row.kind, row.ended = "failed", error, kind, time.time()
+                self._pump(run)
+                return
+            try:
+                if not isinstance(value, Repair):
+                    raise ValueError(error)
+                trial = run.model_copy(deep=True)
+                trial.repair(key, value)
+                run = trial
+            except ValueError as exc:
+                log.info("Swarm %s could not repair %s (%s)", run.id, key, exc)
+                row.state, row.error, row.repaired = "failed", row.feedback, True
         else:
             row = run.rows[key]
             row.ended = time.time()
             # Only a timeout leaves a result worth collecting. Any other failure must reach
             # the resend confirmation on the next retry, not the same dead handle.
             row.collect = run.attempt(key).get("peer_task_id", "") if timed_out else ""
+            if error:
+                row.kind = kind
+            if invalid:
+                row.rejected = reply or row.rejected
             if invalid and not row.correcting and run.used + run.remaining() < run.budget:
                 row.state, row.correcting = RESUME[row.state], True
                 row.feedback = (row.feedback + "\n" + error).strip()
-                run.record("correcting", key)
+                run.record("correcting", key, kind=kind)
+            elif invalid and row.state == "checking":
+                # The independent draft was already valid. Tell the reviewer it went unchecked.
+                row.state, row.result = "done", Delivery(summary=row.draft.summary, files=row.draft.files)
+                row.check_note = "No peer check. The worker could not return a valid checked version."
+                row.feedback, row.kind, row.rejected = "", "", None
+            elif invalid and row.state == "running" and not row.repaired and run.used + run.remaining() + 2 <= run.budget:
+                row.state, row.feedback = "repair", error
+                run.record("repairing", key, kind=kind)
             elif error:
                 row.state, row.error = "failed", error
             elif isinstance(value, QuestionDraft) and value.question:
@@ -715,23 +941,37 @@ class Swarms:
                 row.message_id, row.question = run.attempt(key)["task_id"], value.question
                 row.state = "asking"
                 # The recipient answers next. Its input and its one correction are its own.
-                row.feedback, row.correcting = "", False
+                row.feedback, row.correcting, row.kind, row.rejected = "", False, "", None
                 run.record("asked", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Answer):
                 row.reply, row.state = value.answer, "resume"
-                row.feedback, row.correcting = "", False
+                row.feedback, row.correcting, row.kind, row.rejected = "", False, "", None
                 run.record("answered", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Draft):
                 row.state, row.draft = "waiting", value
-                row.previous, row.feedback = None, ""
+                row.previous, row.feedback, row.kind, row.rejected = None, "", "", None
                 if value.finding:
                     run.record("shared", key)
             else:
                 row.state, row.result = "done", Delivery(summary=value.summary, files=value.files)
-                row.previous, row.feedback = None, ""
+                row.previous, row.feedback, row.kind, row.rejected = None, "", "", None
                 if isinstance(value, Checked):
                     row.check_note = value.check_note
         self._pump(run)
+
+    def _redo_once(self, run):
+        """The reviewer's first rejection goes straight back to the named workers."""
+        parts = set(run.failed_assignments)
+        if not parts or run.redone or any(run.rows[k].spec.delegate for k in run.rows):
+            return None
+        trial = run.model_copy(deep=True)
+        trial.redone = True
+        try:
+            revoked = trial.redo(parts, trial.summary, trial.peers())
+        except Conflict:
+            return None  # not enough attempts left
+        trial.record("redoing", parts=sorted(parts), note=trial.verdict or trial.summary[:400])
+        return trial, revoked | {REVIEW}
 
     async def publish(self, run_id: str, revision: int):
         """One local artifact version per accepted revision, even on concurrent requests."""
@@ -768,17 +1008,21 @@ class Swarms:
         self._save(latest)
         return latest.artifacts[run.revision]
 
-    def archive(self, run_id: str, revision: int | None = None) -> bytes:
+    def archive(self, run_id: str, revision: int | None = None, *, unreviewed: bool = False) -> bytes:
         run = self.runs[run_id]
         if revision is not None and revision != run.revision:
             raise Conflict("Refresh before downloading another revision")
-        if run.state != "done":
+        if run.state != "done" and not unreviewed:
             raise Conflict("Only accepted results can be downloaded")
+        finished = {k: work for k, row in run.rows.items() if (work := row.result or row.draft)}
+        if not finished:
+            raise Conflict("No worker has finished yet")
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-            for row in run.rows.values():
-                for name, text in row.result.files.items():
+            for work in finished.values():
+                for name, text in work.files.items():
                     bundle.writestr(name, text)
             if not bundle.namelist():
-                bundle.writestr("answer.md", run.summary)
+                answers = "\n\n".join(f"## {run.name(k)}\n\n{work.summary}" for k, work in finished.items())
+                bundle.writestr("answer.md", run.summary if run.state == "done" and not run.accepted_by else answers)
         return stream.getvalue()

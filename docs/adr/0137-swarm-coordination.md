@@ -30,6 +30,16 @@ coordinator owns dependencies, evidence exchange, validity and integration.
 | Inspection | Org Chart owns fleet topology and live handoffs. Run Inspector owns execution details. Work owns the entry point. Scope run-specific controls to the operator. |
 | Output | Verify the current revision before release. Keep old downloads immutable. Migrate large outputs to versioned artifacts with the same access rules. |
 
+### Recovery
+
+A swarm repairs itself while it still has something different to try. It
+stops when it needs a person. No control repeats the same work with the same
+input. Rejected output goes back to its worker, then to the lead, which can
+rewrite or split the assignment. A rejected review is redone once. Transport
+failures can be retried unchanged because their cause can clear. External work
+is never repeated without confirmation. All repairs share the run's budget.
+See [automatic repair](/reference/swarms#automatic-repair).
+
 ### Lifecycle and final delivery
 
 Settings reloads keep the same coordinator for the instance. A stop releases
