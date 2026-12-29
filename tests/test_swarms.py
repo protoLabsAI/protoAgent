@@ -53,6 +53,7 @@ async def swarm(tmp_path, monkeypatch):
         reg = PluginRegistry("swarms", tmp_path)
         swarms.register(reg)
         h.execute = reg.services["swarms.execute"]
+        h.topology = reg.services["swarms.topology"]
         h.work = reg.work_providers["swarms:swarms"]
         app = FastAPI()
         for route in reg.routers:
@@ -321,3 +322,17 @@ async def test_silent_peers_do_not_spend_a_check_or_start_chat_jobs(swarm):
     run = await swarm.wait("done")
     assert run["used"] == 4
     assert not swarm.manager.store.list()
+
+
+async def test_topology_is_private_and_joins_only_the_selected_run(swarm):
+    h = swarm
+    await h.start(tasks=[task("first")])
+    first = await h.wait("done")
+    await h.start(tasks=[task("second"), task("third", needs=["second"])])
+    run = await h.wait("done")
+    chart = h.topology(run["id"])
+    assert set(chart.pop("runs")) == {first["id"], run["id"]}
+    assert chart["tasks"]["third"]["needs"] == ["second"]
+    assert [e["target"] for e in chart["attempts"]] == ["second", "third", "@review"]
+    assert len({e["task_id"] for e in chart["attempts"]}) == 3
+    assert first["id"] not in str(chart) and "Create second" not in str(chart)

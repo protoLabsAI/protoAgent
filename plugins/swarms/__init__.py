@@ -115,6 +115,7 @@ def _api(service):
 def register(registry):
     service = Swarms(sdk.plugin_store(plugin_id=registry.plugin_id))
     registry.register_service("execute", service.execute, description="Run a swarm for one task and await its reviewed delivery.")
+    registry.register_service("topology", service.topology, description="Inspect swarm dependencies and attempt IDs.")
     registry.register_surface(service.start, stop=service.stop, name="swarms")
     for role, prompt, description in (
         ("swarm-worker", WORKER, "Produce an assigned swarm deliverable."),

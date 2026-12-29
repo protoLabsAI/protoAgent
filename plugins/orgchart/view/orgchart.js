@@ -179,7 +179,67 @@ function withLanded(n) {
   return w === n.work ? n : { ...n, work: w };
 }
 
+// A run projects its current plan onto the same layout and drawer. Keep fleet caches
+// untouched so a peer's identically named role can never join an assignment.
+let scope = null, scopeFetch = 0;
+async function loadScope() {
+  const select = $("swarm"), id = select.value, request = ++scopeFetch;
+  const plan = await api("/api/plugins/orgchart/swarms?run_id=" + encodeURIComponent(id));
+  const trace = plan.id ? await api("/api/runs/" + encodeURIComponent(plan.id)) : {};
+  if (request !== scopeFetch) return;
+  if (JSON.stringify(plan.runs) !== select.dataset.ids) {
+    select.dataset.ids = JSON.stringify(plan.runs);
+    select.replaceChildren(new Option("Fleet", ""), ...plan.runs.map(k => new Option(k, k)));
+    select.value = plan.id || "";
+  }
+  select.hidden = !plan.runs.length;
+  scope = null;
+  if (plan.id) {
+    const ledger = new Map([...trace.live || [], ...trace.edges || []].map(e => [e.task_id, e]));
+    const rows = plan.attempts.map(a => {
+      const edge = ledger.get(a.task_id);
+      return { edge_id: a.task_id, run_id: id, at: edge?.at || new Date(a.at * 1000).toISOString(),
+        started_at: edge?.started_at || a.at, to_name: a.target, to_kind: "subagent",
+        duration_ms: edge?.duration_ms, cost_usd: edge?.cost_usd,
+        outcome: a.state === "finished" || a.state === "done" ? "ok" : a.state,
+        what: a.target + " · r" + a.revision + " · " + a.phase + " · " + a.state };
+    }).reverse();
+    scope = { ...plan, rows };
+  }
+  for (const key of ["mode", "filters"]) $(key).style.display = scope ? "none" : "";
+}
+$("swarm").addEventListener("change", async () => {
+  closeDrawer();
+  CAM.user = false;
+  try { await loadScope(); render(); renderFeed(); showError(""); }
+  catch (err) { $("swarm").value = scope?.id || ""; showError(err.message); }
+});
+
+function swarmGraph() {
+  const nodes = new Map(), edges = new Map(), index = new Map(), flows = [];
+  const id = key => scope.id + ":" + key;
+  nodes.set(SELF, { id: SELF, name: scope.id, kind: "self", state: scope.state });
+  const tasks = new Map(Object.entries(scope.tasks));
+  for (const row of scope.rows) {
+    if (!tasks.has(row.to_name)) tasks.set(row.to_name, {
+      state: row.to_name.startsWith("@") ? row.outcome : "removed", needs: []
+    });
+  }
+  for (const [name, task] of tasks) {
+    const to = id(name);
+    const node = { id: to, kind: "subagent", name, state: task.state, owner: SELF };
+    nodes.set(to, node);
+    index.set(nodeKey(node.kind, name), node);
+    for (const from of task.needs.length ? task.needs.map(id) : [SELF])
+      edges.set(from + ">" + to, { from, to, kind: "task" });
+    const r = scope.rows.find(a => a.to_name === name && a.outcome === "running");
+    if (r) flows.push({ from: SELF, to, edge: { ...r, id: r.edge_id, status: "running" } });
+  }
+  return { nodes, edges, flows, index };
+}
+
 function buildGraph() {
+  if (scope) return swarmGraph();
   const nodes = new Map(), edges = new Map(), index = new Map();
   for (const n of TOPO?.nodes || []) {
     if (n.kind !== "self" && HIDDEN.has(n.kind)) continue;
@@ -250,6 +310,7 @@ function treeParents(g) {
  *  into or out of a dropped node go too. Mutates `g`; runs before `fold()`, so folding and
  *  the kind-filter chips still combine on top. */
 function activeFilter(g) {
+  if (scope) return;
   const parent = treeParents(g);
   const keep = new Set();
   // Walk a kept node up to self, marking each ancestor the spanning tree knows.
@@ -275,6 +336,7 @@ const PLURAL = { coder: ["coder", "coders"], subagent: ["subagent", "subagents"]
  *  unfolded it. A leaf that is working, just finished, or selected stays out of the fold —
  *  the chart's job is to show work, so work is never hidden. Mutates `g`. */
 function fold(g) {
+  if (scope) return g;
   g.folded = new Map();   // folded leaf id → its chip id
   // Active already dropped every idle node; what's left is all work, and a chip would
   // only tuck away delegates that finished minutes ago (or tuck nothing at all).
@@ -427,6 +489,7 @@ function stateClass(n, busy) {
 }
 
 function workLine(n) {
+  if (n.state) return n.state;
   const w = n.work;
   if (!w || !w.dispatches) {
     if (n.kind === "self") return clip(n.role || "orchestrator", 30);
@@ -457,7 +520,7 @@ function paintNode(h, n, busyEdges) {
   if (n.kind === "fold") return paintFold(h, n);
   const busy = busyEdges.length > 0;
   const lead = busyEdges[0];
-  const sig = JSON.stringify([n.name, n.kind, n.up, n.work, busy, lead && doingLine(lead), busyEdges.length, SEL === n.id]);
+  const sig = JSON.stringify([n.name, n.kind, n.state, n.up, n.work, busy, lead && doingLine(lead), busyEdges.length, SEL === n.id]);
   const keep = [...h.g.classList].filter((c) => c === "entering" || c.startsWith("landed-"));
   h.g.setAttribute("class", [...stateClass(n, busy), ...keep].join(" "));
   h.g.setAttribute("aria-label", `${n.name}, ${TAG[n.kind] || n.kind}${busy ? ", working" : ""}`);
@@ -762,6 +825,10 @@ function frame(t) {
 
 // ── header stats + filters ──────────────────────────────────────────────────────────
 function renderStats() {
+  if (scope) {
+    $("stats").textContent = "r" + scope.revision + " · " + scope.state + " · " + scope.rows.length + " attempts";
+    return;
+  }
   const nodes = (TOPO?.nodes || []).filter((n) => n.kind !== "self");
   const running = [...LIVE.values()].filter((e) => e.status === "running").length;
   const today = RECENT.filter((r) => Date.parse(r.at) > Date.now() - 86400e3);
@@ -839,6 +906,8 @@ function nodeName(id) {
   return n ? n.name : "";
 }
 function feedItems() {
+  if (scope) return scope.rows.map(r => ({ id: r.edge_id, from: scope.id, to: r.to_name, kind: r.to_kind,
+    status: r.outcome, what: r.what, start: r.started_at, at: r.at, ms: r.duration_ms }));
   const items = [];
   const liveIds = new Set();
   for (const e of LIVE.values()) {
@@ -964,6 +1033,7 @@ function targetHistory(owner, kind, name) {
   return HISTORY.get(key).rows;
 }
 function historyFor(n) {
+  if (scope) return scope.rows.filter(r => n.id === SELF || r.to_name === n.name);
   const kind = LEDGER_KIND[n.kind];
   if (n.kind === "self") return RECENT.slice(0, 20);
   const owner = ownerOf(n);
@@ -986,7 +1056,7 @@ function renderDrawer() {
   const handedOut = GRAPH.flows.filter((f) => f.from === n.id && f.edge.status === "running").map((f) => f.edge);
   const busy = [...runningOn(n.id, GRAPH.flows), ...handedOut.filter((e) => !runningOn(n.id, GRAPH.flows).includes(e))];
   const hist = historyFor(n);
-  const sig = JSON.stringify([n, busy.map((e) => [e.id, e.progress, e.status]), hist && hist.map((r) => r.edge_id), RECENT.length]);
+  const sig = JSON.stringify([n, busy.map((e) => [e.id, e.progress, e.status]), hist && hist.map((r) => [r.edge_id, r.outcome, r.duration_ms]), RECENT.length]);
   if (sig === DRAWER_SIG) return tickDrawer();
   DRAWER_SIG = sig;
   const body = $("d-body");
@@ -995,8 +1065,8 @@ function renderDrawer() {
   $("d-name").textContent = n.name;
   const ring = $("d-ring");
   ring.className = "d-ring" + (busy.length ? " busy" : n.up === true ? " up" : n.up === false ? " down" : "");
-  const statusWord = busy.length ? (handedOut.length && busy.length === handedOut.length ? `${busy.length} delegation${busy.length > 1 ? "s" : ""} in flight` : "Working")
-    : n.kind === "self" ? "This agent" : n.up === false ? "Down" : n.up === true ? "Idle · up" : "Idle";
+  const statusWord = n.state || (busy.length ? (handedOut.length && busy.length === handedOut.length ? `${busy.length} delegation${busy.length > 1 ? "s" : ""} in flight` : "Working")
+    : n.kind === "self" ? "This agent" : n.up === false ? "Down" : n.up === true ? "Idle · up" : "Idle");
   $("d-sub").textContent = [TAG[n.kind], statusWord].filter(Boolean).join(" · ");
 
   const sec = [];
@@ -1021,7 +1091,7 @@ function renderDrawer() {
     hist == null ? `<p class="quiet">Loading…</p>`
     : hist.length ? `<ul class="hist">${hist.map((r) => histRow(r, owner === SELF)).join("")}</ul>`
     : `<p class="quiet">No delegations recorded${n.kind === "self" ? "" : " to " + esc(n.name)} yet.</p>`}</section>`);
-  sec.push(factsSection(n));
+  if (!scope) sec.push(factsSection(n));
   body.innerHTML = sec.join("");
   body.scrollTop = scroll;
 }
@@ -1216,7 +1286,7 @@ async function boot() {
   if (booted) return;
   booted = true;
   try {
-    await Promise.all([loadTopo(), loadLive(), loadRecent()]);
+    await Promise.all([loadTopo(), loadLive(), loadRecent(), loadScope()]);
     showError("");
   } catch (e) {
     showError("Couldn't load the org chart: " + e.message);
@@ -1233,9 +1303,9 @@ async function boot() {
     const busy = [...LIVE.values()].some((e) => e.status === "running");
     // Peers' work only arrives this way, so a fleet view polls briskly; a lone agent has
     // the bus and only needs this to catch a dropped frame.
-    if (Date.now() - last < (PEERS ? 2500 : busy ? 4000 : 12000)) return;
+    if (Date.now() - last < (scope || PEERS ? 2500 : busy ? 4000 : 12000)) return;
     last = Date.now();
-    try { await loadLive(); render(); renderFeed(); if (SEL) renderDrawer(); }
+    try { await Promise.all([loadLive(), loadScope()]); render(); renderFeed(); if (SEL) renderDrawer(); }
     catch { setLive("off"); }
   }, 1000);
   setInterval(async () => {

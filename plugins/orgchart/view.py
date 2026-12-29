@@ -51,6 +51,13 @@ def build_data_router(live_config):
 
     router = APIRouter()
 
+    @router.get("/swarms")
+    async def _swarms(run_id: str = "") -> dict:
+        from graph import sdk
+
+        topology_for = sdk.service("swarms.topology")
+        return topology_for(run_id) if topology_for else {"runs": []}
+
     @router.get("/topology")
     async def _topology(refresh: int = 0) -> dict:
         return await topology.get_topology(live_config() or {}, force=bool(refresh))

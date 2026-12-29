@@ -72,10 +72,18 @@ class Run(RunOptions):
     events: list[dict] = Field(default_factory=list)
     updated: float = Field(default_factory=time.time)
 
-    def record(self, action: str, target: str = ""):
+    def record(self, action: str, target: str = "", **details):
         self.updated = time.time()
-        self.events.append(dict(at=self.updated, revision=self.revision, action=action, target=target))
-        self.events = self.events[-160:]
+        self.events.append(dict(at=self.updated, revision=self.revision, action=action, target=target, **details))
+        self.events = self.events[-320:]
+
+    def attempt(self, key):
+        return next(e for e in reversed(self.events) if e["target"] == key and "task_id" in e)
+
+    def revoke(self, keys, state):
+        for event in self.events:
+            if event["target"] in keys and event.get("state") == "running":
+                event["state"] = state
 
     def brief(self):
         return dict(id=self.id, owner=self.owner, state=self.state, revision=self.revision, goal=self.goal[:160],
@@ -233,7 +241,7 @@ async def dispatch(run: Run, key: str):
     with sdk.run_scope(run_id=run.id, session_id=run.id), sdk.llm_priority("bulk"):
         text = await sdk.run_subagent(
             role, payload(**data), description=f"{run.id} / r{run.revision} / {label}", turn_model=model,
-            extra_tools=[], check_prompt_tools=False, session_id=run.id,
+            extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
         )
     result = decode(text, contract)
     if isinstance(result, Delivery):
@@ -278,6 +286,7 @@ class Swarms:
                             row.state = "waiting"
                         elif row.state == "running":
                             row.reset()
+                    run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
                     run.record("recovered")
                     self._pump(run)
             except (OSError, ValueError):
@@ -347,6 +356,15 @@ class Swarms:
         self._pump(run, revoked)
         return run
 
+    def topology(self, run_id=""):
+        """Expose only plan identity and attempt state. Timing and costs belong to the ledger."""
+        result = {"runs": [r.id for r in sorted(self.runs.values(), key=lambda r: -r.updated)]}
+        if run := self.runs.get(run_id):
+            result.update(id=run.id, revision=run.revision, state=run.state,
+                          tasks={k: dict(needs=row.spec.needs, state=row.state) for k, row in run.rows.items()},
+                          attempts=[dict(e) for e in run.events if "task_id" in e])
+        return result
+
     def work(self):
         # No contents from a private submission enter the host's shared working state.
         return [{"id": r.id, "title": "Swarm", "state": r.state, "hint": f"revision {r.revision}"}
@@ -354,6 +372,7 @@ class Swarms:
 
     def _pump(self, run: Run, revoked=()):
         """Reserve only eligible work, then commit before launching or revoking calls."""
+        run.revoke(revoked, "cancelled" if run.state == "cancelled" else "superseded")
         launch = []
         if run.state != "cancelled":
             run.state = "running"
@@ -377,7 +396,9 @@ class Swarms:
                 row.started, row.ended = time.time(), None
                 row.attempt += 1
             run.used += 1
-            run.record("checking" if row and row.state == "checking" else "started", key)
+            phase = ("check" if row.state == "checking" else "draft") if row else key[1:]
+            run.record("checking" if phase == "check" else "started", key,
+                       task_id=f"{run.id}:{run.used}", phase=phase, state="running")
         self._save(run)
         for key in revoked:
             if job := self.jobs.pop((run.id, key), None):
@@ -407,6 +428,7 @@ class Swarms:
         run = self.runs[snapshot.id].model_copy(deep=True)
         if key == PLAN and not error and value.dispatches(run.peer_checks) > run.budget - run.used:
             error = "Plan exceeds dispatch budget. Start a new swarm with a larger budget."
+        run.attempt(key)["state"] = "failed" if error else "finished"
         run.record("failed" if error else "finished", key)
         if error and key in (PLAN, REVIEW):
             run.state, run.summary = "blocked", error
@@ -416,6 +438,7 @@ class Swarms:
             run.install(value)
         elif key == REVIEW:
             run.state, run.summary = ("done" if value.accepted else "blocked"), value.summary
+            run.attempt(key)["state"] = run.state
             run.record(run.state)
             self._save(run)
             return
