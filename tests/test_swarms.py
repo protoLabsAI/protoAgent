@@ -979,6 +979,22 @@ async def test_repair_survives_a_restart(swarm):
     assert len(h.repairs) == 1 and "Smaller" in run["rows"]["big"]["spec"]["prompt"]
 
 
+async def test_long_commentary_is_shortened_and_never_costs_another_attempt(swarm):
+    h = swarm
+
+    async def respond(item):
+        return {"summary": "Seven", "finding": {"claim": "7", "evidence": "3 plus 4"}}
+
+    async def check(item):
+        return {"summary": "Seven", "check_note": "word " * 200}
+
+    h.respond, h.check = respond, check
+    await h.start(tasks=[task("a"), task("b")], peer_checks=True)
+    run = await h.wait("done")
+    note = run["rows"]["a"]["check_note"]
+    assert run["used"] == 5 and len(note) <= 400 and note.endswith("…")
+
+
 async def test_a_run_stopped_by_an_earlier_version_still_says_what_it_needs(swarm, tmp_path):
     h = swarm
     h.respond = oversized(h, 99)

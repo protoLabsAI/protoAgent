@@ -7,7 +7,7 @@ import re
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
 
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
@@ -15,7 +15,14 @@ Prose = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Model = Annotated[str, StringConstraints(strip_whitespace=True, max_length=180)]
 
 
-Title = Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)]
+
+
+def clip(limit: int):
+    """Shorten commentary instead of rejecting it. Paying for a whole new reply cannot be worth it."""
+    return BeforeValidator(lambda v: v.strip()[:limit - 1].rstrip() + "…" if isinstance(v, str) and len(v.strip()) > limit else v)
+
+
+Title = Annotated[str, clip(80), StringConstraints(strip_whitespace=True, max_length=80)]
 
 # One assignment's files, and everything the reviewer must read at once.
 FILE_LIMIT = 64_000
@@ -162,6 +169,7 @@ class Delivery(Contract):
 
 
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+Remark = Annotated[str, clip(400), StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 
 
 class QuestionDraft(Delivery):
@@ -182,7 +190,7 @@ class Draft(Delivery):
 
 
 class Checked(Delivery):
-    check_note: Note
+    check_note: Remark
 
 
 class RepairPart(Contract):
@@ -194,13 +202,13 @@ class RepairPart(Contract):
 class Repair(Contract):
     """The lead's fix for one assignment that failed twice. The host assigns ids and prerequisites."""
 
-    note: Note
+    note: Remark
     parts: list[RepairPart] = Field(min_length=1, max_length=3)
 
 
 class Verdict(Contract):
     accepted: bool = Field(strict=True)
-    verdict: Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)] = ""
+    verdict: Annotated[str, clip(400), StringConstraints(strip_whitespace=True, max_length=400)] = ""
     failed_assignments: list[Key] = Field(default_factory=list, max_length=12)
     summary: Prose
 

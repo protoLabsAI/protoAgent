@@ -202,7 +202,7 @@ function rowState(key) {
     case 'checking': return ['info', 'Working', 'Checking what other workers found', true];
     case 'answering': return ['info', 'Working', `Getting an answer from ${nameOf(s.ask)}`, true];
     case 'revising': return ['info', 'Working', 'Finishing with the answer it got', true];
-    case 'waiting': return ['info', 'Paused', 'Draft done. Waiting for the others to finish theirs.'];
+    case 'waiting': return ['info', 'Paused', run.state === 'blocked' ? 'Draft done and kept' : 'Draft done. Waiting for the others to finish theirs.'];
     case 'asking': return ['info', 'Paused', `Waiting to ask ${nameOf(s.ask)} a question`];
     case 'running': return ['info', 'Working', row.correcting && row.kind === 'too_long' ? 'Its files were too long. Shortening them.' :
       row.correcting ? `${REASONS[row.kind] || 'Its reply was rejected'}. Fixing it.` : row.repaired ? making + ' with new instructions from the lead' :
@@ -299,7 +299,8 @@ function blocked() {
   }
   if (kind === 'temporary') {
     if (!keys.length) return callout('error', "The review didn't finish", `<p>Every part is done, but the reviewer couldn't give a verdict. Nothing is lost.</p>${error}`, btn('Run the review again', 'review', 'primary') + btn(confirming === 'accept' ? 'Press again to accept it unreviewed' : 'Accept it without a review', 'accept'));
-    return callout('error', `${names(keys)} couldn't finish`, `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind] || 'Something went wrong'))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`,
+    return callout('error', `${names(keys)} couldn't finish`, keys.every(k => REASONS[run.rows[k].kind]) ? `<p>${esc([...new Set(keys.map(k => REASONS[run.rows[k].kind]))].join('. '))}. This is usually temporary, so the same work is worth another try.</p>${safe}${error}`
+      : `<p class="prose">${esc([...new Set(keys.map(k => run.rows[k].error))].join('\n'))}</p>${safe}`,
       btn('Try again', 'retry', 'primary'));
   }
   if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
