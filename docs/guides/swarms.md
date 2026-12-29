@@ -115,9 +115,8 @@ revision and attempt.
 
 ## Use one board task
 
-Enable Swarms on the [Project Manager](/guides/build-with-a-coding-agent)
-instance. You need a running Project Board loop with support for the
-`swarm` assignee. A configured delegate of that name takes precedence.
+You need a [Project Manager](/guides/build-with-a-coding-agent) instance with Swarms on, and a
+running Project Board loop with support for the `swarm` assignee. A configured delegate of that name takes precedence.
 
 1. Ask the PM to create one **task**, assign it to `swarm`, and mark it ready.
    For example, ask for the welcome pack above, with acceptance criteria that
