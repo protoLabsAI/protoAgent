@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-28
-- Implementation: The pilot results below came from an unmerged local prototype. The coordinator and board adapter follow in separate reviews.
+- Implementation: The pilot was an unmerged local prototype. The optional Swarms plugin in this stack is ready for review.
 - Related decisions: [Background execution](./0050-background-subagents-reactive-notifications.md),
   [result delivery](./0070-background-results-push-resume.md),
   [plugin services](./0116-local-first-data-analyst-duckdb-and-vega-lite-charts.md)
@@ -101,10 +101,9 @@ document and software tasks.
 
 ## Pilot record
 
-The local implementation covers steps 1 and 2. The console opens the existing
-Run Inspector and Org Chart sees each role. The chart still groups concurrent
-workers by role. The current Project Board adapter uses the default with peer
-checks off.
+The first pilot covered steps 1 and 2. It grouped concurrent workers by
+role. The [current run filter](/guides/swarms#trace-one-swarm) splits
+assignments by ID. The Project Board adapter uses independent drafts by default.
 
 On 2026-12-28, two Sonnet workers received different bus reservation counts.
 The reviewer produced the correct total of 25 free seats in both runs.
@@ -116,4 +115,62 @@ The reviewer produced the correct total of 25 free seats in both runs.
 
 This single comparison used the same inputs and models. Token budgets were
 unmatched and timing included one-second polling. It demonstrates that the
-exchange works and costs extra on a simple task. Step 3 remains open.
+exchange works and costs extra on a simple task.
+
+## Follow-up experiment
+
+**Step 3 remains open.** We matched generated-token ceilings. We still
+need to match total budgets including inputs and measure automatic
+planning on representative tasks.
+
+On 2026-12-28 we ran 76 synthetic Sonnet 4.6 trials after correcting the
+solo template. Solo and team drafts used the same worker role, dispatch,
+string contract and single corrective retry for invalid replies. The prompt
+asks for decimal digits in a JSON string. The run recorded 325 calls with
+complete usage. Each trial split 3,600 generated tokens across the maximum
+number of calls, including corrections. Every case supplied its plan.
+
+The table covers two repeats of seven cases with a concurrency limit of
+two and no transfer rule. The scorer compared the final validated string
+to the expected number. Rejections, malformed answers and wrong numbers
+counted as misses. Costs include misses.
+
+| Strategy | Exact answers | Calls | Input / output tokens | Mean seconds | Reported USD per exact answer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solo | 2/14 | 25 | 14,445 / 1,699 | 3.20 | 0.034410 |
+| Independent drafts and review | 14/14 | 51 | 28,073 / 2,364 | 3.99 | 0.008548 |
+| Prerequisites and review | 6/14 | 54 | 30,739 / 3,829 | 7.31 | 0.024942 |
+| Peer checks and review | 13/14 | 88 | 58,321 / 9,923 | 9.35 | 0.025032 |
+
+Three solo trials still failed validation. Seven prerequisite trials
+stopped at review. All independent and peer-check trials completed. Peer
+checks cost about 2.9 times as much per exact answer as independent drafts.
+The solo prompt asked directly for a total. Teams also requested subtotals
+and used a reviewer. The small sample measures that whole procedure.
+It cannot establish a general reasoning advantage or predict coding quality.
+
+For the four-part sum all three team strategies scored 6/6 combined at each
+width. One, two and four slots averaged 10.64, 6.40 and 7.77 seconds. Two
+groups ran concurrently, so load can affect timing. The transfer rule and
+its control both scored 5/8. No skill or training corpus was installed.
+
+The [evaluation instructions](https://github.com/protoLabsAI/protoAgent/blob/8f5723fab106a0b733887bb575af3dbd6883284a/evals/README.md#compare-swarm-strategies)
+link the original and corrected trial rows. The original comparison had a
+corrected solo arm but no automatic retries. Its aggregate scores were
+2/14 solo, 14/14 independent, 6/14 with prerequisites and 11/14 with peer
+checks. Changes in prompts and per-call limits prevent attributing the
+difference to retries alone.
+
+## Implementation boundaries and rollout
+
+**Keep independent drafts as the default.** Peer checks remain opt-in.
+[Artifact versions](/reference/swarms#local-artifacts) require an explicit
+save. The board owns task retries and verification. There is no second
+chat queue, separate activity ledger or automatic publication.
+
+Two opt-in experiments exist in the review branches. Their API references
+describe how to test those branches. [Targeted questions](/reference/swarms#targeted-questions)
+use a bounded exchange. [Named delegates](/reference/swarms#delegate-permissions-and-recovery)
+run only on standalone work, and a remote peer controls its own permissions.
+Neither experiment was measured here. The [epic rollout plan](https://github.com/protoLabsAI/protoAgent/issues/6100)
+holds both experiments out of the initial release pending evidence of a benefit.
