@@ -36,6 +36,8 @@ async def swarm(tmp_path, monkeypatch):
             h.review = data
             return json.dumps(dict(accepted=h.accepted, summary="Reviewed"))
         h.calls.append(data)
+        if "room" in data:
+            return json.dumps(await h.room(data))
         result = await h.check(data) if "peer_findings" in data else await h.respond(data["assignment"])
         return "[swarm-worker completed: item]\n\n" + json.dumps(result)
 
@@ -336,3 +338,47 @@ async def test_topology_is_private_and_joins_only_the_selected_run(swarm):
     assert [e["target"] for e in chart["attempts"]] == ["second", "third", "@review"]
     assert len({e["task_id"] for e in chart["attempts"]}) == 3
     assert first["id"] not in str(chart) and "Create second" not in str(chart)
+
+
+async def test_one_addressed_exchange_is_bounded_and_revised_with_its_source(swarm):
+    h = swarm
+
+    async def draft(item):
+        if item["id"] == "writer":
+            return dict(summary="Private draft", question="@source How many seats?")
+        return dict(summary=item["prompt"])
+
+    async def room(data):
+        if "answer" in data["output_template"]:
+            assert data["room"] == [["writer", "How many seats?"]]
+            assert "Private draft" not in str(data)
+            return dict(answer="25")
+        assert data["room"] == [["source", "25"]]
+        return dict(summary="25 seats")
+
+    h.respond, h.room = draft, room
+    await h.start(tasks=[task("writer", ask="source"), task("source")], budget=10)
+    run = await h.wait("done")
+    assert run["used"] == 5 and run["rows"]["writer"]["result"]["summary"] == "25 seats"
+    assert (await h.change("steer", target="source", prompt="Check again")).is_success
+    assert (await h.change("steer", target="source", prompt="Repeat")).status_code == 409
+    revised = await h.wait("done")
+    assert revised["used"] == 10
+    assert revised["rows"]["writer"]["message_id"] != run["rows"]["writer"]["message_id"]
+    await h.restart()
+    assert (await h.wait("done"))["used"] == 10
+
+
+async def test_only_explicit_room_addresses_can_wake_a_recipient(swarm):
+    h = swarm
+    h.plan = [task("first", ask="second"), task("second")]
+    await h.start()
+    assert "authorize" in (await h.wait("blocked"))["summary"]
+
+    async def draft(item):
+        return dict(summary="draft", **({"question": "@other hello"} if item["ask"] else {}))
+
+    h.respond = draft
+    await h.start(tasks=h.plan)
+    run = await h.wait("blocked")
+    assert run["used"] == 2 and "authorized" in run["rows"]["first"]["error"]

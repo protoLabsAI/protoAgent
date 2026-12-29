@@ -16,19 +16,24 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from langchain_core.messages import AIMessage
 from pydantic import BaseModel, Field, ValidationError
 
 from graph import sdk
 from graph.config import model_field_primary
+from graph.mention_op import catchup_caps, catchup_window
+from graph.mentions import parse_mention
 from graph.room_rounds import plan_round
 from infra.paths import atomic_write
 
-from .plan import Assignment, Change, Checked, Delivery, Draft, Plan, Request, RunOptions, Verdict, decode, error_message, payload
+from .plan import Answer, Assignment, Change, Checked, Delivery, Draft, Plan, QuestionDraft, Request, RunOptions, Verdict, decode, error_message, payload
 
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "reviewing"}
 PLAN, REVIEW = "@plan", "@review"
-BUSY = {"running", "checking"}
+RESUME = {"running": "pending", "checking": "waiting", "answering": "asking", "revising": "resume"}
+BUSY = set(RESUME)
+PHASES = {"checking": "check", "answering": "answer", "revising": "revise", "running": "draft"}
 
 
 class Conflict(ValueError):
@@ -40,6 +45,9 @@ class Row(BaseModel):
     state: str = "pending"
     result: Delivery | None = None
     draft: Draft | None = None
+    question: str = ""
+    reply: str = ""
+    message_id: str = ""
     check_note: str = ""
     previous: Delivery | None = None
     feedback: str = ""
@@ -56,6 +64,7 @@ class Row(BaseModel):
             self.previous = self.result or self.previous
             self.feedback = self.error or feedback or self.feedback
         self.draft, self.check_note = None, ""
+        self.question = self.reply = self.message_id = ""
         self.state, self.result, self.error = "pending", None, ""
         self.started = self.ended = None
 
@@ -118,7 +127,9 @@ class Run(RunOptions):
                     row = peers[k]
                     row.state = "done"
                     row.result = Delivery(summary=row.draft.summary, files=row.draft.files)
-        return checks + [k for k, row in self.rows.items() if row.state == "pending"
+        exchanges = [k for k, row in self.rows.items() if row.state == "resume" or
+                     (row.state == "asking" and self.rows[row.spec.ask].state == "done")]
+        return checks + exchanges + [k for k, row in self.rows.items() if row.state == "pending"
                          and all(self.rows[d].state == "done" for d in row.spec.needs)]
 
     def amend(self, change: Change) -> set[str]:
@@ -135,7 +146,7 @@ class Run(RunOptions):
         if change.action == "cancel":
             self.state = "cancelled"
             for row in self.rows.values():
-                if row.state in BUSY or row.state in {"pending", "waiting"}:
+                if row.state in BUSY or row.state in {"pending", "waiting", "asking", "resume"}:
                     row.state = "cancelled"
             self.record("cancelled")
             return {PLAN, REVIEW, *self.rows}
@@ -168,7 +179,7 @@ class Run(RunOptions):
         elif change.action == "remove":
             del self.rows[key]
         if self.rows or change.action == "remove":
-            Plan(tasks=[row.spec for row in self.rows.values()])
+            Plan(tasks=[row.spec for row in self.rows.values()]).dispatches(self.peer_checks)
         affected = {key} if key else {k for k, row in self.rows.items() if row.state == "failed"}
         peers = self.peers()
         preserved = set()
@@ -180,11 +191,14 @@ class Run(RunOptions):
                     row.state, row.result, row.check_note, row.error = "waiting", None, "", ""
                     preserved.add(k)
             affected.update(preserved)
-        while more := {k for k, row in self.rows.items() if affected.intersection(row.spec.needs)} - affected:
+        while more := {k for k, row in self.rows.items() if row.spec.ask in affected or affected.intersection(row.spec.needs)} - affected:
             affected.update(more)
         for k in (affected - preserved) & self.rows.keys():
             self.rows[k].reset(feedback, independent=self.peer_checks)
         required = 1 + sum(row.state in {"pending", "failed"} for row in self.rows.values())
+        for row in self.rows.values():
+            if row.spec.ask:
+                required += {"pending": 2, "running": 2, "asking": 2, "answering": 1, "resume": 1}.get(row.state, 0)
         if len(peers) > 1:
             required += sum(r.state not in {"done", "checking"} for r in peers.values())
         if self.used + (required if self.rows else 3) > self.budget:
@@ -192,6 +206,15 @@ class Run(RunOptions):
         self.state = "running"
         self.record(change.action, key or "")
         return affected | {REVIEW}
+
+
+def room_message(author, target, text):
+    """The private, addressed turn is the entire visible room for this delivery."""
+    message = AIMessage(content=text, additional_kwargs={"room": {"from": author, "to": target}})
+    window, _ = catchup_window([message], target, **catchup_caps(sdk.config()))
+    if not window:
+        raise ValueError("Question or reply exceeds the room catch-up limit")
+    return window
 
 
 def worker_input(run: Run, key: str):
@@ -204,6 +227,15 @@ def worker_input(run: Run, key: str):
     data = dict(goal=run.goal, assignment=task.model_dump(), feedback=row.feedback,
                 prerequisites={k: run.rows[k].result.model_dump() for k in task.needs},
                 previous=row.previous.model_dump() if row.previous else None, output_template=template)
+    if row.state == "answering":
+        recipient = run.rows[task.ask]
+        return dict(goal=run.goal, assignment=recipient.spec.model_dump(), previous=recipient.result.model_dump(),
+                    room=room_message(key, task.ask, row.question), output_template={"answer": "Short reply"}), Answer
+    if row.state == "revising":
+        data["room"] = room_message(task.ask, key, row.reply)
+    elif task.ask:
+        template["question"] = f"@{task.ask} your question or null"
+        return data, QuestionDraft
     if row.state == "checking":
         data.update(previous=row.draft.model_dump(exclude={"finding"}), peer_findings=run.findings_for(key))
         template["check_note"] = "How the evidence was checked and what changed"
@@ -233,7 +265,7 @@ async def dispatch(run: Run, key: str):
     else:
         data, contract = worker_input(run, key)
         row = run.rows[key]
-        phase = "check" if row.state == "checking" else "draft"
+        phase = PHASES[row.state]
         role, label = "swarm-worker", f"{key} / {phase} {row.attempt}"
     model = run.worker_model
     if key in (PLAN, REVIEW):
@@ -244,6 +276,13 @@ async def dispatch(run: Run, key: str):
             extra_tools=[], check_prompt_tools=False, session_id=run.id, task_id=run.attempt(key)["task_id"],
         )
     result = decode(text, contract)
+    if isinstance(result, Plan) and any(t.ask for t in result.tasks):
+        raise ValueError("Only the operator can authorize a room")
+    if isinstance(result, QuestionDraft) and result.question:
+        address, question = parse_mention(result.question) or ("", "")
+        if address != run.rows[key].spec.ask or not question:
+            raise ValueError("Question must address the authorized recipient")
+        result.question = question
     if isinstance(result, Delivery):
         result.check(run.rows[key].spec)
     return result
@@ -282,10 +321,7 @@ class Swarms:
                 self.runs[run.id] = run
                 if run.state in ACTIVE and not run.owner:
                     for row in run.rows.values():
-                        if row.state == "checking":
-                            row.state = "waiting"
-                        elif row.state == "running":
-                            row.reset()
+                        row.state = RESUME.get(row.state, row.state)
                     run.revoke({PLAN, REVIEW, *run.rows}, "interrupted")
                     run.record("recovered")
                     self._pump(run)
@@ -392,13 +428,14 @@ class Swarms:
                 run.record("blocked")
         for key in launch:
             if row := run.rows.get(key):
-                row.state = "checking" if row.state == "waiting" else "running"
+                row.state = {"waiting": "checking", "asking": "answering", "resume": "revising"}.get(row.state, "running")
                 row.started, row.ended = time.time(), None
                 row.attempt += 1
             run.used += 1
-            phase = ("check" if row.state == "checking" else "draft") if row else key[1:]
+            phase = PHASES[row.state] if row else key[1:]
             run.record("checking" if phase == "check" else "started", key,
-                       task_id=f"{run.id}:{run.used}", phase=phase, state="running")
+                       task_id=f"{run.id}:{run.used}", phase=phase, state="running",
+                       worker=row.spec.ask if phase == "answer" else key)
         self._save(run)
         for key in revoked:
             if job := self.jobs.pop((run.id, key), None):
@@ -447,6 +484,14 @@ class Swarms:
             row.ended = time.time()
             if error:
                 row.state, row.error = "failed", error
+            elif isinstance(value, QuestionDraft) and value.question:
+                row.previous = Delivery(summary=value.summary, files=value.files)
+                row.message_id, row.question = run.attempt(key)["task_id"], value.question
+                row.state = "asking"
+                run.record("asked", key, recipient=row.spec.ask, message_id=row.message_id)
+            elif isinstance(value, Answer):
+                row.reply, row.state = value.answer, "resume"
+                run.record("answered", key, recipient=row.spec.ask, message_id=row.message_id)
             elif isinstance(value, Draft):
                 row.state, row.draft = "waiting", value
                 row.previous, row.feedback = None, ""

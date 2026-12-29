@@ -65,6 +65,8 @@ def _tools(service):
             return denied
         try:
             command = Change(revision=revision, action=action, target=target or None, prompt=prompt or None, task=task)
+            if command.task and command.task.ask:
+                return "Authorize worker communication in the Swarms view."
             return payload(**service.change(run_id, command).brief())
         except KeyError:
             return "Unknown swarm"

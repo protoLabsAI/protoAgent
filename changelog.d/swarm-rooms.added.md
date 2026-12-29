@@ -1,0 +1,1 @@
+- **Let a swarm worker ask a teammate.** Authorize one private question and reply with Rooms addressing and bounded catch-up.
