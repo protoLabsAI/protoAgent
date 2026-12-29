@@ -1,0 +1,139 @@
+# Start and steer a swarm
+
+Use a swarm to split one deliverable across workers and steer their assignments
+as they work. You need a running protoAgent instance with background execution
+enabled, the bundled **Swarms** plugin and a
+[connected chat model](/guides/model-connections). If you're starting from
+source, [build the console and start the server](/tutorials/first-agent#_1-install-and-start)
+first.
+
+## Start a swarm
+
+1. In **Settings → Plugins → Installed**, find **Swarms** and enable it.
+   If you manage the instance through YAML, add `swarms` to the existing
+   `plugins.enabled` list in [your configuration](/tutorials/first-agent#find-your-configuration)
+   and restart that instance.
+2. If a Project Manager owns this work, [use one board task](#use-one-board-task).
+   For standalone work, open **Swarms → New swarm**. Enter a goal that names the outputs and how
+   they fit together. Try the following example.
+
+   > Make a welcome pack for a hiking club. Have one worker write a short
+   > greeting in welcome.md and another write a packing list in kit.md.
+   > Once both are ready, have a third worker write README.md with a link
+   > to each file. Use only these three files.
+
+3. Choose **Lead and reviewer** and **Workers**, or keep their defaults.
+   Use **Concurrent workers** to limit how many assignments run at once.
+   **Dispatch budget, including review** counts attempts. A plan with three
+   assignments uses five dispatches if everything succeeds on the first try.
+   Allow extra for edits and retries. Leave **Peer checks** off for this pack.
+4. Choose **Start swarm**. The plan appears as assignment cards. Open
+   **Instructions** to check what each worker owns. Look for **Needs** on the
+   index card. It should wait for the greeting and packing list.
+
+The lead creates the plan from your goal. The assignments and IDs can vary.
+To reproduce this exact plan, use the [API example](/reference/swarms#create-a-run).
+When the run shows **done**, read **Review and result**, then choose
+**Download ZIP** above the review. Unzip the pack and check that both links
+in `README.md` open the intended files. A prose-only run gives you the
+reviewed answer in `answer.md`.
+
+Workers use the information you supply and their prerequisite results. They
+cannot inspect your checkout, run generated code or publish a pull request.
+Review generated files before using them. For changes to an existing project,
+see [Delegate coding work](/guides/coding-agents).
+
+## Cross-check evidence
+
+Use **Peer checks** when workers have different information that could change
+one another's answers. Leave it off for unrelated tasks. The exchange can
+increase both time and token use.
+
+1. Choose **New swarm**, turn on **Peer checks** and try this goal.
+
+   > Calculate the free seats on two buses. Give each bus its own independent
+   > assignment. Red has 26 seats, 14 reservations and 3 cancellations. Blue
+   > has 34 seats, 22 reservations and 2 unusable seats. Show the calculations
+   > and give the combined total.
+
+2. Start the run. Workers without prerequisites draft independently. Each can
+   share a short finding with supporting evidence or pass. Workers that receive
+   evidence get one more turn to check it against their own inputs.
+3. Open **Shared finding** and **Peer check** on the cards that have them.
+   Look for 15 seats on Red and 10 on Blue. Confirm the reviewer reports 25.
+   The lead can block a run if a disagreement remains unresolved.
+
+Choose **View run** in the console to inspect attempts, durations, models and
+recorded costs. If **Org Chart** is enabled, look for `swarm-planner`,
+`swarm-worker` and `swarm-reviewer` in its activity feed. Multiple workers
+share the same role. The activity descriptions identify the assignment,
+revision and attempt.
+
+## Use one board task
+
+Enable Swarms on the [Project Manager](/guides/build-with-a-coding-agent)
+instance. You need a running Project Board loop with support for the
+`swarm` assignee. A configured delegate of that name takes precedence.
+
+1. Ask the PM to create one **task**, assign it to `swarm`, and mark it ready.
+   For example, ask for the welcome pack above, with acceptance criteria that
+   both links work and the packing list includes water. Keep project
+   dependencies on the card. Use a coder for tasks that require a shell.
+2. When the board claims the card, open **Swarms**. In **Run history**,
+   choose the entry marked `project_board:<card ID>`. You can steer individual
+   assignments during execution. The card uses one board slot.
+3. Look for the run ID and revision in the card's delivery. Match the ID
+   in **Swarms**, inspect the answer or ZIP, and approve or reject on the
+   board. A rejection sends your feedback into a fresh run on the same card.
+
+The swarm's **done** means the combined draft passed model review. The PM's
+verification decides when the task is complete. Each delivered run stays
+read-only. If execution fails, fix the problem and requeue the card on the
+board. After an interruption, the board can dispatch a fresh attempt.
+
+## Change the plan
+
+On the packing list card, choose **Steer**, enter “Include a warm hat for the
+summit” and choose **Apply**. The packing list and any assignments that
+depend on it run again. The greeting stays intact. After review, download
+the revised pack and check for the warm hat in `kit.md`. A previous download
+still contains the old files.
+
+| What you want to do | Control |
+| --- | --- |
+| Give one worker a follow-up | **Steer** appends instructions. |
+| Change which inputs a worker waits for | **Edit** replaces the assignment. Enter the IDs under **Prerequisite IDs**. You can also change the files and required text. |
+| Give a new file to another worker | **Add assignment** with a unique ID and an unclaimed path. If the index must link to it, edit the index's prerequisites and instructions too. |
+| Drop an assignment | Remove its ID from dependent cards first, then choose **Remove** on its card. |
+| Stop the whole run | **Cancel swarm** ends the run. Start a new swarm to try again. |
+
+You can also ask in a regular operator chat to start a swarm. Keep the run ID
+from the reply. Ask for its status or name the run and assignment you want to
+change. The **Swarms** view keeps the full results and **Run history**.
+Incognito and delegated chats cannot use these tools because runs persist.
+
+## Recover a blocked run
+
+For a standalone run, use the controls below. For a board task, use the
+[card's recovery flow](#use-one-board-task).
+
+- **A worker failed.** Read the error on its card. Check the output paths
+  and any required text. Correct the assignment with **Edit**, or choose
+  **Retry** on that card for a temporary failure. Other independent work can
+  finish while its dependents wait.
+- **All assignments finished but the run is blocked.** Read **Needs attention**.
+  If the reviewer found a mismatch, steer the responsible worker. Use the
+  run's **Retry** to repeat a failed review with the existing results.
+- **Planning failed.** Check the lead model connection and retry the run.
+  If the budget cannot cover the remaining work and review, start a new
+  swarm with a smaller goal or a larger budget.
+- **The server restarted.** Reopen the run in **Swarms**. Completed work is
+  retained. Interrupted generation can be dispatched again and incur another
+  charge.
+
+The budget limits dispatches. Model providers may charge by token. Usage
+includes planning and review when the provider reports them. A cancelled call
+can still incur charges without a usage record.
+See [Swarms API and limits](/reference/swarms) for exact limits, model routing
+and how to supply your own plan. For a saved sequence you can run repeatedly,
+see [Reusable workflows](/guides/workflows).

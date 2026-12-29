@@ -56,6 +56,7 @@ Choose a task area below. For a shorter starting point, use [the task navigation
 - [Delegate coding work](/guides/coding-agents)
 - [Talk to delegates in a room](/guides/rooms)
 - [Configure subagents](/guides/subagents)
+- [Start and steer a swarm](/guides/swarms)
 - [Reusable workflows](/guides/workflows)
 - [Verify coding outcomes](/guides/coder)
 - [Coordinate agents in Discord](/guides/discord-peer-channels)

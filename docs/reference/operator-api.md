@@ -333,6 +333,8 @@ keeps the set beside the device token for its offline notice and **Move this pho
 
 ## Plugins & MCP
 
+For planning, revising and downloading a run, see [Swarms API and limits](/reference/swarms).
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/plugins/installed` · `/api/plugins/catalog` · `/api/plugins/updates` | Installed / host catalog / available updates |

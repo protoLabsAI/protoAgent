@@ -1,0 +1,12 @@
+id: swarms
+name: Swarms
+version: 0.1.0
+description: >-
+  Run parallel workers for one board task or standalone request. Steer live
+  assignments and review a combined answer or ZIP of text files.
+enabled: false
+capabilities:
+  network: []
+  filesystem: scoped
+views:
+  - { id: swarms, label: Swarms, icon: Network, path: /plugins/swarms/view }

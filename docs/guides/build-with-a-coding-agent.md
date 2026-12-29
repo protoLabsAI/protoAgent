@@ -263,6 +263,7 @@ filed, and what the pipeline learns gets frozen where the next run inherits it.
 
 ## Related guides
 
+- [Use a swarm for one board task](/guides/swarms#use-one-board-task) when several workers can draft a shared deliverable.
 - [Spawn CLI coding agents](/guides/coding-agents) — ACP mechanics, adapters,
   permissions
 - [Delegates](/guides/delegates) — the registry and panel

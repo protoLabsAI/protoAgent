@@ -398,6 +398,7 @@
         "/guides/coding-agents",
         "/guides/rooms",
         "/guides/subagents",
+        "/guides/swarms",
         "/guides/workflows",
         "/reference/workflow-tool-receipts",
         "/guides/coder",
@@ -477,6 +478,10 @@
             {
               "text": "Configure subagents",
               "link": "/guides/subagents"
+            },
+            {
+              "text": "Start and steer a swarm",
+              "link": "/guides/swarms"
             },
             {
               "text": "Reusable workflows",
@@ -950,6 +955,7 @@
         "/reference/friction",
         "/reference/operator-api",
         "/reference/automation",
+        "/reference/swarms",
         "/reference/a2a-endpoints",
         "/reference/a2a-conformance",
         "/reference/agent-card",
@@ -1039,6 +1045,10 @@
             {
               "text": "Automation APIs and integration",
               "link": "/reference/automation"
+            },
+            {
+              "text": "Swarms API and limits",
+              "link": "/reference/swarms"
             },
             {
               "text": "A2A endpoints",

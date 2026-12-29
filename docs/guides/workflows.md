@@ -230,6 +230,7 @@ and add human gates where a step needs an operator decision.
 
 ## Related
 
+- [Start and steer a swarm](/guides/swarms) to revise assignments while the work runs.
 - [Configure subagents](/guides/subagents)
 - [Schedule future work](/guides/scheduler)
 - [Workflow design](/adr/0002-reusable-subagent-workflows)
