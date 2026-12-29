@@ -140,6 +140,7 @@ class Run(RunOptions):
     saves: list[dict] = Field(default_factory=list)
     failed_assignments: list[str] = Field(default_factory=list)
     events: list[dict] = Field(default_factory=list)
+    sent: dict[str, str] = Field(default_factory=dict)  # last external attempt of each part. Outlives edits and removal
     updated: float = Field(default_factory=time.time)
 
     @model_validator(mode="after")
@@ -481,7 +482,7 @@ async def dispatch(run: Run, key: str, external, agents=()):
         data, contract = dict(goal=run.goal, max_tasks=limit), Plan
         if run.versions > 1:
             data.update(max_tasks=run.versions, versions=run.versions)
-        elif agents and not run.peer_checks:
+        if agents and not run.peer_checks:
             data["agents"] = agents
         if run.plan_error:
             data["validation_error"] = run.plan_error
@@ -532,6 +533,9 @@ async def dispatch(run: Run, key: str, external, agents=()):
             offered = [a["id"] for a in data.get("agents", ())]
             if wrong := [t.delegate for t in result.tasks if t.delegate and t.delegate not in offered]:
                 raise ValueError(f"{wrong[0]} is not available. Use only these agents, or none: {offered}")
+            if run.peer_checks or run.versions > 1:
+                for spec in result.tasks:
+                    spec.ask = None  # optional, and not possible in these runs
             result.validate_contacts(run.peer_checks)
         if isinstance(result, Plan) and run.versions > 1:
             result.validate_versions(run.versions)
@@ -820,16 +824,18 @@ class Swarms:
         if change.action != "cancel":
             self._authorize(run)
             repeats = []
-            for key in sorted(revoked & prior.rows.keys()):
-                row = prior.rows[key]
-                if row.spec.delegate and row.attempt and key in run.rows and run.rows[key].spec.delegate:
+            for key in sorted(revoked | run.rows.keys() - prior.rows.keys()):
+                if key not in run.rows or not run.rows[key].spec.delegate or key not in prior.sent:
+                    continue
+                if (row := prior.rows.get(key)) and row.spec.delegate:
                     if row.state in BUSY:
                         raise Conflict("Wait for the external call or cancel the run")
                     if change.action == "retry" and row.collect and row.state == "failed":
                         run.rows[key].collect = row.collect
                         continue
-                    attempt = prior.attempt(key)
-                    repeats.append(dict(target=key, task_id=attempt["task_id"], peer_task_id=attempt.get("peer_task_id")))
+                task_id = prior.sent[key]
+                peer = next((e.get("peer_task_id") for e in prior.events if e.get("task_id") == task_id), None)
+                repeats.append(dict(target=key, task_id=task_id, peer_task_id=peer))
             if repeats and {item["task_id"] for item in repeats} != set(change.confirm_attempts):
                 raise ConfirmRepeat(repeats)
         self._pump(run, revoked)
@@ -885,6 +891,8 @@ class Swarms:
             run.record("checking" if phase == "check" else "started", key,
                        task_id=f"{run.id}:{run.used}", phase=phase, state="running",
                        worker=row.spec.ask if phase == "answer" else key)
+            if row and row.spec.delegate:
+                run.sent[key] = f"{run.id}:{run.used}"
             if row and row.collect:
                 run.attempt(key)["peer_task_id"] = row.collect
         self._save(run)

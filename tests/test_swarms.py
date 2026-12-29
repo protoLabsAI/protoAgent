@@ -647,6 +647,60 @@ async def test_delegate_changes_require_live_authorization_and_current_confirmat
 
 
 
+@pytest.mark.parametrize("path", ["replace", "remove"])
+async def test_external_work_needs_confirmation_after_a_detour(swarm, monkeypatch, path):
+    """Taking a part away from another agent and giving it back must not send the work twice."""
+    h = swarm
+    calls = []
+
+    async def send(name, prompt, *, task_id, record, **kwargs):
+        calls.append(task_id)
+        record("peer-1", "m1")
+        return '{"summary":"ok","files":{}}'
+
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send}.get)
+    handed, local = task("one", delegate="a2a:desk"), task("one")
+    await h.start(tasks=[handed, task("two")])
+    await h.wait("done")
+    if path == "replace":
+        assert (await h.change("replace", target="one", task=local)).is_success
+        await h.wait("done")
+        back = dict(action="replace", revision=2, target="one", task=handed)
+    else:
+        assert (await h.change("remove", target="one")).is_success
+        await h.wait("done")
+        back = dict(action="add", revision=2, task=handed)
+    refused = await h.change(**back)
+    assert refused.status_code == 409 and len(calls) == 1, refused.text
+    assert refused.json()["detail"]["attempts"] == [dict(target="one", task_id=calls[0], peer_task_id="peer-1")]
+    await h.restart()
+    assert (await h.change(**back)).status_code == 409
+    assert (await h.change(**back, confirm_attempts=calls)).is_success
+    await h.wait("done")
+    assert len(set(calls)) == 2
+
+
+async def test_versions_can_use_agents_and_impossible_questions_are_dropped(swarm, monkeypatch):
+    h = swarm
+    sent = []
+
+    async def send(target, prompt, **kwargs):
+        sent.append(target)
+        return '{"summary":"mine"}'
+
+    roster = [dict(name="reader", type="acp", description="", url="")]
+    monkeypatch.setattr(sdk, "service", {"delegates.assignment": send, "delegates.roster": lambda: roster}.get)
+    h.plan = [task("bold", delegate="acp:reader"), task("calm")]
+    await h.start(versions=2)
+    assert (await h.wait("done"))["used"] == 4 and sent == ["acp:reader"]
+    h.plan = [task("bold", ask="calm"), task("calm")]
+    for options in dict(versions=2), dict(peer_checks=True):
+        await h.start(**options)
+        run = await h.wait("done")
+        assert run["rows"]["bold"]["spec"]["ask"] is None
+        assert not [e for e in run["events"] if e["action"] == "correcting"]
+
+
 async def test_settings_reconcile_keeps_running_deliveries_and_shutdown_requeues(swarm):
     from server.plugin_wiring import _plan_surface_reconcile
 

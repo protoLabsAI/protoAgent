@@ -70,9 +70,9 @@ class Plan(Contract):
     def validate_contacts(self, peer_checks: bool) -> None:
         questions = any(t.ask for t in self.tasks)
         if any(t.delegate for t in self.tasks) and (questions or peer_checks):
-            raise ValueError("External assignments cannot participate in room exchanges")
+            raise ValueError("A swarm that uses another agent can't also use questions between workers or shared checks")
         if peer_checks and questions:
-            raise ValueError("Choose targeted questions or peer checks")
+            raise ValueError("Choose questions between workers or shared checks, not both")
 
     def validate_versions(self, versions: int) -> None:
         """Each version is one worker's complete, comparable answer to the whole request."""

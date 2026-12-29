@@ -529,7 +529,7 @@ function panel(key) {
 /** Every agent this swarm may use, plus the one already chosen if it has since gone away. */
 function handoff(chosen) {
   const agents = places.agents.some(a => a.id === chosen) || !chosen ? places.agents : [...places.agents, { id: chosen }];
-  if (!agents.length) return '';
+  if (!agents.length || (!chosen && (run.owner || run.peer_checks))) return '';
   return `<div class="field"><label for="f-delegate">Who does it</label><select class="pl-input pl-select" id="f-delegate"><option value="">One of this swarm's workers</option>${agents.map(a =>
       `<option value="${esc(a.id)}" ${a.id === chosen ? 'selected' : ''}>${esc(agentName(a.id))}${a.description ? ' · ' + esc(a.description.length > 80 ? a.description.slice(0, 79).replace(/\s+\S*$/, '') + '…' : a.description) : ''}</option>`).join('')}</select>
     <p class="small">Another agent uses its own tools. It receives the goal, any project files you chose and the finished parts this one waits for.</p></div>`;
@@ -545,7 +545,7 @@ function form(key) {
     ${others.length ? `<fieldset class="field" style="border:0;padding:0;margin:0"><legend><b>Waits for</b></legend>${others.map(k => `<label class="check"><input type="checkbox" name="needs" id="need-${k}" value="${k}" ${s.needs.includes(k) ? 'checked' : ''} ${blockedBy.includes(k) ? 'disabled' : ''}> ${esc(nameOf(k))}${blockedBy.includes(k) ? ' <span class="small">waits for this part</span>' : ''}</label>`).join('')}</fieldset>` : ''}
     <div class="field"><label for="f-files">Files it writes, one per line</label><textarea class="pl-input pl-textarea" id="f-files" rows="3" placeholder="Leave empty for a written answer">${esc(s.files.join('\n'))}</textarea></div>
     <details data-key="advanced"><summary>More options</summary><div class="stack"><div class="field"><label for="f-requires">Text it must include, one per line</label><textarea class="pl-input pl-textarea" id="f-requires" rows="2">${esc(s.requires.join('\n'))}</textarea></div>
-    ${others.length ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-input pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
+    ${others.length && !run.peer_checks && run.versions < 2 ? `<div class="field"><label for="f-ask">May ask one question of</label><select class="pl-input pl-select" id="f-ask"><option value="">Nobody</option>${others.map(k => `<option value="${k}" ${s.ask === k ? 'selected' : ''}>${esc(nameOf(k))}</option>`).join('')}</select></div>` : ''}
     ${handoff(s.delegate)}</div></details>
     ${key ? `<p class="small">${esc(impact(key))}</p>` : ''}<div class="actions wide"><button class="pl-btn pl-btn--primary">${more(key ? [key] : [], key ? 'Save and redo' : 'Add part')}</button>${btn('Cancel', key ? 'cancel-edit' : 'close', 'ghost')}</div></form></aside>`;
 }
