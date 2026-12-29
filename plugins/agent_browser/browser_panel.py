@@ -694,8 +694,6 @@ function navView(m, barFocused, barDirty){
   };
 }
 function applyNav(m){
-  // Connected to a page whose first picture hasn't come yet.
-  if($("msg").style.display!=="none" && $("mt").textContent===NO_PAGE) showMsg("Loading the page…","");
   navState=m;
   const bar=$("url"), v=navView(m, document.activeElement===bar, urlDirty);
   if(v.value!==null){ bar.value=v.value; urlDirty=false; }
@@ -766,6 +764,8 @@ function scheduleRetry(){ clearTimeout(retry); retry=setTimeout(connect,1200); }
 async function onMsg(ev){
   if(typeof ev.data==="string"){
     let m; try{ m=JSON.parse(ev.data); }catch(_){ return; }
+    // Connected to a page whose first picture hasn't come yet.
+    if(m.t==="nav" && $("mt").textContent===NO_PAGE && $("msg").style.display!=="none") showMsg("Loading the page…","");
     if(EMBED && m.t==="nav") pickReply({t:"moved"});   // a navigation moves every Preview badge
     if(m.t==="meta"){ if(m.w) devW=m.w; if(m.h) devH=m.h; setStatus("ok",live()); }
     else if(m.t==="nav"){ applyNav(m); }
