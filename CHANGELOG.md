@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.276.1] - 2026-12-30
+
+### Fixed
+- **Swarms loads on desktop (#6124).** The app now includes the Python module that Swarms uses to order tasks by their dependencies.
+
+- **A finished swarm opens on its home page (#6122).** The Swarms view could stay on whichever page was written first, such as an empty confirmation page.
+
+- **A swarm can no longer stay on "testing" after an unexpected error (#6123).** It carries on with the failure output, or hands the results to the reviewer, and logs what went wrong.
+
 ## [0.276.0] - 2026-12-30
 
 ### Added

@@ -1,5 +1,14 @@
 [
   {
+    "version": "v0.276.1",
+    "date": "2026-12-30",
+    "changes": [
+      "Swarms loads on desktop (#6124).",
+      "A finished swarm opens on its home page (#6122).",
+      "A swarm can no longer stay on \"testing\" after an unexpected error (#6123)."
+    ]
+  },
+  {
     "version": "v0.276.0",
     "date": "2026-12-30",
     "changes": [

@@ -1,1 +1,0 @@
-- **A swarm can no longer stay on "testing" after an unexpected error.** It carries on with the failure output, or hands the results to the reviewer, and logs what went wrong.
