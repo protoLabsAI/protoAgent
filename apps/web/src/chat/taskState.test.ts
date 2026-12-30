@@ -4,7 +4,7 @@
 // `/fail|cancel/`, so a REJECTED turn settled as done.
 import { describe, expect, it } from "vitest";
 
-import { isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
+import { isTaskActive, isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
 
 const SPELLINGS = {
   completed: ["completed", "TASK_STATE_COMPLETED"],
@@ -53,7 +53,11 @@ describe("task state classification (#3957)", () => {
     }
   });
 
-  it("working states are none of them", () => {
+  it("only submitted and working states are active", () => {
+    for (const [kind, states] of Object.entries(SPELLINGS)) {
+      for (const state of states) expect(isTaskActive(state), state).toBe(kind === "working");
+    }
+    expect(isTaskActive(undefined)).toBe(false);
     for (const s of SPELLINGS.working) {
       expect(isTaskTerminal(s) || isTaskPaused(s) || isTaskFailed(s) || isTaskStateUnknown(s), s).toBe(false);
     }

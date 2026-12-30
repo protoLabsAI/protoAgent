@@ -175,9 +175,47 @@ it("keeps a sent Reply reference for the retry after a failed send", async () =>
   expect(loadDraftContext(sessionId)).toBe("");
 });
 
+it.each(["working", "TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_COMPLETED", "offline", "silent-close"])(
+  "recovers a mobile stream drop without resending the accepted turn (%s)",
+  async (state) => {
+    const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
+      callbacks?.onTaskId?.("accepted");
+      callbacks?.onTaskState?.("TASK_STATE_WORKING");
+      if (state === "silent-close") {
+        callbacks?.onRoomReply?.({ author: { name: "helper" }, from: "operator", text: "", ok: true });
+      }
+      if (state === "TASK_STATE_COMPLETED") {
+        callbacks?.onToolCall?.({ id: "card", name: "lookup", phase: "start", input: "{}" });
+        callbacks?.onRoomReply?.({ author: { name: "helper" }, from: "operator", text: "Result", ok: true });
+      }
+      // The first server chunk creates the artifact. Later chunks append.
+      callbacks?.onText?.("Pa", false);
+      callbacks?.onText?.("rt", true);
+      if (state === "silent-close") return callbacks?.onDone?.();
+      throw new TypeError("Load failed");
+    });
+    const completed = { state: "TASK_STATE_COMPLETED", text: "Part two" };
+    const read = vi.spyOn(api, "getTask").mockResolvedValue(completed);
+    if (state === "offline") read.mockRejectedValueOnce(new TypeError("Load failed"));
+    else if (state !== completed.state && state !== "silent-close") read.mockResolvedValueOnce({ state, text: "" });
+    const resume = vi.spyOn(api, "resumeTask").mockResolvedValue(undefined);
+    await send("Run once");
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls.map(([id]) => id)).toEqual(state === completed.state ? [] : ["accepted"]);
+    const messages = chatStore.getSnapshot().sessions.find((s) => s.id === sessionId)!.messages;
+    expect(messages[messages.length - 1]).toMatchObject({ status: "done", content: "Part two", taskId: "accepted" });
+    if (state === "silent-close") expect(messages[messages.length - 1].author?.name).toBe("helper");
+    if (state === completed.state) {
+      expect(messages.find((m) => m.splitOf)?.toolCalls?.[0].status).toBe("done");
+    }
+    expect(chatStore.getSnapshot().sessionStatusMap[sessionId]).toBe("idle");
+    expect(loadDraftContext(sessionId)).toBe("");
+  },
+);
+
 // #5477: the task parked, but the send stream never delivered its park frame.
 it.each([
-  "input-required", "auth-required", "failed", "working", "read-fails", "http-error", "api-error", "no-task", "post-park", "stop-during-read",
+  "input-required", "auth-required", "failed", "read-fails", "http-error", "api-error", "no-task", "post-park", "stop-during-read",
 ])("settles a dropped send from the durable task (%s)", async (state) => {
   const question = { question: "Which fruit?" };
   const error = state === "http-error" ? new Error("502 network error")

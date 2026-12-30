@@ -55,7 +55,7 @@ import {
   stopBubble,
   unpauseBubble,
 } from "./turnReducers";
-import { isTaskCanceled, isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
+import { isTaskActive, isTaskCanceled, isTaskFailed, isTaskPaused, isTaskStateUnknown, isTaskTerminal } from "./taskState";
 import { ownedByAnotherLiveTab, whenTurnFree } from "./turnOwner";
 import { applyCanonicalTurnText, resetTurnForSnapshot, settleTurnBubbles } from "./turnText";
 import { formResponseText } from "./useHitl";
@@ -68,13 +68,14 @@ export { pauseBubble, unpauseBubble } from "./turnReducers";
 // message keeps its status — only the session un-busies.
 // Cold-agent / transient-transport signatures worth retrying (mirrors the
 // query client's retry policy for member boots).
-const COLD = /\b(409|502|503|504)\b|Failed to fetch|NetworkError|Load failed|network/i;
+const COLD = /\b(409|502|503|504)\b|Failed to fetch|NetworkError|Load failed|network|error decoding response body/i;
 const MAX_ATTEMPTS = 8;
 const BACKOFF_MS = [1000, 2000, 3000, 5000, 8000, 10000, 10000, 10000];
-// The fallback poller's ceiling — sized to the fleet proxy's per-turn budget
-// (600s), not the old 2 minutes that stranded long turns mid-"streaming".
+// Check frequently for the fleet proxy's ten-minute turn budget, then back
+// off while the slot remains mounted. Time alone cannot confirm completion.
 const POLL_INTERVAL_MS = 3000;
-const MAX_POLLS = 200;
+const FAST_POLLS = 200;
+const SLOW_POLL_INTERVAL_MS = 30_000;
 
 export type ReattachHooks = {
   onHitl?: (payload: HitlPayload) => void;
@@ -169,7 +170,10 @@ export function leadAssistantMessage(messages: ChatMessage[] | undefined): ChatM
   return [...(messages ?? [])]
     .reverse()
     .find(
-      (message) => message.role === "assistant" && !message.author && !message.addressedTo && !message.outOfBand,
+      // A single addressed reply puts its author on the live task itself.
+      // Separate participant rows are already settled, even if they share its task ID.
+      (message) => message.role === "assistant" && !message.addressedTo && !message.outOfBand &&
+        (!message.author || (message.status === "streaming" && !!message.taskId)),
     );
 }
 
@@ -542,39 +546,40 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
   };
 
   async function fallbackPoll(): Promise<void> {
-    for (let polls = 0; polls < MAX_POLLS && !cancelled; polls++) {
+    for (let polls = 0; !cancelled; polls++) {
+      if (polls) {
+        const delay = polls < FAST_POLLS ? POLL_INTERVAL_MS : SLOW_POLL_INTERVAL_MS;
+        await new Promise((r) => setTimeout(r, delay));
+        if (cancelled) return;
+      }
+      // An unavailable connection says nothing about the job. A missing task
+      // still gets the ordinary final read to release a stale conversation.
       let state = "";
-      let sawTask = true;
       try {
-        // replayTask routes the snapshot through the shared dispatcher, so a
-        // turn that finished while we were away still lands its tool cards.
         state = await api.replayTask(taskId, sessionId, handlers);
       } catch (err) {
-        if (!COLD.test(String(err))) sawTask = false; // gone/rejected — un-stick below
+        if (COLD.test(String(err))) continue;
       }
       if (cancelled) return;
       if (isTaskPaused(state)) {
-        // Paused on operator input — stop polling NOW (this used to spin the
-        // full MAX_POLLS budget holding the session "streaming", which kept the
-        // re-rendered HITL form's buttons disabled) and free the composer. No
-        // finalize: the turn isn't over, the replay above re-rendered the form.
-        const cur = chatStore.getSnapshot().sessions.find((s) => s.id === sessionId);
-        if (cur) chatStore.updateMessages(sessionId, markTurnPaused(cur.messages, assistantId));
-        chatStore.setSessionStatus(sessionId, "idle");
+        settlePaused();
         return;
       }
-      // Over, gone, or a state the server cannot name (`unknown` / UNSPECIFIED): nothing
-      // will ever move it on, so settle now rather than holding the session "streaming"
-      // for the whole MAX_POLLS budget (#3957).
-      if (!sawTask || !state || isTaskTerminal(state) || isTaskStateUnknown(state)) {
-        const { state: s2, text, supersededBy, settledAt } = await api
-          .getTask(taskId)
-          .catch(() => ({ state: "", text: "", supersededBy: undefined, settledAt: undefined }));
-        if (cancelled) return; // a late answer must not settle over a turn started since the cancel
-        await settle(s2 || state, text, supersededBy, settledAt);
+      if (state && !isTaskTerminal(state) && !isTaskStateUnknown(state)) continue;
+      let task;
+      try {
+        task = await api.getTask(taskId);
+      } catch (err) {
+        if (COLD.test(String(err))) continue;
+      }
+      if (cancelled) return;
+      if (isTaskActive(task?.state)) continue;
+      if (isTaskPaused(task?.state)) {
+        settlePaused();
         return;
       }
-      await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+      await settle(task?.state || state, task?.text || "", task?.supersededBy, task?.settledAt);
+      return;
     }
   }
 
@@ -634,11 +639,14 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
           settlePaused();
           return;
         }
-        // Stream closed = the turn is over (terminal-by-state, A2A 1.0). Confirm
-        // and finalize off the durable task.
+        // A dropped mobile connection can also look like a clean stream close.
+        // Confirm against the durable task before marking the reply complete.
         const { state, text, supersededBy, settledAt } = await api
           .getTask(taskId)
-          .catch(() => ({ state: "completed", text: "", supersededBy: undefined, settledAt: undefined }));
+          .catch((error) => {
+            if (COLD.test(String(error))) throw error;
+            return { state: "completed", text: "", supersededBy: undefined, settledAt: undefined };
+          });
         // Cancelled while GetTask was out: the cancel already handed the session back, and a
         // turn started since owns it now — finalize would set it idle mid-turn (Stop gone,
         // Send live), inviting a second concurrent turn into this slot.
@@ -649,22 +657,21 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
           settlePaused();
           return;
         }
-        await settle(state || "completed", text, supersededBy, settledAt);
-        return;
+        if (!isTaskActive(state)) {
+          await settle(state || "completed", text, supersededBy, settledAt);
+          return;
+        }
       } catch (err) {
         if (cancelled) return;
         if (paused) {
           settlePaused();
           return;
         }
-        if (COLD.test(String(err))) {
-          await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]));
-          continue;
-        }
         // Not a cold agent: most likely the task already ENDED (resubscribe
         // rejects terminal tasks) — replay the snapshot once and finalize.
-        break;
+        if (!COLD.test(String(err))) break;
       }
+      await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]));
     }
     if (!cancelled) await fallbackPoll();
   }
@@ -673,8 +680,7 @@ export function reattachTurn(sessionId: string, assistantId: string, taskId: str
     .catch(() => {
       /* reattach is best-effort — never crash the surface */
     })
-    // The run's own end: finalize or the paused path has usually settled the status already,
-    // and a run that gave up (retries or polls spent) leaves it to the reconciler.
+    // Release the local claim after settlement, a pause or cancellation.
     .finally(letGo);
 
   return () => {

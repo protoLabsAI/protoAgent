@@ -19,6 +19,11 @@ const FAILED = /failed|canceled|cancelled|rejected/i;
 const CANCELED = /canceled|cancelled/i;
 const PAUSED = /input.required|auth.required/i;
 const UNKNOWN = /^(?:task_state_)?(?:unknown|unspecified)$/i;
+const ACTIVE = /^(?:task_state_)?(?:submitted|working)$/i;
+
+export function isTaskActive(state: string | undefined): boolean {
+  return ACTIVE.test(state ?? "");
+}
 
 export function isTaskTerminal(state: string | undefined): boolean {
   return TERMINAL.test(state ?? "");

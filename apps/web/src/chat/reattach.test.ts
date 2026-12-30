@@ -3,7 +3,7 @@
 // SESSION to idle — so the re-rendered HITL form's buttons work — WITHOUT
 // finalize(), which would stamp the message "done" for a turn the server still
 // owns. And the fallback poller must stop immediately on paused AND rejected
-// states instead of spinning its full MAX_POLLS budget with the session stuck
+// states instead of continuing to poll with the session stuck
 // "streaming". Terminal turns (completed/failed/canceled) keep finalizing
 // exactly as before (regression guard).
 //
@@ -591,8 +591,27 @@ describe("the reconciler never idles a live turn, and always idles an ended one"
 });
 
 // ---------------------------------------------------------------------------
-// run(): the resubscribe stream closed, GetTask reports a PAUSED state
+// run(): the resubscribe stream closed before the task finished
 // ---------------------------------------------------------------------------
+
+it.each(["working", "offline"])("resubscribes after a premature close (%s)", async (state) => {
+  vi.useFakeTimers();
+  try {
+    const sessionId = seedStuckSession();
+    resumeTask.mockResolvedValue(undefined);
+    if (state === "offline") getTask.mockRejectedValueOnce(new TypeError("Load failed"));
+    else getTask.mockResolvedValueOnce({ state: "TASK_STATE_WORKING", text: "partial answer" });
+    getTask.mockResolvedValue({ state: "TASK_STATE_COMPLETED", text: "Final answer" });
+    attach(sessionId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assistantMessage(sessionId)?.status).toBe("streaming");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(resumeTask.mock.calls.map(([id]) => id)).toEqual([TASK_ID, TASK_ID]);
+    expect(assistantMessage(sessionId)).toMatchObject({ status: "done", content: "Final answer" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("reattach run(): paused states", () => {
   it("applies the first full subscription snapshot exactly once after hydration", async () => {
@@ -932,6 +951,27 @@ describe("noteParkedTurnResumed (bd-nfd6g.17)", () => {
 // fallbackPoll(): resubscribe rejected, the poller consults the durable task
 // ---------------------------------------------------------------------------
 
+it.each(["offline", "working"])("keeps checking a job across a long disconnect (%s)", async (state) => {
+  vi.useFakeTimers();
+  try {
+    const sessionId = seedStuckSession();
+    resumeTask.mockRejectedValue(new TypeError("Load failed"));
+    if (state === "offline") replayTask.mockRejectedValue(new TypeError("Load failed"));
+    else replayTask.mockResolvedValue("TASK_STATE_WORKING");
+    getTask.mockRejectedValue(new TypeError("Load failed"));
+    attach(sessionId);
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
+    expect(assistantMessage(sessionId)).toMatchObject({ status: "streaming", content: "partial answer" });
+    replayTask.mockResolvedValue("completed");
+    getTask.mockResolvedValue({ state: "completed", text: "Recovered" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(assistantMessage(sessionId)).toMatchObject({ status: "done", content: "Recovered" });
+    expect(sessionStatus(sessionId)).toBe("idle");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("reattach fallbackPoll(): paused and rejected states", () => {
   it("stops polling immediately and goes idle without finalize on input-required", async () => {
     const sessionId = seedStuckSession();
@@ -945,7 +985,7 @@ describe("reattach fallbackPoll(): paused and rejected states", () => {
 
     expect(sessionStatus(sessionId)).toBe("idle");
     expect(assistantMessage(sessionId)?.status).toBe("streaming");
-    // ONE poll, not the 10-minute MAX_POLLS loop.
+    // One poll is enough once the task pauses.
     expect(replayTask).toHaveBeenCalledTimes(1);
     // The paused branch returns before the finalize branch's GetTask.
     expect(getTask).not.toHaveBeenCalled();
@@ -1012,7 +1052,7 @@ describe("reattach fallbackPoll(): paused and rejected states", () => {
   });
 
   for (const state of ["unknown", "TASK_STATE_UNSPECIFIED"]) {
-    it(`settles a task whose state is ${state} on the first poll instead of spinning MAX_POLLS (#3957)`, async () => {
+    it(`settles a task whose state is ${state} on the first poll (#3957)`, async () => {
       const sessionId = seedStuckSession();
       resumeTask.mockRejectedValue(new Error("task is not running (UnsupportedOperationError)"));
       replayTask.mockResolvedValue(state);
