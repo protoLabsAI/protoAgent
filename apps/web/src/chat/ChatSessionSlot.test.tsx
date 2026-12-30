@@ -181,6 +181,13 @@ it.each(["working", "TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_CO
     const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
       callbacks?.onTaskId?.("accepted");
       callbacks?.onTaskState?.("TASK_STATE_WORKING");
+      if (state === "silent-close") {
+        callbacks?.onRoomReply?.({ author: { name: "helper" }, from: "operator", text: "", ok: true });
+      }
+      if (state === "TASK_STATE_COMPLETED") {
+        callbacks?.onToolCall?.({ id: "card", name: "lookup", phase: "start", input: "{}" });
+        callbacks?.onRoomReply?.({ author: { name: "helper" }, from: "operator", text: "Result", ok: true });
+      }
       // The first server chunk creates the artifact. Later chunks append.
       callbacks?.onText?.("Pa", false);
       callbacks?.onText?.("rt", true);
@@ -197,6 +204,10 @@ it.each(["working", "TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_CO
     expect(resume.mock.calls.map(([id]) => id)).toEqual(state === completed.state ? [] : ["accepted"]);
     const messages = chatStore.getSnapshot().sessions.find((s) => s.id === sessionId)!.messages;
     expect(messages[messages.length - 1]).toMatchObject({ status: "done", content: "Part two", taskId: "accepted" });
+    if (state === "silent-close") expect(messages[messages.length - 1].author?.name).toBe("helper");
+    if (state === completed.state) {
+      expect(messages.find((m) => m.splitOf)?.toolCalls?.[0].status).toBe("done");
+    }
     expect(chatStore.getSnapshot().sessionStatusMap[sessionId]).toBe("idle");
     expect(loadDraftContext(sessionId)).toBe("");
   },

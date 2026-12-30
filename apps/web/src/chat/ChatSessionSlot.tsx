@@ -1387,14 +1387,12 @@ export function ChatSessionSlot({
         // several bubbles once a steer/delegation split it — so distribute it across
         // them rather than re-landing all of it on the live one (turnText.ts).
         const reconciled = text ? applyCanonicalTurnText(latest.messages, assistantId, text) : latest.messages;
-        chatStore.updateMessages(
-          session.id,
-          settleTurnBubbles(
-            // Footer time = the task's own settle instant, as a reload reads it (#4076, #4154).
-            reconciled.map((m) => (m.id !== assistantId ? m : settleBubbleFromTask(m, { failed, settledAt, now }))),
-            assistantId,
-          ),
+        // Footer time = the task's own settle instant, as a reload reads it (#4076, #4154).
+        const settled = reconciled.map((m) =>
+          m.id !== assistantId ? m : settleBubbleFromTask(m, { failed, settledAt, now }),
         );
+        const finished = failed ? settled : settleDelegateProgress(settleSplitHalves(settled, assistantId, { now }));
+        chatStore.updateMessages(session.id, settleTurnBubbles(finished, assistantId));
       }
       chatStore.setSessionStatus(session.id, failed ? "error" : "idle");
       setStatusMessage(failed ? "failed" : "idle");
