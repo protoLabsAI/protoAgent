@@ -178,7 +178,7 @@ const EXAMPLES = [
   ['Write something in parts', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
   ['Explore ideas', 'Find ideas for getting more young people to join a hiking club. Have each worker explore a different angle: the hikes themselves, how people hear about them, and what makes a newcomer come back. Then pick the five strongest ideas and give a first step for each.'],
 ];
-let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', source = false, full = false;
+let runs = [], run = null, selected = null, worker = null, mode = 'view', pop = '', file = '', picked = '', source = false, full = false;
 let models = [], usage = '', sequence = 0, sending = false, loaded = false, announced = '', prefill = null, confirming = '';
 let version = '', places = { projects: [], root: '', agents: [] }, codePane = false, undone = {}, pick = { project: '', files: null, chosen: new Set(), find: '', limit: 0 };
 
@@ -330,7 +330,8 @@ function result() {
   const all = Object.keys(files).filter(f => !version || files[f].key === version), short = f => version ? f.slice(version.length + 1) : f;
   if (!all.length && !answers.length) return '';
   // A website opens running. Anything else opens on its README.
-  if (!all.includes(file)) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
+  // Files arrive one part at a time. Until the operator picks one, keep choosing the best of what is there.
+  if (picked !== run.id || !all.includes(file)) file = all.find(f => /(^|\/)index\.html$/i.test(f)) || all.find(f => /\.html?$/i.test(f)) || all.find(f => /(^|\/)readme\.md$/i.test(f)) || all[0] || '';
   const artifact = run.artifacts[run.revision], placed = done && all.length ? saveOf() : null, offer = done && all.length && !run.owner && !placed;
   const buttons = done ? (offer ? btn(`${version ? 'Use this version' : 'Save'} in ${run.project || 'a project'}`, 'place', 'primary') : '') +
       btn(all.length ? 'Download all files' : 'Download', 'download', offer || placed ? '' : 'primary') +
@@ -746,7 +747,7 @@ const show = (focus) => { drawn = ''; draw(focus); };
 const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; return act(); } confirming = what; draw(); };
 const actions = {
   pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
-  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; full = false; pop = ''; await refresh('title'); },
+  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = picked = ''; full = false; pop = ''; await refresh('title'); },
   new: () => { prefill = null; pick = { project: '', chosen: new Set(), find: '' }; loadPlaces().catch(() => {}); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks, versions: run.versions }; const { project, base } = run; loadPlaces().catch(() => {}); choose(project, base).catch(showError); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
@@ -756,8 +757,8 @@ const actions = {
   add: () => { worker = null; mode = 'add'; draw('f-title'); },
   edit: d => { worker = d.key; mode = 'edit'; draw('f-prompt'); },
   'cancel-edit': () => { mode = 'view'; draw('pname'); },
-  file: d => { file = d.file; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
-  version: d => { const name = file.slice(version.length + 1); version = d.version; file = version + '/' + name; draw(); },
+  file: d => { file = d.file; picked = run.id; if ($('sw').clientWidth <= 768) { worker = null; mode = 'view'; } draw(); const so = $('sw').querySelector('[data-key=sofar]'); if (so) so.open = true; $('tab-' + file)?.focus(); },
+  version: d => { const name = file.slice(version.length + 1); version = d.version; file = version + '/' + name; picked = run.id; draw(); },
   'pick-all': () => { for (const f of matches()) pick.chosen.add(f.path); draw(); },
   'pick-none': () => { pick.chosen.clear(); draw(); },
   place: () => { if (run.project) return place({ project: run.project }); openPlace(); },
