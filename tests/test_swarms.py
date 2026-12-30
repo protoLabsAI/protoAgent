@@ -93,10 +93,13 @@ async def swarm(tmp_path, monkeypatch):
         h.url = RUNS + "/" + res.raise_for_status().json()["id"]
 
     async def wait(state):
-        async with asyncio.timeout(30):  # only a hang gets here, also on a slow Windows runner
-            while (run := (await h.client.get(h.url)).json())["state"] != state:
-                await asyncio.sleep(0)
-            return run
+        try:
+            async with asyncio.timeout(30):  # only a hang gets here, also on a slow Windows runner
+                while (run := (await h.client.get(h.url)).json())["state"] != state:
+                    await asyncio.sleep(0)
+                return run
+        except TimeoutError:
+            pytest.fail(f"Still {run['state']}, not {state}: {run['problem']} {run['events'][-4:]}")
 
     async def change(action, revision=1, **kw):
         return await h.client.post(h.url + "/change", json=dict(action=action, revision=revision, **kw))
@@ -1647,6 +1650,26 @@ async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested)
     await h.begin()
     run = await h.wait("blocked")
     assert (await h.change("accept", revision=run["revision"])).json()["state"] == "done"
+
+
+@pytest.mark.parametrize("broken", ["read_files", "_send_back"])
+async def test_an_error_after_failing_tests_never_leaves_the_swarm_testing(tested, app_project, monkeypatch, broken):
+    from plugins.swarms import engine
+
+    h = tested
+    (app_project / "page.test.js").write_text("expects a title")
+    h.said = [verdict("failed", ["page.test.js > title in index.html"]), verdict()]
+
+    def fail(*_, **__):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(engine.project_files if broken == "read_files" else engine.Swarms, broken, fail)
+    await h.begin()
+    await h.wait("done")
+    if broken == "read_files":  # the worker still gets the failure, without the test's source
+        assert "title in index.html" in h.calls[2]["feedback"] and "expects a title" not in h.calls[2]["feedback"]
+    else:  # the reviewer sees what failed
+        assert len(h.calls) == 2 and h.review["tests"][""]["status"] == "failed"
 
 
 async def test_an_outdated_test_can_be_handed_to_the_workers(tested, app_project):
