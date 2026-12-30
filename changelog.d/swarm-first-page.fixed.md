@@ -1,1 +1,0 @@
-- **A finished swarm opens on its home page.** The Swarms view could stay on whichever page was written first, such as an empty confirmation page.
