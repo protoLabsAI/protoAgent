@@ -1,1 +1,0 @@
-- **Skip web search results that cannot be opened.** Broken redirect links are dropped, and the search retries when nothing usable is left.

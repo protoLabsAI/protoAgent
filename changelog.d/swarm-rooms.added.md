@@ -1,1 +1,0 @@
-- **Let a swarm worker ask a teammate.** The lead can let one worker ask another a single question, with bounded, private replies.

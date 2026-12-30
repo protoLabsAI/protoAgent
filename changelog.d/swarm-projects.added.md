@@ -1,3 +1,0 @@
-- **Put a swarm's work in a project.** Save finished files to a new or existing project, open them in the live Preview, and undo the save. Agents can do the same from a chat.
-- **Start a swarm from a project.** Choose the files workers should change or match. If one changes before you save, nothing is overwritten without your say.
-- **Ask a swarm for versions.** Get two to four complete takes made in parallel and pick one, or flip between them in the chat.
