@@ -747,7 +747,7 @@ const show = (focus) => { drawn = ''; draw(focus); };
 const confirm2 = (what, act) => { if (confirming === what) { confirming = ''; return act(); } confirming = what; draw(); };
 const actions = {
   pop: d => { pop = pop === d.pop ? '' : d.pop; draw(); if (pop) $('sw').querySelector(`.pop:not([hidden]) :is(input,button)`)?.focus(); },
-  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = ''; full = false; pop = ''; await refresh('title'); },
+  run: async d => { selected = d.id; run = null; worker = null; mode = 'view'; file = picked = ''; full = false; pop = ''; await refresh('title'); },
   new: () => { prefill = null; pick = { project: '', chosen: new Set(), find: '' }; loadPlaces().catch(() => {}); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   again: () => { prefill = { goal: run.goal, budget: Math.min(64, Math.max(24, run.budget)), concurrency: run.concurrency, peer_checks: run.peer_checks, versions: run.versions }; const { project, base } = run; loadPlaces().catch(() => {}); choose(project, base).catch(showError); selected = ''; run = null; worker = null; mode = 'view'; show('goal'); },
   'cancel-new': async () => { prefill = null; selected = null; await refresh('title'); },
