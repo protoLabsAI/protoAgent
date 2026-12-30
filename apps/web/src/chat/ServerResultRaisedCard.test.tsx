@@ -66,7 +66,6 @@ afterEach(() => {
 
 describe("settled server-initiated turns wear the raised scheduled card", () => {
   const CASES: [origin: string, label: string][] = [
-    ["scheduler", "Scheduled task"],
     ["watch-9f3", "Watch trigger"],
     ["inbox", "Inbox message"],
     ["webhook", "Webhook trigger"],
@@ -108,7 +107,7 @@ describe("settled server-initiated turns wear the raised scheduled card", () => 
   });
 
   it("toggles from the keyboard (Enter / Space), like the recurring chip", () => {
-    render(settled("scheduler"));
+    render(settled("watch"));
     const press = (key: string) =>
       act(() => {
         head().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
@@ -124,9 +123,9 @@ describe("settled server-initiated turns wear the raised scheduled card", () => 
   });
 
   it("marks a failed turn with the existing --failed modifier", () => {
-    render(settled("scheduler", { status: "error", content: "**Turn failed:** boom" }));
+    render(settled("watch", { status: "error", content: "**Turn failed:** boom" }));
     expect(card()!.className).toContain("chat-scheduled-card--failed");
-    expect(title()).toBe("Scheduled task — Turn failed: boom");
+    expect(title()).toBe("Watch trigger — Turn failed: boom");
   });
 
   it("says so when the turn produced no text", () => {
@@ -140,7 +139,7 @@ describe("settled server-initiated turns wear the raised scheduled card", () => 
         h(
           QueryClientProvider,
           { client: qc },
-          h(ChatMessageView, { message: settled("scheduler") }),
+          h(ChatMessageView, { message: settled("watch") }),
           h(ChatMessageView, { message: settled("inbox") }),
         ),
       ),
@@ -151,7 +150,7 @@ describe("settled server-initiated turns wear the raised scheduled card", () => 
   });
 
   it("leaves a still-streaming server turn full-size", () => {
-    render(settled("scheduler", { status: "streaming" }));
+    render(settled("watch", { status: "streaming" }));
     expect(card()).toBeNull();
   });
 });
@@ -184,7 +183,7 @@ describe("the self-improvement review", () => {
 });
 
 describe("the conversation continuing is not carded", () => {
-  it.each([GOAL_RUN_ORIGIN, WAIT_RESUME_ORIGIN, "background-resume", "delegate-result"])(
+  it.each(["scheduler", GOAL_RUN_ORIGIN, WAIT_RESUME_ORIGIN, "background-resume", "delegate-result"])(
     "%s stays a full-size message with its answer and tool calls showing",
     (origin) => {
       render(settled(origin));

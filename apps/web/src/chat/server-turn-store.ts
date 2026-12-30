@@ -30,6 +30,10 @@ const GOAL_RUN_TRIGGER_PREFIX = "goal-run:";
 export const WAIT_RESUME_ORIGIN = "wait-resume";
 const WAIT_TRIGGER_PREFIX = "wait:";
 
+// A watch reaction. Also a `scheduler` fire on the wire, under a `watch-<id>` job id. A watch can
+// trip many times, so it keeps the compact card a one-time scheduled reply no longer uses.
+const WATCH_TRIGGER_PREFIX = "watch-";
+
 // The self-improvement review (graph/self_improvement.py). Also an ordinary `scheduler` fire
 // on the wire, queued into the chat whose work it reviews under a `self-improvement-<id>` job
 // id. It is NOT the conversation continuing — it still settles as a result card — but it is
@@ -39,13 +43,15 @@ const SELF_IMPROVEMENT_TRIGGER_PREFIX = "self-improvement-";
 
 /** The origin the console renders a server turn under: `goal` for a goal drive turn (by its
  *  `goal-run:` trigger), `wait-resume` for a `wait` wake-up (by its `wait:` trigger),
- *  `self-improvement` for a self-improvement review (by its `self-improvement-` trigger), else
+ *  `self-improvement` for a self-improvement review (by its `self-improvement-` trigger),
+ *  `watch` for a watch reaction (by its `watch-` trigger), else
  *  the server's own origin token unchanged. */
 export function effectiveOrigin(origin: unknown, trigger: unknown): string {
   const t = String(trigger ?? "");
   if (t.startsWith(GOAL_RUN_TRIGGER_PREFIX)) return GOAL_RUN_ORIGIN;
   if (t.startsWith(WAIT_TRIGGER_PREFIX)) return WAIT_RESUME_ORIGIN;
   if (t.startsWith(SELF_IMPROVEMENT_TRIGGER_PREFIX)) return SELF_IMPROVEMENT_ORIGIN;
+  if (t.startsWith(WATCH_TRIGGER_PREFIX)) return "watch";
   return String(origin ?? "");
 }
 
@@ -107,12 +113,15 @@ export function originForSession(sessionId: string): string {
 // A goal run is the same: the operator set the goal to watch the agent work toward it, so its
 // turns stay full-size (tool cards and all) rather than folding into a collapsed card. So does a
 // `wait` wake-up: the agent paused its own work in this chat and is resuming it.
-const CONVERSATIONAL_ORIGINS = new Set(["background-resume", "delegate-result", GOAL_RUN_ORIGIN, WAIT_RESUME_ORIGIN]);
+// `scheduler` is a one-time follow-up in this chat, such as a finished swarm or "check back at 3":
+// a reply someone is waiting for. A repeating job runs in its own thread (ADR 0129) and reports
+// through ScheduledReportCard, so it never lands here.
+const CONVERSATIONAL_ORIGINS = new Set(["background-resume", "delegate-result", "scheduler", GOAL_RUN_ORIGIN, WAIT_RESUME_ORIGIN]);
 
 /** Whether a SETTLED server-initiated turn collapses into the compact result card (#3028).
- *  A scheduled fire, a watch reaction or an inbox/webhook trigger is a run the operator didn't
- *  start in this conversation, and #3028 keeps those visually secondary. A turn answering the
- *  agent's own background reports or a delegate's result is the conversation continuing: it
+ *  A watch reaction or an inbox/webhook trigger is a run the operator didn't start in this
+ *  conversation, and #3028 keeps those visually secondary. A one-time scheduled follow-up, or a
+ *  turn answering background reports or a delegate's result, is the conversation continuing: it
  *  streams into the chat full-size, and folding it into a differently-tinted card the moment
  *  it settled yanked the text out from under someone reading it. Those stay chat messages. */
 export function rendersAsResultCard(origin: string | undefined): boolean {
