@@ -1,1 +1,0 @@
-- **Compare swarm strategies.** Run a live matched-budget evaluation of solo work, independent drafts, dependencies and peer checks.

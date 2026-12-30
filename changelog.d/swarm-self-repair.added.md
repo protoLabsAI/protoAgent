@@ -1,2 +1,0 @@
-- **Swarms repair rejected work before asking for help.** A worker edits its own rejected reply, the lead rewrites or splits a part that fails twice, and a rejected review is redone once. A stopped run says what was tried and what it needs.
-- **A redesigned Swarms view.** Results open first, the plan reads as steps, and finished files stay available when a run stops. You can give direction, allow more attempts or accept a draft the reviewer sent back.

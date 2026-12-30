@@ -15,6 +15,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.276.0] - 2026-12-30
+
+### Added
+- **Filesystem settings now include an approval option for changes to existing files (#6093).**
+  `filesystem.write_requires_approval` defaults to off. This change saves the preference.
+  Approval prompts for edits and replacements will follow separately. Refs #6070.
+
+- **The agent can be made to ask before it overwrites or edits an existing file (#6095).**
+  With `filesystem.write_requires_approval` on, `write_file` pauses for operator approval
+  before replacing a file that already exists (creating a new file never asks), and
+  `edit_file` pauses before it writes. A decline leaves the file unchanged. Off by default,
+  so `write: true` projects are still edited without asking. Refs #6070.
+
+- **Finished swarm apps run in the console (#6112).** A website or app a swarm built opens running in the Swarms view, in a sandbox, with a full view and its source one click away. Code is highlighted with the same colours as the code viewer.
+- **Agents manage their own swarms (#6112).** Scheduled jobs and check-ins can start, read and change swarms, and a chat is woken when its swarm finishes or needs a decision.
+
+- **Save accepted swarms to Artifacts (#6112).** Create a versioned local ZIP for a reviewed revision and retain its receipt.
+
+- **Bring your other agents into a swarm (#6112).** Any connected ACP or A2A agent can do a part. Name it in your request or pick it in the view. Repeating a handoff whose outcome is unknown needs your confirmation.
+
+- **Compare swarm strategies (#6112).** Run a live matched-budget evaluation of solo work, independent drafts, dependencies and peer checks.
+
+- **Inspect swarm assignments in Org Chart (#6112).** Filter by run, follow dependencies and open individual attempts in Run Inspector.
+
+- **Put a swarm's work in a project (#6113).** Save finished files to a new or existing project, open them in the live Preview, and undo the save. Agents can do the same from a chat.
+- **Start a swarm from a project (#6113).** Choose the files workers should change or match. If one changes before you save, nothing is overwritten without your say.
+- **Ask a swarm for versions (#6113).** Get two to four complete takes made in parallel and pick one, or flip between them in the chat.
+
+- **Let a swarm worker ask a teammate (#6112).** The lead can let one worker ask another a single question, with bounded, private replies.
+
+- **Share background capacity (#6112).** Coordinators outside a background slot can await bounded steps under the shared concurrency limit. An optional task ID connects each subagent attempt to its ledger entry.
+
+- **Swarms repair rejected work before asking for help (#6112).** A worker edits its own rejected reply, the lead rewrites or splits a part that fails twice, and a rejected review is redone once. A stopped run says what was tried and what it needs.
+- **A redesigned Swarms view (#6112).** Results open first, the plan reads as steps, and finished files stay available when a run stops. You can give direction, allow more attempts or accept a draft the reviewer sent back.
+
+- **Test swarm results before you see them (#6118).** When a swarm starts from a project, it can run that project's own tests on a temporary copy, and workers fix what they broke. You approve the command once per project.
+
+- **Let swarm workers use the web (#6117).** Workers can search and read pages when a task needs current facts, and results link their sources.
+
+- **Run a swarm for one task (#6112).** Write, compare, explore, plan or build. Steer parallel workers and review one answer or ZIP.
+  Enable peer checks to compare evidence, and inspect the full run in the console.
+  Swarms is on by default, also for agents you update. Turn it off in **Settings → Plugins**.
+  Use Swarms directly or assign a task to `swarm` on a compatible Project Board.
+
+### Changed
+- **Per-turn Undo and Redo of the agent's file changes work without the code pane (#6097).** A chat turn that wrote, edited or deleted files now shows its Undo / Redo row whenever the filesystem tools are on, even with `filesystem.code_pane` off (the default), so a file the agent emptied or rewrote can be restored from the console. With the pane off the changed paths show as plain text and the Diff links and Preview pair (which open the pane) are left out. The journal list, undo and redo routes now answer 404 `disabled` only when `filesystem.enabled` is off; the preview and variations routes still need the code pane. Fixes #6070.
+
+### Fixed
+- **Chat reconnects when a phone loses its connection during a job (#6120).** The conversation follows the running task or shows its completed reply without sending the request again.
+
+- **Preview keeps its size after it restarts the browser (#6115).** When a sleeping Mac display stopped the browser from drawing, the reopened page came back at the wrong size. The pane also says the page is loading instead of "No page open".
+
+- **Skip web search results that cannot be opened (#6117).** Broken redirect links are dropped, and the search retries when nothing usable is left.
+
+### Security
+- **Shell approval settings resist changes outside the console (#6098).** Startup and reload keep the last console-approved values when a config edit disables approval, enables bypass, or adds commands that skip approval. Settings warns about the edit on save. Stricter edits still take effect. Refs #6071.
+
+- **execute_code now asks for operator approval before running Python (#6094).** With `filesystem.run_requires_approval` enabled, one-shot scripts and session kernels use the same approval prompt as `run_command`. A decline or a caller without approval privileges leaves the script unrun. An allowed per-turn `/bypass` skips the prompt and logs a warning. The `filesystem.run_auto_approve` shell allowlist never approves Python scripts. Refs #6071.
+
+### Docs
+- **Docs warn that execute_code can get around shell-command approval (#6099).** The "Require approval per command" setting and the configuration reference now say that the approval also covers execute_code, that its scripts run as the server user and can do anything a shell command can, that a weaker approval value written to the config file outside the console is not applied until saved through the console, and that `plugins.disabled: [execute_code]` turns code execution off. The sandboxing guide carries a matching sentence. Fixes #6071.
+
 ## [0.275.0] - 2026-12-28
 
 ### Added

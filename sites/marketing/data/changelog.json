@@ -1,5 +1,36 @@
 [
   {
+    "version": "v0.276.0",
+    "date": "2026-12-30",
+    "changes": [
+      "Filesystem settings now include an approval option for changes to existing files (#6093).",
+      "The agent can be made to ask before it overwrites or edits an existing file (#6095).",
+      "Finished swarm apps run in the console (#6112).",
+      "Agents manage their own swarms (#6112).",
+      "Save accepted swarms to Artifacts (#6112).",
+      "Bring your other agents into a swarm (#6112).",
+      "Compare swarm strategies (#6112).",
+      "Inspect swarm assignments in Org Chart (#6112).",
+      "Put a swarm's work in a project (#6113).",
+      "Start a swarm from a project (#6113).",
+      "Ask a swarm for versions (#6113).",
+      "Let a swarm worker ask a teammate (#6112).",
+      "Share background capacity (#6112).",
+      "Swarms repair rejected work before asking for help (#6112).",
+      "A redesigned Swarms view (#6112).",
+      "Test swarm results before you see them (#6118).",
+      "Let swarm workers use the web (#6117).",
+      "Run a swarm for one task (#6112).",
+      "Per-turn Undo and Redo of the agent's file changes work without the code pane (#6097).",
+      "Chat reconnects when a phone loses its connection during a job (#6120).",
+      "Preview keeps its size after it restarts the browser (#6115).",
+      "Skip web search results that cannot be opened (#6117).",
+      "Shell approval settings resist changes outside the console (#6098).",
+      "execute_code now asks for operator approval before running Python (#6094).",
+      "Docs warn that execute_code can get around shell-command approval (#6099)."
+    ]
+  },
+  {
     "version": "v0.275.0",
     "date": "2026-12-28",
     "changes": [
