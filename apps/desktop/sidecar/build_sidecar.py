@@ -546,8 +546,10 @@ def main() -> None:
     for mod in EXCLUDE:
         exclude += ["--exclude-module", mod]
 
+    # Swarms is loaded from a data directory. PyInstaller never sees the
+    # dependency on the standard library topological sorter in swarms/plan.py.
+    hidden = ["--hidden-import", "graphlib"]
     # Collect the dynamically-dispatched CLI modules (#2136) — the static scan misses them.
-    hidden: list[str] = []
     for mod in CLI_FORWARD_MODULES:
         hidden += ["--hidden-import", mod]
 
