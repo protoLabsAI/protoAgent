@@ -19,8 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Filesystem settings now include an approval option for changes to existing files (#6093).**
-  `filesystem.write_requires_approval` defaults to off. This change saves the preference.
-  Approval prompts for edits and replacements will follow separately. Refs #6070.
+  `filesystem.write_requires_approval` is off by default. The next entry says what it does. Refs #6070.
 
 - **The agent can be made to ask before it overwrites or edits an existing file (#6095).**
   With `filesystem.write_requires_approval` on, `write_file` pauses for operator approval
