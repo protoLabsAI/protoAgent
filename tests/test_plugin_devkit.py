@@ -1040,7 +1040,8 @@ def test_verify_bundle_tool_rejects_non_bundle(monkeypatch):
 # ── 2735 review follow-through ─────────────────────────────────────────────────
 
 
-def test_update_plugin_single_release_tag_success(monkeypatch):
+@pytest.mark.parametrize("recorded", ["v1.0.0", ""])
+def test_update_plugin_single_release_tag_success(monkeypatch, recorded):
     """The success branch the 2735 review called untested: release-tag bump via
     check_plugin_update → force reinstall → module purge → live reload."""
     mod = _load_devkit_module(None)
@@ -1050,7 +1051,7 @@ def test_update_plugin_single_release_tag_success(monkeypatch):
     monkeypatch.setattr(
         installer,
         "list_installed",
-        lambda: [{"id": "demo", "source_url": "https://x/demo", "requested_ref": "v1.0.0", "resolved_sha": "a" * 40}],
+        lambda: [{"id": "demo", "source_url": "https://x/demo", "requested_ref": recorded, "resolved_sha": "a" * 40}],
     )
     monkeypatch.setattr(installer, "check_plugin_update", lambda e: {"latest_ref": "v2.0.0"})
     seen: dict = {}
