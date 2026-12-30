@@ -1,0 +1,1 @@
+- **Swarms loads on desktop.** The app now includes the Python module that Swarms uses to order tasks by their dependencies.

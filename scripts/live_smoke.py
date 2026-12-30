@@ -141,6 +141,18 @@ def main() -> int:
             return 1
         print("ok: /healthz 200 (lean server booted + graph compiled)")
 
+        # A healthy server can still have failed plugin imports. Check the actual
+        # frozen runtime, where path-loaded plugins cannot see the build environment.
+        if args.bin_path:
+            with urllib.request.urlopen(f"http://127.0.0.1:{agent_port}/api/runtime/status", timeout=15) as r:
+                plugins = json.load(r)["plugins"]
+            swarms = next((p for p in plugins if p["id"] == "swarms"), None)
+            if not swarms or not swarms.get("loaded") or swarms.get("error"):
+                reason = (swarms or {}).get("error") or "missing or disabled"
+                print(f"FAIL: bundled Swarms plugin did not load ({reason})")
+                return 1
+            print("ok: bundled Swarms plugin loaded")
+
         if args.expect_console:
             # The desktop-sidecar contract (#2411): /app serves the bundled SPA.
             # 200 here is only reachable when mount_react_app found dist/index.html
