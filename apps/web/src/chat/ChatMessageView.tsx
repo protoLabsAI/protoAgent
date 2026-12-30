@@ -163,12 +163,12 @@ export function ChatMessageView({
   if (message.home?.kind) {
     return <HomeAlertCard message={message} home={message.home} sessionId={actions?.sessionId} />;
   }
-  // Server-initiated RESULT (#3028): a SETTLED scheduled fire, watch reaction, or autonomous
+  // Server-initiated RESULT (#3028): a SETTLED watch reaction, inbox message, or autonomous
   // wake carries an `origin` tag (set by ChatResumeWatch — the live streaming preview does NOT,
   // so an in-flight turn still renders full-size). These are visually secondary to the operator's
   // own turns, so they collapse into the same raised, expandable card a scheduled result uses
   // instead of a full-size bubble.
-  // Not a turn answering background reports or a delegate's result: that is the conversation
+  // Not a scheduled follow-up, or a turn answering background reports or a delegate: that is the conversation
   // itself, and it settles in place as the message the reader was already reading.
   if (showsServerResultCard(message)) {
     return <ServerResultRaisedCard message={message} onCancelDelegation={onCancelDelegation} onDismissToolCall={onDismissToolCall} />;
@@ -970,7 +970,7 @@ function ScheduledChip({
   );
 }
 
-// The server-initiated RESULT CARD — a settled scheduled fire, watch reaction, inbox/webhook
+// The server-initiated RESULT CARD — a settled watch reaction, inbox/webhook
 // trigger, delegated task or self-improvement review, delivered back to the chat it ran in.
 // It wears the SAME raised card as a scheduled result (.chat-scheduled-card, #2990): the
 // calendar/clock head, titled by trigger, COLLAPSED by default. The head is the disclosure

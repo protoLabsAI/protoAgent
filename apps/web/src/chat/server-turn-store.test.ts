@@ -243,7 +243,7 @@ describe("serverResultPreview (collapsed summary line, #3028)", () => {
 
 describe("rendersAsResultCard — which settled turns collapse into the card", () => {
   it("collapses side-channel runs the operator didn't start here (#3028)", () => {
-    for (const o of ["scheduler", "watch-job-7", "watch", "inbox", "webhook", "background", "something-new"]) {
+    for (const o of ["watch-job-7", "watch", "inbox", "webhook", "background", "something-new"]) {
       expect(rendersAsResultCard(o)).toBe(true);
     }
   });
@@ -254,6 +254,10 @@ describe("rendersAsResultCard — which settled turns collapse into the card", (
     expect(rendersAsResultCard("background-resume")).toBe(false);
     expect(rendersAsResultCard("delegate-result")).toBe(false);
     expect(rendersAsResultCard(" Background-Resume ")).toBe(false);
+    // A one-time scheduled follow-up, such as a finished swarm, is a reply someone is waiting for.
+    expect(rendersAsResultCard(effectiveOrigin("scheduler", "swarm-sw-1-1-10-done"))).toBe(false);
+    // A watch can trip many times, so it stays compact.
+    expect(rendersAsResultCard(effectiveOrigin("scheduler", "watch-w1"))).toBe(true);
   });
 
   it("never carded an operator-initiated turn (no origin)", () => {
@@ -277,8 +281,6 @@ describe("goal runs", () => {
     expect(labelForOrigin(GOAL_RUN_ORIGIN)).toBe("driving the goal…");
     expect(serverResultLabel(GOAL_RUN_ORIGIN)).toBe("Goal run");
     expect(rendersAsResultCard(GOAL_RUN_ORIGIN)).toBe(false);
-    // A plain scheduled fire still collapses.
-    expect(rendersAsResultCard("scheduler")).toBe(true);
   });
 });
 
