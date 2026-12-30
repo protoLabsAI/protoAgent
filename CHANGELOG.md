@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.277.0] - 2026-12-30
+
+### Changed
+- **Plugin updates now mean a new release (#6126).** A plugin installed without a chosen branch shows an update only when a newer version is out, and the badge names that version. Changes that aren't released yet, such as a README edit, no longer show.
+- **Plugins that follow a branch, or have no releases, say "new commits" (#6126).** After updating one, the message says when the version stayed the same.
+
+### Fixed
+- **A scheduled reply in your chat stays open (#6127).** When a swarm finished, or a one-time task ran, the agent's answer folded into a closed card as soon as it was done, so it looked like nothing had happened. It now stays in the chat like any other reply.
+
 ## [0.276.1] - 2026-12-30
 
 ### Fixed

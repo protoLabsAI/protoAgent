@@ -1,1 +1,0 @@
-- **A scheduled reply in your chat stays open.** When a swarm finished, or a one-time task ran, the agent's answer folded into a closed card as soon as it was done, so it looked like nothing had happened. It now stays in the chat like any other reply.
