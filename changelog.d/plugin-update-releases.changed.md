@@ -1,2 +1,2 @@
 - **Plugin updates now mean a new release.** A plugin installed without a chosen branch shows an update only when a newer version is out, and the badge names that version. Changes that aren't released yet, such as a README edit, no longer show.
-- **Plugins that follow a branch say "new commits".** After updating one, the message says when the version stayed the same.
+- **Plugins that follow a branch, or have no releases, say "new commits".** After updating one, the message says when the version stayed the same.

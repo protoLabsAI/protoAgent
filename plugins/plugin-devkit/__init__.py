@@ -1220,14 +1220,8 @@ async def update_plugin(plugin_id: str) -> str:
         # Moved into core — the installed copy is ignored; nothing to pull (the same
         # answer the console's Update route gives, as a 409).
         return f"✗ nothing to update: {installer.superseded_reason(plugin_id, str(entry.get('source_url')), bundled)}"
-    ref = entry.get("requested_ref", "") or None
-    if not ref or installer.is_release_tag(ref):
-        try:
-            status = await asyncio.to_thread(installer.check_plugin_update, entry)
-            ref = status.get("latest_ref") or ref
-        except Exception:  # noqa: BLE001 — best-effort; fall back to the recorded ref
-            pass
     try:
+        ref = await asyncio.to_thread(installer.update_ref, entry)
         summary = await asyncio.to_thread(
             installer.install, entry.get("source_url", ""), ref, force=True, by="devkit", allow=_config_allowlist()
         )

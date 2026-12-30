@@ -1160,7 +1160,7 @@ Scheduler **enable/disable** is YAML-controlled (`middleware.scheduler` above) s
 
 A git-URL-installed plugin is pinned in `plugins.lock` at the ref you installed
 (a branch, a release tag, or an exact commit). Without a ref it follows the repo's
-releases. By default updates are **manual**: the console **Plugins** panel names the
+releases, or its newest commit if there are none. By default updates are **manual**: the console **Plugins** panel names the
 newer release, or says *new commits* for a plugin on a branch, and the **Update**
 button installs it + hot-reloads
 (`POST /api/plugins/{id}/update`).

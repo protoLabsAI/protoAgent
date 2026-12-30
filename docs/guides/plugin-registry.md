@@ -64,7 +64,7 @@ try one task afterwards. If the app asks for a restart, quit and reopen it.
 | **pinned** | It targets an exact commit and does not follow newer commits |
 | **check failed** | The remote update check failed; inspect the reason |
 
-A plugin installed without a ref follows its releases, so changes that aren't
+If its repo has releases, a plugin installed without a ref follows them, so changes that aren't
 released yet don't show as updates. To follow unreleased code instead, install it
 from a branch, such as `--ref main`.
 

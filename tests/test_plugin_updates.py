@@ -206,6 +206,7 @@ def test_release_tag_pin_reports_newer_semver_tag(monkeypatch):
         ("", "1.2.0", ["v1.2.0"], False, None),  # only unreleased commits since
         ("", "1.3.0", ["v1.2.0"], False, None),  # the installed code is ahead of the last release
         ("", "1.9.0", ["v1.9.0", "v1.10.0"], True, "v1.10.0"),
+        ("", "1.2.0+build.7", ["v1.3.0"], True, "v1.3.0"),
         ("", "1.2.0", [], True, None),  # no releases: follow commits
         ("", None, ["v1.2.0"], True, None),  # no installed copy, such as a bundle
         ("main", "1.2.0", ["v1.2.0", "v1.3.0"], True, None),  # a chosen branch
@@ -221,6 +222,16 @@ def test_a_plugin_without_a_ref_follows_releases(monkeypatch, tmp_path, ref, ins
     monkeypatch.setattr(installer, "_git", lambda *a, **k: listing if "--tags" in a else f"{_LATEST}\tHEAD")
     row = installer.check_updates()[0]
     assert (row["behind"], row["latest_ref"], row["error"]) == (behind, latest_ref, None)
+
+
+@pytest.mark.parametrize("error", [None, "ls-remote timed out"])
+def test_an_update_never_falls_back_to_unreleased_code(monkeypatch, error):
+    entry = {"id": "demo", "source_url": "https://x/y.git", "requested_ref": ""}
+    monkeypatch.setattr(
+        installer, "check_plugin_update", lambda e: {"behind": False, "latest_ref": None, "error": error}
+    )
+    with pytest.raises(installer.InstallError, match=error or "already up to date"):
+        installer.update_ref(entry)
 
 
 def test_release_tag_pin_with_no_newer_tag_is_up_to_date(monkeypatch):
@@ -478,13 +489,14 @@ def test_update_route_installs_the_newest_release(monkeypatch, recorded):
         ],
     )
     monkeypatch.setattr(installer, "live_plugins_dir", lambda: __import__("pathlib").Path("/tmp/none"))
-    _wire_state(monkeypatch, enabled=[], disabled=[], meta=[{"id": "demo", "version": "0.14.2", "views": []}])
+    _wire_state(monkeypatch, enabled=[], disabled=[], meta=[{"id": "demo", "views": []}])
     monkeypatch.setattr(
         installer,
         "check_plugin_update",
         lambda e: {"id": "demo", "behind": True, "latest_ref": "v0.14.3", "latest_sha": _LATEST},
     )
 
+    monkeypatch.setattr(installer, "installed_version", lambda pid: "0.14.2")
     install_calls: list = []
 
     def _install(url, ref=None, *, force=False, by="cli", allow=None):

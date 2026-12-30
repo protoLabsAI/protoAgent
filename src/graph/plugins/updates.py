@@ -16,6 +16,7 @@ lazily (it imports this module at its bottom, so a top-level import here would c
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from types import ModuleType
@@ -117,7 +118,7 @@ def _ls_remote_tags(source_url: str) -> dict[str, str]:
     return tags
 
 
-def _installed_version(plugin_id: str) -> str:
+def installed_version(plugin_id: str) -> str:
     """The version in the installed copy's manifest, or "" when there is no copy."""
     from graph.plugins.manifest import load_manifest
 
@@ -183,7 +184,7 @@ def check_plugin_update(entry: dict) -> dict:
             latest = tags.get(requested_ref, "")
         else:
             # A bundle has no installed copy of its own, so it always compares commits.
-            installed = inst._semver_key(_installed_version(str(pid))) if not requested_ref else None
+            installed = inst._semver_key(re.split(r"[-+]", installed_version(str(pid)))[0]) if not requested_ref else None
             releases = {n: s for n, s in inst._ls_remote_tags(source_url).items() if inst._semver_key(n)} if installed else {}
             if releases:
                 name = max(releases, key=inst._semver_key)
@@ -209,6 +210,20 @@ def check_plugin_update(entry: dict) -> dict:
     # too, so a plain (case-insensitive) inequality is the behind signal.
     result["behind"] = bool(current_sha) and latest.lower() != current_sha.lower()
     return result
+
+
+def update_ref(entry: dict) -> str | None:
+    """The ref an explicit update of ``entry`` installs. Without a recorded ref, raises
+    ``InstallError`` when nothing newer is out or the check failed: installing the default
+    branch instead would hand a plugin that follows releases unreleased code."""
+    inst = _inst()
+    ref = entry.get("requested_ref", "") or None
+    if ref and not inst.is_release_tag(ref):
+        return ref  # a named branch: re-installing it pulls its newest commit
+    status = inst.check_plugin_update(entry)
+    if not (ref or status.get("latest_ref") or status.get("behind")):
+        raise inst.InstallError(status.get("error") or f"{entry.get('id')} is already up to date")
+    return status.get("latest_ref") or ref
 
 
 def check_updates() -> list[dict]:
