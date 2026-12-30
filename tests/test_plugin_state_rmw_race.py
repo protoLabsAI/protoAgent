@@ -130,7 +130,9 @@ async def test_a_side_effect_rewrite_does_not_undo_a_concurrent_enable(
 
     monkeypatch.setattr(installer, "sync", lambda **_k: [{"id": "base", "status": "installed"}])
     monkeypatch.setattr(
-        installer, "list_installed", lambda: [{"id": "base", "source_url": "https://example.test/base"}]
+        installer,
+        "list_installed",
+        lambda: [{"id": "base", "source_url": "https://example.test/base", "requested_ref": "main"}],
     )
     monkeypatch.setattr(installer, "install", lambda *a, **_k: {"id": "base", "version": "1", "resolved_sha": "abc"})
     monkeypatch.setattr(installer, "uninstall", lambda pid, purge=False: {"id": pid, "removed": ["dir"]})

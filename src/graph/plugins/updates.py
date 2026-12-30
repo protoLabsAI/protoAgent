@@ -16,6 +16,7 @@ lazily (it imports this module at its bottom, so a top-level import here would c
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from types import ModuleType
@@ -117,13 +118,23 @@ def _ls_remote_tags(source_url: str) -> dict[str, str]:
     return tags
 
 
+def installed_version(plugin_id: str) -> str:
+    """The version in the installed copy's manifest, or "" when there is no copy."""
+    from graph.plugins.manifest import load_manifest
+
+    manifest = load_manifest(_inst().live_plugins_dir() / plugin_id) if plugin_id else None
+    return manifest.version if manifest else ""
+
+
 def check_plugin_update(entry: dict) -> dict:
     """Update status for one ``plugins.lock`` entry. A *pinned* plugin (its
     ``requested_ref`` is a full/abbrev commit SHA per ``_SHA_RE``) never
     auto-updates — we skip the network call entirely. A RELEASE-TAG ref
     (``vX.Y.Z``) is immutable, so "behind" there means a NEWER semver tag exists
     on the remote (reported as ``latest_ref`` — the pin-lifecycle signal, ADR
-    0049) — with a moved-tag compare as the fallback. Any other ref compares the
+    0049) — with a moved-tag compare as the fallback. With NO ref the plugin follows
+    releases too: "behind" means a release newer than the installed manifest version, so a
+    README commit is not an update. A named branch (or a repo without releases) compares the
     stored ``resolved_sha`` against the latest remote SHA. Any network/timeout/
     lookup failure is reported in ``error`` (non-fatal)."""
     inst = _inst()
@@ -172,6 +183,14 @@ def check_plugin_update(entry: dict) -> dict:
             # tag re-pointed at a different commit still counts as behind.
             latest = tags.get(requested_ref, "")
         else:
+            # A bundle has no installed copy of its own, so it always compares commits.
+            installed = inst._semver_key(re.split(r"[-+]", installed_version(str(pid)))[0]) if not requested_ref else None
+            releases = {n: s for n, s in inst._ls_remote_tags(source_url).items() if inst._semver_key(n)} if installed else {}
+            if releases:
+                name = max(releases, key=inst._semver_key)
+                if inst._semver_key(name) > installed:
+                    result.update(latest_ref=name, latest_sha=releases[name], behind=True)
+                return result
             latest = inst._ls_remote_sha(source_url, requested_ref)
     except subprocess.TimeoutExpired:
         result["error"] = f"ls-remote timed out after {inst._LSREMOTE_TIMEOUT_S:.0f}s"
@@ -191,6 +210,20 @@ def check_plugin_update(entry: dict) -> dict:
     # too, so a plain (case-insensitive) inequality is the behind signal.
     result["behind"] = bool(current_sha) and latest.lower() != current_sha.lower()
     return result
+
+
+def update_ref(entry: dict) -> str | None:
+    """The ref an explicit update of ``entry`` installs. Without a recorded ref, raises
+    ``InstallError`` when nothing newer is out or the check failed: installing the default
+    branch instead would hand a plugin that follows releases unreleased code."""
+    inst = _inst()
+    ref = entry.get("requested_ref", "") or None
+    if ref and not inst.is_release_tag(ref):
+        return ref  # a named branch: re-installing it pulls its newest commit
+    status = inst.check_plugin_update(entry)
+    if not (ref or status.get("latest_ref") or status.get("behind")):
+        raise inst.InstallError(status.get("error") or f"{entry.get('id')} is already up to date")
+    return status.get("latest_ref") or ref
 
 
 def check_updates() -> list[dict]:

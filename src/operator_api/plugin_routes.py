@@ -836,9 +836,10 @@ def register_plugin_routes(app) -> None:
         SAME path the enable toggle uses so the new code mounts.
 
         The target ref is the update check's ``latest_ref`` when one exists (a
-        release-tag pin moves tag → newer tag; re-installing the RECORDED tag would
-        be a no-op forever — tags are immutable), else the recorded ``requested_ref``
-        (a branch pulls its newest commit). Rewrites the lock with the new ref +
+        release-tag pin, or a plugin with no recorded ref, moves to the newest release;
+        re-installing the RECORDED tag would be a no-op forever — tags are immutable),
+        else the recorded ``requested_ref`` (a branch pulls its newest commit). See
+        ``installer.update_ref``. Rewrites the lock with the new ref +
         ``resolved_sha``. If the plugin is currently ENABLED we reload (so tools/
         middleware/MCP rebuild and the router re-mounts, #822); if it's
         installed-but-disabled we just re-install (nothing to reload yet).
@@ -859,17 +860,9 @@ def register_plugin_routes(app) -> None:
         bundled = installer.bundled_superseding(plugin_id, source_url)
         if bundled is not None:
             raise HTTPException(status_code=409, detail=installer.superseded_reason(plugin_id, source_url, bundled))
-        ref = entry.get("requested_ref", "") or None
-        if ref and installer.is_release_tag(ref):
-            # A release-tag pin is immutable — the update target is the newest
-            # semver tag (the check's latest_ref), not the recorded one. Branch
-            # refs skip this: re-installing the branch already pulls its head.
-            try:
-                status = await asyncio.to_thread(installer.check_plugin_update, entry)
-                ref = status.get("latest_ref") or ref
-            except Exception:  # noqa: BLE001 — best-effort; fall back to the recorded ref
-                pass
+        previous = await asyncio.to_thread(installer.installed_version, plugin_id)
         try:
+            ref = await asyncio.to_thread(installer.update_ref, entry)
             summary = await asyncio.to_thread(
                 installer.install, source_url, ref, force=True, by="console", allow=_sources_allowlist()
             )
@@ -916,6 +909,7 @@ def register_plugin_routes(app) -> None:
             "load_errors": load_errors,
             "id": plugin_id,
             "version": summary.get("version"),
+            "previous_version": previous,
             "resolved_sha": summary.get("resolved_sha"),
             "reloaded": reloaded,
             "restart_recommended": await _restart_needed([plugin_id]) if is_enabled else _is_live(plugin_id),

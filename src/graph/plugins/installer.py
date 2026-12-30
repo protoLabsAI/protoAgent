@@ -2288,4 +2288,6 @@ from graph.plugins.updates import (  # noqa: E402, F401 — re-exports
     check_bundle_updates,
     check_plugin_update,
     check_updates,
+    installed_version,
+    update_ref,
 )
