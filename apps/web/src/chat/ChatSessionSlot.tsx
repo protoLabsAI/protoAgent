@@ -1700,7 +1700,7 @@ export function ChatSessionSlot({
           reveal.flush();
           // WebKit can report a broken stream as EOF. Preserve the live bubble
           // and its tool cards until the subscription confirms the outcome.
-          if (taskActive && turnTaskId && !failed && !park.parked && !sawAuthoritativeText && !controller.signal.aborted) {
+          if (taskActive && turnTaskId && !failed && !park.parked && !controller.signal.aborted) {
             closedWhileActive = true;
             return;
           }

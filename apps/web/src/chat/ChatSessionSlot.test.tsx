@@ -181,7 +181,9 @@ it.each(["working", "TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_CO
     const stream = vi.spyOn(api, "streamChat").mockImplementation(async (_text, _session, callbacks) => {
       callbacks?.onTaskId?.("accepted");
       callbacks?.onTaskState?.("TASK_STATE_WORKING");
-      callbacks?.onText?.("Part", true);
+      // The first server chunk creates the artifact. Later chunks append.
+      callbacks?.onText?.("Pa", false);
+      callbacks?.onText?.("rt", true);
       if (state === "silent-close") return callbacks?.onDone?.();
       throw new TypeError("Load failed");
     });
