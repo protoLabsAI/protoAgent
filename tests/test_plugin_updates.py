@@ -200,6 +200,29 @@ def test_release_tag_pin_reports_newer_semver_tag(monkeypatch):
     assert row["latest_sha"] == _LATEST
 
 
+@pytest.mark.parametrize(
+    "ref, installed, tags, behind, latest_ref",
+    [
+        ("", "1.2.0", ["v1.2.0"], False, None),  # only unreleased commits since
+        ("", "1.3.0", ["v1.2.0"], False, None),  # the installed code is ahead of the last release
+        ("", "1.9.0", ["v1.9.0", "v1.10.0"], True, "v1.10.0"),
+        ("", "1.2.0", [], True, None),  # no releases: follow commits
+        ("", None, ["v1.2.0"], True, None),  # no installed copy, such as a bundle
+        ("main", "1.2.0", ["v1.2.0", "v1.3.0"], True, None),  # a chosen branch
+    ],
+)
+def test_a_plugin_without_a_ref_follows_releases(monkeypatch, tmp_path, ref, installed, tags, behind, latest_ref):
+    _lock(monkeypatch, [{"id": "demo", "source_url": "https://x/y.git", "requested_ref": ref, "resolved_sha": _CUR}])
+    monkeypatch.setattr(installer, "live_plugins_dir", lambda: tmp_path)
+    if installed:
+        (tmp_path / "demo").mkdir()
+        (tmp_path / "demo/protoagent.plugin.yaml").write_text(f"id: demo\nname: Demo\nversion: {installed}\n")
+    listing = "\n".join(f"{_LATEST}\trefs/tags/{t}" for t in tags)
+    monkeypatch.setattr(installer, "_git", lambda *a, **k: listing if "--tags" in a else f"{_LATEST}\tHEAD")
+    row = installer.check_updates()[0]
+    assert (row["behind"], row["latest_ref"], row["error"]) == (behind, latest_ref, None)
+
+
 def test_release_tag_pin_with_no_newer_tag_is_up_to_date(monkeypatch):
     _lock(
         monkeypatch,
@@ -438,23 +461,24 @@ def test_update_route_reinstalls_and_reloads(monkeypatch):
     assert captured["config"]["plugins"]["enabled"] == ["demo"]
 
 
-def test_update_route_moves_a_release_tag_pin_to_the_newest_tag(monkeypatch):
-    """A tag-pinned plugin (requested_ref vX.Y.Z) must update to the check's
-    ``latest_ref`` — re-installing the RECORDED tag is a no-op forever (immutable)."""
+@pytest.mark.parametrize("recorded", ["v0.14.2", ""])
+def test_update_route_installs_the_newest_release(monkeypatch, recorded):
+    """A tag-pinned plugin (requested_ref vX.Y.Z), or one with no ref, must update to the
+    check's ``latest_ref`` — re-installing the RECORDED tag is a no-op forever (immutable)."""
     _lock(
         monkeypatch,
         [
             {
                 "id": "demo",
                 "source_url": "https://x/y.git",
-                "requested_ref": "v0.14.2",
+                "requested_ref": recorded,
                 "resolved_sha": _CUR,
                 "present": True,
             },
         ],
     )
     monkeypatch.setattr(installer, "live_plugins_dir", lambda: __import__("pathlib").Path("/tmp/none"))
-    _wire_state(monkeypatch, enabled=[], disabled=[], meta=[{"id": "demo", "views": []}])
+    _wire_state(monkeypatch, enabled=[], disabled=[], meta=[{"id": "demo", "version": "0.14.2", "views": []}])
     monkeypatch.setattr(
         installer,
         "check_plugin_update",
@@ -470,7 +494,7 @@ def test_update_route_moves_a_release_tag_pin_to_the_newest_tag(monkeypatch):
     monkeypatch.setattr(installer, "install", _install)
 
     body = _client().post("/api/plugins/demo/update").json()
-    assert body["ok"] is True and body["version"] == "0.14.3"
+    assert body["ok"] is True and body["version"] == "0.14.3" and body["previous_version"] == "0.14.2"
     assert install_calls == [("https://x/y.git", "v0.14.3", True)]
 
 

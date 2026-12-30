@@ -7,7 +7,8 @@ import type { PluginUpdate } from "../lib/types";
 // v{version} ONLY when there's something to say. Used by BOTH the Settings →
 // Plugins list (PluginSettingsHome) and the Plugins Local tab (PluginsSurface).
 //
-//   behind            → "update available" (info)
+//   behind a release  → "v1.2.0 available" (info)
+//   behind a branch   → "new commits" (info): the version may not change
 //   check errored     → "check failed" (warning, error surfaced in the title)
 //   up to date        → nothing — the healthy default stays quiet (a badge on
 //                       every current plugin is just noise); the Update action
@@ -29,7 +30,7 @@ export function PluginFreshness({ update }: { update?: PluginUpdate }) {
     return (
       <Badge status="info">
         <span title={update.latest_sha ? `latest ${update.latest_sha.slice(0, 10)}` : "a newer commit is available"}>
-          update available
+          {update.latest_ref ? `${update.latest_ref} available` : "new commits"}
         </span>
       </Badge>
     );

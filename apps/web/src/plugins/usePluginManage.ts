@@ -29,6 +29,19 @@ export function usePluginRefresh() {
   };
 }
 
+/** What an update did. New commits can land without a new version, so say so. */
+export function updateToast(
+  name: string,
+  res: { version?: string; previous_version?: string | null; reloaded: boolean; restart_recommended: boolean },
+) {
+  const same = res.version && res.version === res.previous_version;
+  const what = same ? `${name} has the newest code. Its version is still v${res.version}` : `${name}${res.version ? ` to v${res.version}` : ""}`;
+  return {
+    title: "Plugin updated",
+    message: res.restart_recommended ? `${what}. ${SURFACE_SWAP_RESTART}` : `${what}${res.reloaded ? " (hot-reloaded)" : ""}.`,
+  };
+}
+
 // Shared update + uninstall mutations for a single plugin (#1521 / #1522, ADR 0027).
 // Used by BOTH the Plugins manager rows (PluginsSurface) and the rail context-menu
 // actions (PluginRailManage), so the toast copy + query-refresh are identical wherever
@@ -42,11 +55,8 @@ export function usePluginManage() {
     mutationFn: (p: PluginRef) => api.updatePlugin(p.id),
     onSuccess: (res, p) => {
       refreshAll();
-      toast(
-        res.restart_recommended
-          ? { tone: "info", title: "Plugin updated", message: `${p.name}${res.version ? ` to v${res.version}` : ""}. ${SURFACE_SWAP_RESTART}` }
-          : { tone: "success", title: "Plugin updated", message: `${p.name}${res.version ? ` to v${res.version}` : ""}${res.reloaded ? " (hot-reloaded)" : ""}.` },
-      );
+      const { title, message } = updateToast(p.name, res);
+      toast({ tone: res.restart_recommended ? "info" : "success", title, message });
     },
     onError: (err: unknown, p) => toast({ tone: "error", title: "Couldn't update plugin", message: `${p.name}: ${errMsg(err)}` }),
   });

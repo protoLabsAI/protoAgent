@@ -468,8 +468,8 @@ export type McpCatalogEntry = {
 // the network; the rest ls-remote their ref. `behind` ⇒ the recorded
 // `current_sha` lags `latest_sha`; a per-entry `error` is non-fatal (the check
 // failed, the row stays usable). `latest_sha` is null when pinned or on error.
-// `latest_ref` is set when a release-tag pin has a NEWER semver tag to move to
-// (the update installs that tag); null for branch refs / moved-tag cases.
+// `latest_ref` names the newer release the update installs. It is null when the plugin
+// follows a branch, or its repo has no releases: then `behind` only means new commits.
 export type PluginUpdate = {
   id: string;
   behind: boolean;

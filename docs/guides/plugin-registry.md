@@ -58,10 +58,15 @@ try one task afterwards. If the app asks for a restart, quit and reopen it.
 
 | Status | Meaning |
 | --- | --- |
-| **up to date** | The installed commit matches its recorded ref |
-| **update available** | The remote ref has moved; Update can fetch it |
+| **up to date** | You have the newest release, or the newest commit of the branch it follows |
+| **v1.2.0 available** | A newer release is out; Update installs that release |
+| **new commits** | The plugin follows a branch, or has no releases, and its code has changed. The version may stay the same |
 | **pinned** | It targets an exact commit and does not follow newer commits |
 | **check failed** | The remote update check failed; inspect the reason |
+
+A plugin installed without a ref follows its releases, so changes that aren't
+released yet don't show as updates. To follow unreleased code instead, install it
+from a branch, such as `--ref main`.
 
 A plugin update can add dependencies. If it stops working, check **Attention**
 and install any newly required packages. To return to an earlier version, keep

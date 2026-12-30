@@ -117,13 +117,23 @@ def _ls_remote_tags(source_url: str) -> dict[str, str]:
     return tags
 
 
+def _installed_version(plugin_id: str) -> str:
+    """The version in the installed copy's manifest, or "" when there is no copy."""
+    from graph.plugins.manifest import load_manifest
+
+    manifest = load_manifest(_inst().live_plugins_dir() / plugin_id) if plugin_id else None
+    return manifest.version if manifest else ""
+
+
 def check_plugin_update(entry: dict) -> dict:
     """Update status for one ``plugins.lock`` entry. A *pinned* plugin (its
     ``requested_ref`` is a full/abbrev commit SHA per ``_SHA_RE``) never
     auto-updates — we skip the network call entirely. A RELEASE-TAG ref
     (``vX.Y.Z``) is immutable, so "behind" there means a NEWER semver tag exists
     on the remote (reported as ``latest_ref`` — the pin-lifecycle signal, ADR
-    0049) — with a moved-tag compare as the fallback. Any other ref compares the
+    0049) — with a moved-tag compare as the fallback. With NO ref the plugin follows
+    releases too: "behind" means a release newer than the installed manifest version, so a
+    README commit is not an update. A named branch (or a repo without releases) compares the
     stored ``resolved_sha`` against the latest remote SHA. Any network/timeout/
     lookup failure is reported in ``error`` (non-fatal)."""
     inst = _inst()
@@ -172,6 +182,14 @@ def check_plugin_update(entry: dict) -> dict:
             # tag re-pointed at a different commit still counts as behind.
             latest = tags.get(requested_ref, "")
         else:
+            # A bundle has no installed copy of its own, so it always compares commits.
+            installed = inst._semver_key(_installed_version(str(pid))) if not requested_ref else None
+            releases = {n: s for n, s in inst._ls_remote_tags(source_url).items() if inst._semver_key(n)} if installed else {}
+            if releases:
+                name = max(releases, key=inst._semver_key)
+                if inst._semver_key(name) > installed:
+                    result.update(latest_ref=name, latest_sha=releases[name], behind=True)
+                return result
             latest = inst._ls_remote_sha(source_url, requested_ref)
     except subprocess.TimeoutExpired:
         result["error"] = f"ls-remote timed out after {inst._LSREMOTE_TIMEOUT_S:.0f}s"

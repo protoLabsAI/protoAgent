@@ -1221,7 +1221,7 @@ async def update_plugin(plugin_id: str) -> str:
         # answer the console's Update route gives, as a 409).
         return f"✗ nothing to update: {installer.superseded_reason(plugin_id, str(entry.get('source_url')), bundled)}"
     ref = entry.get("requested_ref", "") or None
-    if ref and installer.is_release_tag(ref):
+    if not ref or installer.is_release_tag(ref):
         try:
             status = await asyncio.to_thread(installer.check_plugin_update, entry)
             ref = status.get("latest_ref") or ref

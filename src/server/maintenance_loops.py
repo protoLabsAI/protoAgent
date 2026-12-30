@@ -1290,11 +1290,9 @@ async def _autoupdate_one_plugin(plugin_id: str, entry: dict, status: dict, cfg,
     if not source_url:
         return
 
-    ref = entry.get("requested_ref", "") or None
-    if ref and installer.is_release_tag(ref):
-        # A release-tag pin is immutable — the update target is the newest semver
-        # tag (the check's latest_ref), not the recorded one.
-        ref = status.get("latest_ref") or ref
+    # The check names a release for a release-tag pin (immutable, so never re-fetch the
+    # recorded tag) and for a plugin with no recorded ref. A named branch pulls its head.
+    ref = status.get("latest_ref") or entry.get("requested_ref", "") or None
 
     from graph.plugins.trust import config_trusts
 

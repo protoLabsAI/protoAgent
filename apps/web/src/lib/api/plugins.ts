@@ -195,7 +195,7 @@ export const pluginsApi = {
   // enable). Returns whether the live reload landed and if a restart is still
   // recommended (a view/route plugin can't swap its mounted router in place).
   updatePlugin(id: string) {
-    return request<{ ok: boolean; id: string; version?: string; resolved_sha?: string; reloaded: boolean; restart_recommended: boolean }>(
+    return request<{ ok: boolean; id: string; version?: string; previous_version?: string | null; resolved_sha?: string; reloaded: boolean; restart_recommended: boolean }>(
       `/api/plugins/${encodeURIComponent(id)}/update`,
       { method: "POST" },
     );
