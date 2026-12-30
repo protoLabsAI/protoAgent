@@ -1043,6 +1043,15 @@ class Swarms:
         if not bad:
             self._pump(run)
             return
+        try:
+            await self._send_back(run.model_copy(deep=True), found, bad, config)
+        except Exception:  # noqa: BLE001 - this task is the only thing that moves the run on
+            log.exception("Swarm %s could not send its failing tests back", run.id)
+            if self.runs[run.id].revision == run.revision and self.runs[run.id].state == "testing":
+                self._pump(run)  # the reviewer sees the failures and can send the work back
+
+    async def _send_back(self, run: Run, found: dict, bad: dict, config):
+        """Give new test failures to the parts they name, or stop when the workers had their tries."""
         notes = "\n\n".join(await asyncio.gather(*(asyncio.to_thread(self._explain, run, result, config) for result in bad.values())))
         parts = [version for version in bad if version] or run.owners(notes)
         if self.runs[run.id].revision != run.revision or self.runs[run.id].state != "testing":
@@ -1084,8 +1093,8 @@ class Swarms:
                 continue
             try:
                 source += f"\n\n--- {name}\n{project_files.read_files(run.project, [name], limit=12_000, config=config)[name]}"
-            except (ValueError, KeyError):
-                continue
+            except Exception as exc:  # noqa: BLE001 - the source only helps. The output is what they need
+                log.warning("Swarm %s could not read the failing test %s (%s: %s)", run.id, name, type(exc).__name__, exc)
         return (f"The project's own tests fail with these files in place. They ran as: {result['command']}\n"
                 f"New failures: {', '.join(result['failing'][:20]) or 'not named, see the output'}\n"
                 "Fix the cause in your files. Change a test only if the goal makes what it checks out of date. If your files are not the cause, return them unchanged.\n"
