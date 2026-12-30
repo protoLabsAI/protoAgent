@@ -1,5 +1,14 @@
 [
   {
+    "version": "v0.277.0",
+    "date": "2026-12-30",
+    "changes": [
+      "Plugin updates now mean a new release (#6126).",
+      "Plugins that follow a branch, or have no releases, say \"new commits\" (#6126).",
+      "A scheduled reply in your chat stays open (#6127)."
+    ]
+  },
+  {
     "version": "v0.276.1",
     "date": "2026-12-30",
     "changes": [
