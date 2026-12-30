@@ -124,6 +124,35 @@ or all of them when `reads` is empty. A worker that changes a file returns all o
 files over 24,000 characters alone. The app preview falls back to these files for anything the swarm
 didn't write.
 
+### Project tests
+
+`tests` is the project's test command, one line of up to 500 characters. Leave it out to use the command
+approved for the project, if there is one. Pass `""` for no tests. A command sent to this operator endpoint
+counts as approval and is saved for the project. `swarm_start` asks the operator in the chat instead, and `"off"` skips tests.
+Approved commands are kept in `test-commands.json` in the plugin's data folder. `GET /projects` lists each project's
+`tests` as `{allowed, approved, command}`, where an unapproved `command` is a suggestion.
+
+The run's state is `testing` while they run. This uses no attempts. `checks` holds one result per version, under `""` when
+there is only one:
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `passed`, `failed` (new failures), `existing` (only failures from before), `unclear` (the command failed before too, and named no tests) or `skipped` (it couldn't run) |
+| `failing`, `existing` | names of new failures, and the number of tests that failed before |
+| `passed`, `seconds`, `note` | tests passed if the output says so, time taken, and the reason or a remark |
+| `edited` | existing test files or settings that the swarm changed |
+| `output` | the last 12,000 characters |
+
+The command runs first with the swarm's files. Only if it fails does it run on an unchanged copy, to find which failures are new.
+New failures are then repeated once, to rule out a test that fails only sometimes. When `context` is set, related test files
+of up to 30,000 characters are added to it.
+
+After two rounds of fixes, a run that still fails stops with `problem.kind` set to `tests`. `problem.tests` lists test
+files that a `retry` can hand to the workers in its `tests` field. Set `swarms.test_timeout_s` for each run of the command (default
+600, up to 7,200). One project is tested at a time. Copies leave out `.git` and `.env` files. Where the system can't make
+instant copies, a project over 2 GB or 200,000 files is not tested. Board tasks don't use this, because the
+board runs its own checks.
+
 ### Versions
 
 With `versions` above 1 each assignment is one complete version. Its files sit in a folder named after its
@@ -213,7 +242,7 @@ and the assignment errors before retrying.
 
 ## State, limits and errors
 
-- A run can be `planning`, `running`, `reviewing`, `blocked`, `done` or
+- A run can be `planning`, `running`, `testing`, `reviewing`, `blocked`, `done` or
   `cancelled`. Inspect `rows` by assignment ID for `spec`, `state`, `attempt`,
   `error` and `result`. A successful result has `summary` and `files`, a map
   from path to text. A run reaches `done` when the lead accepts the
@@ -222,14 +251,15 @@ and the assignment errors before retrying.
 - A `blocked` run has a `problem` with `kind`, `parts` and `message`.
   `temporary` can clear on its own, so an unchanged `retry` is allowed.
   `direction` needs a `prompt`, an edit or `accept`. `attempts` needs `extend`.
-  `planning` means there is no usable plan.
+  `planning` means there is no usable plan. `tests` means that the [project's tests](#project-tests) still fail
+  after two rounds of fixes. It needs a `prompt` or `accept`.
 - `GET /api/plugins/swarms/runs/{id}/files?unreviewed=true` returns the files
   finished so far on a run that the reviewer has not accepted.
 - Worker and reviewer summaries allow 24,000 characters each.
 - Each instance permits eight active swarms. Each model call uses a
   [shared background slot](/reference/plugin-sdk-api#sdk-run-background-step)
   (`BACKGROUND_MAX_CONCURRENCY`, default 3). Background execution must be enabled.
-  Each dispatch has a four-minute timeout once it acquires a slot.
+  Once it acquires a slot, a worker has seven minutes. The lead and the reviewer have four.
   `used` counts reserved dispatches, including retries and
   interrupted attempts. The budget does not cap tokens or spending.
 - Standalone records persist in the instance's [plugin store](/reference/plugin-sdk-api#sdk-plugin-store).
@@ -259,8 +289,9 @@ the remaining work and review.
 3. A malformed plan or review gets one corrective attempt.
 4. The first rejected review returns to the assignments it names, with the
    reviewer's notes. A second rejection stops the run.
+5. A model call that fails, for example because the connection dropped, is repeated once.
 
-Transport errors and timeouts require an explicit retry. The host never
+Timeouts and a second model failure require an explicit retry. The host never
 repeats external work automatically, so runs with delegates skip the review
 redo. Runs owned by a parent repair themselves the same way and then return
 one result.

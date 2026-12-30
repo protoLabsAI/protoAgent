@@ -1,0 +1,1 @@
+- **Test swarm results before you see them.** When a swarm starts from a project, it can run that project's own tests on a temporary copy, and workers fix what they broke. You approve the command once per project.

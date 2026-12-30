@@ -49,13 +49,47 @@ def _with_storage(html, name):
     return tag + html
 
 
+def _ask_to_test(service, project, command, state) -> tuple[str, str]:
+    """(the command this run may use, what to tell the agent). Asks the operator about a command they have not approved.
+    Nothing here has side effects before the question: an answered card runs the tool again from the top."""
+    from graph.middleware.request_context import caller_may_approve
+    from langgraph.types import interrupt
+    from tools.fs_tools import _approved, _bypass_requested
+
+    known, config = service.tests_for(project), sdk.config()
+    wanted = command or known["command"]
+    if command == "off" or not project or not (wanted or known["allowed"]):
+        return "", ""
+    if not known["allowed"]:
+        return "", "Tests will not run: running commands is turned off for this agent."
+    if not wanted:
+        return "", "No test command was found for this project. Pass tests if it has one."
+    if known["approved"] and wanted == known["command"]:
+        return wanted, f"The project's tests will run on a copy: {wanted}"
+    if not getattr(config, "filesystem_run_requires_approval", True) or (
+            getattr(config, "filesystem_bypass_allowed", True) and _bypass_requested()):
+        return wanted, f"The project's tests will run on a copy: {wanted}"
+    if state.get("operator_chat_turn") is not True or not caller_may_approve():
+        return "", f"Tests will not run: the operator has not approved {wanted!r} for this project. They can do that in a chat or in Swarms."
+    if _approved(interrupt({
+        "kind": "approval", "title": "Run this project's tests in swarms?", "project": project,
+        "description": f"Swarms run this command on a temporary copy of {project}, with the files they wrote. Your yes also covers "
+                       "later swarms in this project. It runs code the workers wrote as your user, and it is not a sealed sandbox.",
+        "detail": wanted,
+        "session_allow": False,  # a yes is already remembered, and must not turn off approval for the rest of the chat
+    })):
+        service.approve_tests(project, wanted)
+        return wanted, f"The project's tests will run on a copy: {wanted}"
+    return "", "The operator chose not to run the tests. Do not ask again."
+
+
 def _tools(service):
     denied = "Swarm records are persistent. Use a regular chat."
 
     @tool
     async def swarm_start(goal: str, lead_model: str = "", worker_model: str = "",
                           concurrency: int = 3, budget: int = 24, peer_checks: bool = False,
-                          project: str = "", context: list[str] | None = None, versions: int = 1, *,
+                          project: str = "", context: list[str] | None = None, versions: int = 1, tests: str = "", *,
                           state: Annotated[Any, InjectedState] = None) -> str:
         """Start a standalone swarm when the operator or a scheduled job asks for one. For work owned by a Project Manager,
         use the board task assigned to "swarm". It suits any work that splits into parts: writing, comparing options,
@@ -64,16 +98,20 @@ def _tools(service):
         To change an existing project, pass project and in context the files or folders workers must read
         (up to 96,000 characters). They get a copy and nothing else, so include every file they should change
         or match. Nothing reaches the project until swarm_save.
+        With a project, its tests run on a copy before the review, and workers fix what they broke. tests is found for you.
+        Pass it only to name another command, or "off" for work that tests can't judge, such as text.
         For alternatives to choose from, such as three takes on a page, set versions to 2-4. Enable peer_checks for one round of independent evidence checks.
         Returns at once. This chat is woken when the swarm finishes or needs a decision, so end your turn
         instead of waiting or polling. The operator can follow it and open the result in Swarms."""
         if not _access(state):
             return denied
         try:
-            return payload(**(await service.begin(
+            command, note = _ask_to_test(service, project, tests.strip(), state)
+            run = await service.begin(
                 Request(goal=goal, lead_model=lead_model, worker_model=worker_model, concurrency=concurrency, budget=budget,
-                        peer_checks=peer_checks, project=project, context=context or [], versions=versions),
-                chat=origin_session_from(state))).brief())
+                        peer_checks=peer_checks, project=project, context=context or [], versions=versions, tests=command),
+                chat=origin_session_from(state), granted=True)
+            return payload(**run.brief(), **({"tests": note} if note else {}))
         except ValueError as exc:
             return error_message(exc)
 
@@ -98,6 +136,7 @@ def _tools(service):
             return payload(file=file, total=len(texts[file]), offset=offset, text=texts[file][offset:offset + 20_000])
         return payload(**run.brief(), project=run.project, versions=run.versions,
                        saved=[{k: s[k] for k in ("project", "folder", "version", "revision")} for s in run.saves],
+                       tests={k: r | {"output": r["output"][-2000:]} for k, r in run.checks.items()},
                        verdict=run.verdict, summary=run.summary, stopped=run.problem, failed_assignments=run.failed_assignments, assignments=[
             dict(id=k, prompt=row.spec.prompt[:500], needs=row.spec.needs, ask=row.spec.ask, delegate=row.spec.delegate,
                  files=row.spec.files,
@@ -210,6 +249,13 @@ def _api(service):
     @router.post("/runs", status_code=202)
     async def start(body: Request):
         with errors():
+            if body.tests and body.project:
+                known = await asyncio.to_thread(service.tests_for, body.project)
+                if not known["allowed"]:
+                    raise Conflict("Running commands is turned off for this agent, so the tests can't run")
+                run = await service.begin(body, granted=True)
+                service.approve_tests(body.project, run.tests)  # the operator typed or confirmed it in the form
+                return public(run)
             return public(await service.begin(body))
 
     @router.get("/runs/{run_id}")
@@ -226,7 +272,10 @@ def _api(service):
     @router.get("/projects")
     async def projects():
         config = sdk.config()
-        return {"projects": await asyncio.to_thread(project_files.projects, config), "root": project_files.suggested_root(config),
+        def listed():
+            return [p | {"tests": service.tests_for(p["name"], config)} for p in project_files.projects(config)]
+
+        return {"projects": await asyncio.to_thread(listed), "root": project_files.suggested_root(config),
                 "agents": service.agents()}
 
     @router.get("/projects/files")

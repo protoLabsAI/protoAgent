@@ -19,3 +19,4 @@ public_paths:
 config:
   allowed_delegates: ["*"]  # every agent set up in Delegates. List names such as acp:reader to narrow it
   delegate_timeout_s: 240
+  test_timeout_s: 600  # one run of a project's tests

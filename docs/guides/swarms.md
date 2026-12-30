@@ -41,6 +41,7 @@ answer, and its download contains `answer.md`.
 By default, workers use the information you supply and their prerequisite results. They
 can search the web and read pages when the work depends on facts you did not supply, and they link their
 sources. They see only the project files you choose, and cannot run code or publish a pull request.
+The swarm itself can [run your project's tests](#run-the-project-s-tests).
 Web searches use your [search provider](/reference/configuration#web). To keep workers offline, disable
 `web_search` and `fetch_url` for the agent.
 Review generated files before using them.
@@ -75,6 +76,28 @@ you undo it there.
 
 Files that look like secrets, and Git's own files, are never offered or sent. For work that has to run
 your code or its tests, see [Delegate coding work](/guides/coding-agents).
+
+## Run the project's tests
+
+When you start from a project, tick **Run the project's tests before the review**. The swarm suggests a
+command such as `npm test`, and you can change it. Your yes covers that command in that project, so
+later swarms use it too. In a chat, the agent asks you the first time.
+
+When every part is done, the swarm copies the project to a temporary folder, adds its files and runs the
+command there. Your project isn't touched. If a test that passed before now fails, the workers who own the
+affected files get the output and fix them, up to two times. Then the reviewer sees the result.
+
+- Tests that already failed are not counted against the swarm.
+- If a worker changed a test, the result says which one.
+- If the tests still fail, the swarm stops. Say what to change, let the workers update an outdated test, or
+  accept the result as it is.
+- **Not tested** means that the command couldn't run, or already failed without a list of tests.
+
+::: warning
+Tests run code that the workers wrote, as your user. The copy has no `.env` files, and the command gets no
+agent credentials and has a time limit, but it can still reach your other files and the network. To
+stop swarms from running anything, turn off [`filesystem.allow_run`](/reference/configuration#filesystem).
+:::
 
 ## Choose between versions
 

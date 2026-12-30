@@ -172,7 +172,7 @@ const kit = await import(base + '/_ds/plugin-kit.js').catch(err => { showError(E
 kit.initPluginView();
 
 const path = '/api/plugins/swarms/runs';
-const ACTIVE = ['planning', 'running', 'reviewing'];
+const ACTIVE = ['planning', 'running', 'testing', 'reviewing'];
 const EXAMPLES = [
   ['Compare options', 'Our 40-person hiking club needs one way to share news: a printed newsletter, an email list or a group chat. Have one worker make the honest case for each, with the effort, the cost and the main risk. Then recommend one and say when you would choose another.'],
   ['Write something in parts', 'Make a welcome pack for a hiking club. Write a short greeting in welcome.md and a day-hike packing list in kit.md. Once both are ready, write README.md, which introduces the pack and links to the other two files.'],
@@ -295,7 +295,7 @@ function rowHtml(name, [tone, word, line, pulse], key) {
 function plan(heading = true) {
   const total = Object.keys(run.rows).length;
   const review = run.accepted_by ? ['', 'Overruled', 'You accepted the result as it is.'] : run.state === 'done' ? ['success', 'Done', 'Accepted'] : run.state === 'reviewing' ? ['info', 'Working', `Checking ${total > 1 ? `all ${total} parts together` : 'the result'}`, true] :
-    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
+    run.state === 'cancelled' ? ['', 'Stopped', "Didn't finish"] : run.state === 'testing' ? ['hollow', 'Waiting', 'Starts when the tests are done'] : run.problem.kind === 'tests' ? ['hollow', 'Waiting', 'Starts when the tests pass'] : run.failed_assignments.length ? ['warning', 'Sent back', names(run.failed_assignments) + (run.failed_assignments.length > 1 ? ' need changes' : ' needs changes')] : ['hollow', 'Waiting', 'Starts when every part is done'];
   const cols = steps().map((keys, i) => `<section class="step"><div><h3>Step ${i + 1}</h3><span class="small">${i ? 'Uses earlier work' : 'Starts right away'}</span></div>
     <ol>${keys.map(k => rowHtml(nameOf(k), rowState(k), k)).join('')}</ol></section>`).join('');
   return `<section class="stack"><div class="bar">${heading ? '<h2>The plan</h2>' : '<span></span>'}${editable() && run.versions < 2 ? btn('Add a part', 'add', 'ghost') : ''}</div>
@@ -394,6 +394,10 @@ function blocked() {
       : `<p class="prose">${esc([...new Set(keys.map(k => run.rows[k].error))].join('\n'))}</p>${safe}`,
       btn(more([], 'Try again'), 'retry', 'primary'));
   }
+  if (kind === 'tests') return callout('warning', "The project's tests still fail", `<p>${run.fixes ? `The workers tried to fix it ${run.fixes > 1 ? 'twice' : 'once'}, and it still doesn't pass. ` : ''}Your project hasn't changed.</p>${tested()}
+    ${noteBox('What should they do differently?', 'For example: The test is out of date. Keep the new price.')}
+    ${run.problem.tests?.length ? `<label class="check"><input type="checkbox" id="free-tests"> Let them change ${esc(run.problem.tests.join(', '))} too</label>` : ''}`,
+    confirming === 'accept' ? '<span>Use it with failing tests?</span>' + btn('Use it', 'accept', 'primary') + btn('Cancel', 'unconfirm', 'ghost') : btn(more(keys, 'Send and redo'), 'direct', 'primary') + btn('Accept it as it is', 'accept'));
   if (complete) return callout('warning', keys.length === Object.keys(run.rows).length ? 'The reviewer sent the result back' : `The reviewer sent ${names(keys)} back`,
     `<p>${esc(run.verdict || first(run.summary))}</p><p class="muted">${run.redone ? "The workers already redid it once with the reviewer's notes. " : ''}Say what you want, or keep the result as it is.</p>${safe}
      <details data-key="review"><summary>Read the full review</summary>${markdown(run.summary)}</details>${noteBox('What should change?', 'For example: Keep the search box, but drop the import feature.')}`,
@@ -414,7 +418,7 @@ const allow = keys => suggested(keys) > run.budget ? { budget: suggested(keys) }
 /* ---------- pages ---------- */
 function topBar() {
   const group = r => ACTIVE.includes(r.state) ? 'Working' : r.state === 'blocked' && !r.owner ? 'Needs you' : 'Earlier';
-  const meta = r => ({ planning: 'planning', running: `${r.done ?? 0} of ${r.total} parts done`, reviewing: 'in review', done: 'ready · ' + when(r.updated), blocked: 'stopped · ' + when(r.updated), cancelled: 'stopped by you · ' + when(r.updated) }[r.state]) + (r.owner ? ' · from ' + r.owner.replace(/^[a-z_]*board:/, 'board card ') : '');
+  const meta = r => ({ planning: 'planning', running: `${r.done ?? 0} of ${r.total} parts done`, testing: 'running the tests', reviewing: 'in review', done: 'ready · ' + when(r.updated), blocked: 'stopped · ' + when(r.updated), cancelled: 'stopped by you · ' + when(r.updated) }[r.state]) + (r.owner ? ' · from ' + r.owner.replace(/^[a-z_]*board:/, 'board card ') : '');
   const tone = r => ACTIVE.includes(r.state) ? 'info' : { done: 'success', blocked: 'warning' }[r.state] || '';
   const groups = ['Needs you', 'Working', 'Earlier'].map(g => [g, runs.filter(r => group(r) === g)]).filter(([, rs]) => rs.length);
   return `<nav class="top" aria-label="Swarms">${runs.length ? `<button type="button" class="pl-btn runs" id="b-runs" data-act="pop" data-pop="runs" aria-expanded="${pop === 'runs'}"><span><span class="muted">Runs · </span>${esc(run ? runTitle(run) : 'New swarm')}</span><span aria-hidden="true">▾</span></button>` : ''}
@@ -440,6 +444,7 @@ function picker() {
       ${pick.find.trim() && found.length && found.length <= PICKS ? btn(`Choose these ${found.length}`, 'pick-all', 'ghost') : ''}${pick.chosen.size ? btn('Clear', 'pick-none', 'ghost') : ''}</div>`}</fieldset>`;
 }
 async function choose(project, chosen = []) {
+  for (const id of ['run-tests', 'tests']) $(id)?.remove(); // a redraw keeps typed values, and these belong to the other project
   pick = { project, files: null, chosen: new Set(chosen), find: '', limit: 0 };
   if (!project) return draw();
   draw();
@@ -449,6 +454,31 @@ async function choose(project, chosen = []) {
   pick.chosen = new Set(got.files.map(f => f.path).filter(f => pick.chosen.has(f)));
   draw();
 }
+/** A command runs only after the operator agreed to it for this project. Starting with the box ticked is that yes. */
+function testing() {
+  const t = places.projects.find(p => p.name === pick.project)?.tests;
+  if (!t?.allowed) return '';
+  return `<div class="field"><label class="check"><input type="checkbox" id="run-tests" ${t.approved ? 'checked' : ''}> Run the project's tests before the review</label>
+    <input class="pl-input" id="tests" maxlength="500" spellcheck="false" autocapitalize="off" aria-label="Test command" placeholder="npm test" value="${esc(t.command)}">
+    <p class="small">The tests run on a temporary copy, and workers fix what they broke. They run code the workers wrote as your user, so this isn't a sealed sandbox.${t.approved ? '' : ' If you tick this, later swarms in this project use the command too.'}</p></div>`;
+}
+/** What the tests said, in one line, with the output a click away. */
+function tested() {
+  const all = Object.entries(run.checks || {});
+  if (!all.length) return run.project && run.state === 'done' && Object.keys(outputs().files).length ? `<p class="said">${dot('hollow')}<span>Not tested</span></p>` : '';
+  const [, t] = all.find(([k]) => k === version) || all[0], n = t.failing.length;
+  const [tone, line] = {
+    passed: ['success', t.passed ? `${plural(t.passed, 'test')} passed` : 'The tests passed'],
+    failed: ['error', n ? `${plural(n, 'new failing test')}` : 'The tests fail with these files'],
+    existing: ['success', `No new failures. ${plural(t.existing, 'test')} already failed before`],
+    unclear: ['warning', 'Not tested. The test command already failed before the change'],
+    skipped: ['warning', 'Not tested. ' + t.note],
+  }[t.status];
+  return `<div class="stack"><p class="said">${dot(tone)}<span>${esc(line)}${t.status !== 'skipped' && t.note ? '. ' + esc(t.note) : ''}</span></p>
+    ${t.edited.length ? `<p class="said">${dot('warning')}<span>The swarm changed ${esc(t.edited.join(', '))}, which the tests depend on. Check that you agree with the change.</span></p>` : ''}
+    ${n ? `<ul class="tried">${t.failing.slice(0, 8).map(f => `<li>${esc(f)}</li>`).join('')}${n > 8 ? `<li>and ${n - 8} more</li>` : ''}</ul>` : ''}
+    ${t.output ? `<details data-key="tests"><summary>Show the test output</summary><pre class="error">${esc(t.command)}\n\n${esc(t.output)}</pre></details>` : ''}</div>`;
+}
 function newPage() {
   const opt = (label, value) => `<option value="${esc(value)}">${esc(label)}</option>`;
   const p = prefill || {};
@@ -457,7 +487,7 @@ function newPage() {
     <p class="small" id="goal-hint">Good for writing, comparing, exploring ideas, planning or building. A lead splits up the work, a few workers each take a part, and a reviewer checks the result. They work from what you write here, the project files you choose and what they find on the web. They can't run code.${places.agents.length ? ` To bring in another agent, name it: ${esc(places.agents.slice(0, 3).map(a => agentName(a.id)).join(', '))}.` : ''}</p></div>
     <div class="pair"><div class="field"><label for="project">Start from</label><select class="pl-input pl-select" id="project"><option value="">Nothing, start fresh</option>${places.projects.map(o => `<option value="${esc(o.name)}" ${o.name === pick.project ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select></div>
       <div class="field"><label for="versions">Versions</label><select class="pl-input pl-select" id="versions">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === (p.versions || 1) ? 'selected' : ''}>${n === 1 ? 'One' : n + ' to choose from'}</option>`).join('')}</select></div></div>
-    ${pick.project ? picker() : ''}
+    ${pick.project ? picker() + testing() : ''}
     <div class="actions" role="group" aria-label="Examples" ${runs.length ? 'hidden' : ''}>${EXAMPLES.map(([label], i) => `<button type="button" class="pl-chip" data-act="example" data-i="${i}">${label}</button>`).join('')}</div>
     <details data-key="options"><summary>Options</summary><div class="stack">
       <div class="field"><label for="lead_model">Lead and reviewer</label><select class="pl-input pl-select" id="lead_model">${opt('Same as chat', '')}${models.map(m => opt(m, m)).join('')}</select></div>
@@ -473,7 +503,7 @@ function status() {
   const rows = Object.values(run.rows), total = rows.length, done = rows.filter(r => r.state === 'done').length;
   const fixing = rows.filter(r => ['repair', 'repairing'].includes(r.state) || (r.correcting && r.state !== 'done' && r.state !== 'failed')).length;
   const board = run.owner.replace(/^[a-z_]*board:/, 'board card ');
-  return { planning: ['info', 'The lead is making a plan', true], reviewing: ['info', total > 1 ? `The reviewer is checking all ${total} parts together` : 'The reviewer is checking the result', true],
+  return { planning: ['info', 'The lead is making a plan', true], testing: ['info', `Running the project's tests on a copy · ${run.tests}`, true], reviewing: ['info', total > 1 ? `The reviewer is checking all ${total} parts together` : 'The reviewer is checking the result', true],
     running: ['info', `Working · ${done} of ${total} parts done${fixing ? ` · fixing ${fixing > 1 ? fixing + ' parts' : 'one part'}` : ''}`, true],
     done: ['success', `Ready · ${run.accepted_by ? 'you accepted it' : 'checked by the reviewer'} · ${when(run.events.findLast(e => ['done', 'accepted'].includes(e.action))?.at || run.updated)}`],
     blocked: run.owner ? ['', `Stopped · ${board} decides what happens next`] : ['warning', 'Stopped · needs you'], cancelled: ['', 'You stopped this swarm. Nothing more will run.'] }[run.state];
@@ -485,11 +515,11 @@ function page() {
   if (run.owner && !active) body += callout('info', 'This belongs to ' + run.owner.replace(/^[a-z_]*board:/, 'board card '), '<p>Accept it or send it back on the board. Sending it back starts a fresh swarm.</p>');
   if (run.state === 'planning') body += `<section class="stack" aria-busy="true"><ol class="plain">${rowHtml('The lead', ['info', 'Working', 'Reading your request and splitting it into parts', true])}</ol><div class="pl-skel skel"></div><div class="pl-skel skel"></div></section>`;
   if (run.state === 'blocked' && !run.owner) body += blocked();
-  if (active && lastChange) body += callout('info', lastChange.action === 'redoing' ? `The reviewer sent ${names(lastChange.parts)} back` : 'Working on your change',
-    `<p>${esc(lastChange.action === 'redoing' ? 'It is being redone with these notes: ' : 'You asked: ')}“${esc(lastChange.note)}”</p>`);
+  if (active && lastChange) body += callout('info', lastChange.tests ? `The tests failed, so ${names(lastChange.parts)} ${lastChange.parts.length > 1 ? 'are' : 'is'} being fixed` : lastChange.action === 'redoing' ? `The reviewer sent ${names(lastChange.parts)} back` : 'Working on your change',
+    `<p>${esc(lastChange.tests ? 'New failures: ' : lastChange.action === 'redoing' ? 'It is being redone with these notes: ' : 'You asked: ')}“${esc(lastChange.note)}”</p>`);
   if (run.state === 'done') {
     body += result();
-    body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>
+    body += `<section class="stack"><p class="said">${dot(run.accepted_by ? 'warning' : 'success')}<span>${esc(run.accepted_by ? "You accepted this without the reviewer's agreement." : run.verdict || first(run.summary))}</span></p>${tested()}
       <details data-key="review" ${run.accepted_by || Object.keys(outputs().files).length ? '' : 'hidden'}><summary>${run.accepted_by ? "Read the reviewer's objection" : 'Read the full review'}</summary>${markdown(run.summary)}</details></section>`;
     body += `<details data-key="plan"><summary>How it was done · ${plural(total, 'part')} in ${plural(steps().length, 'step')}</summary>${plan(false)}</details>`;
   } else if (total) {
@@ -747,7 +777,7 @@ const actions = {
   cancel: () => confirm2('cancel', () => send({ action: 'cancel' })),
   unconfirm: () => { confirming = ''; draw(); },
   extend: d => send({ action: 'extend', budget: Number(d.budget) }),
-  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]) }); },
+  direct: () => { const text = note('note'); return text && send({ action: 'retry', prompt: text, ...allow([]), ...($('free-tests')?.checked ? { tests: run.problem.tests } : {}) }); },
   'review-note': () => { const plan = $('sw').querySelector('[data-key=plan]'); if (plan) { plan.open = true; plan.scrollIntoView(); plan.querySelector('button.row')?.focus(); } },
   steer: () => { const text = note('change'); return text && send({ action: 'steer', target: worker, prompt: text, ...allow([worker]) }); },
   remove: () => send({ action: 'remove', target: worker, ...allow([]) }),
@@ -805,8 +835,13 @@ $('sw').addEventListener('input', e => {
 $('sw').addEventListener('submit', e => {
   e.preventDefault();
   const value = id => $(id)?.value.trim() || '', lines = id => value(id).split('\n').map(s => s.trim()).filter(Boolean);
+  if (e.target.id === 'create' && $('run-tests')?.checked && !value('tests')) {
+    const box = $('tests');
+    box.setCustomValidity('Type the command that runs the tests, or untick the box.'); box.reportValidity(); box.oninput = () => box.setCustomValidity('');
+    return;
+  }
   if (e.target.id === 'create') return send({ goal: value('goal'), lead_model: value('lead_model'), worker_model: value('worker_model'),
-    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked, versions: Number(value('versions')), project: pick.project, context: [...pick.chosen] }, true);
+    concurrency: Number(value('concurrency')), budget: Number(value('budget')), peer_checks: $('peer_checks').checked, versions: Number(value('versions')), project: pick.project, ...(pick.project ? { tests: $('run-tests')?.checked ? value('tests') : '' } : {}), context: [...pick.chosen] }, true);
   const old = mode === 'edit' ? worker : null, title = value('f-title');
   let id = old || (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+|-+$/g, '').slice(0, 36) || 'part');
   if (!old) for (let n = 2, stem = id; run.rows[id]; n++) id = stem + '-' + n;
