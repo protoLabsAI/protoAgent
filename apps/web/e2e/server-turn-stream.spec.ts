@@ -113,7 +113,7 @@ test("a server-fired turn streams its narration and tools, then settles into a c
       body: sse([
         {
           topic: "chat.resumed",
-          data: { session_id: SESSION, task_id: TASK, text: FINAL, state: "completed", origin: "scheduler" },
+          data: { session_id: SESSION, task_id: TASK, text: FINAL, state: "completed", origin: "scheduler", trigger: "watch-1" },
         },
         { topic: "turn.finished", data: { session_id: SESSION, origin: "scheduler" } },
       ]),
@@ -135,12 +135,12 @@ test("a server-fired turn streams its narration and tools, then settles into a c
   terminalReleased = true; // phase 1 observed — let the reconnect deliver the terminal event
 
   // Phase 2 — the terminal event settles the turn into a COMPACT, collapsed result card (#3028):
-  // a scheduled/watch/autonomous result is visually secondary to an operator's own answer.
+  // a watch or autonomous result is visually secondary to an operator's own answer.
   const card = page.locator(".chat-scheduled-card");
   await expect(card).toBeVisible();
   await expect(card).toHaveCount(1); // the live preview BECAME the card — not joined by a second bubble
   // (a) Collapsed by default — the summary line carries the trigger label + a preview of the result.
-  await expect(card.locator(".chat-scheduled-title")).toContainText(/scheduled/i);
+  await expect(card.locator(".chat-scheduled-title")).toContainText(/watch/i);
   await expect(card.locator(".chat-scheduled-title")).toContainText("ball is secured");
   await expect(card).not.toHaveClass(/chat-scheduled-card--open/);
   // The full body — and the tool card the live view rendered — stays folded away until expanded.

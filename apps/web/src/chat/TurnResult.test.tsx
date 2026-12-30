@@ -204,10 +204,10 @@ describe("TurnResult in the existing message view", () => {
     await render([
       ...turn1,
       { id: "resume", role: "assistant", status: "done", origin: "background-resume", content: "Hero checks passed.", taskId: "task-1" },
-      { id: "fire", role: "assistant", status: "done", origin: "scheduler", content: "Scheduled check finished.", taskId: "task-1" },
+      { id: "fire", role: "assistant", status: "done", origin: "watch", content: "Watch check finished.", taskId: "task-1" },
     ]);
 
-    expect(container.querySelector('[data-origin="scheduler"] [aria-expanded="false"]')).not.toBeNull();
+    expect(container.querySelector('[data-origin="watch"] [aria-expanded="false"]')).not.toBeNull();
     const result = block(1);
     expect(result).not.toBeNull();
     expect(result!.closest(".pl-message--assistant")?.textContent).toContain("Hero checks passed.");
