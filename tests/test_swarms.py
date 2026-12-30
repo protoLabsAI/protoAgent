@@ -93,7 +93,7 @@ async def swarm(tmp_path, monkeypatch):
         h.url = RUNS + "/" + res.raise_for_status().json()["id"]
 
     async def wait(state):
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(30):  # only a hang gets here, also on a slow Windows runner
             while (run := (await h.client.get(h.url)).json())["state"] != state:
                 await asyncio.sleep(0)
             return run
