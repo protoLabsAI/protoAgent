@@ -1,0 +1,1 @@
+- **A swarm can't get stuck while reading failing tests.** If that step stalls for a minute, the reviewer gets the test results and decides, instead of the swarm staying on "testing".

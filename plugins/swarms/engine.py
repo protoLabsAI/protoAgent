@@ -46,6 +46,7 @@ from .plan import (
 log = logging.getLogger("protoagent.plugins.swarms")
 ACTIVE = {"planning", "running", "testing", "reviewing"}
 PLAN, REVIEW, TEST = "@plan", "@review", "@test"
+READ_FAILURES_S = 60  # reading the failing tests only helps the workers, so it must never hold up the run
 MAX_FIXES = 2  # rounds of failing tests that go back to the workers on their own
 RESUME = {"running": "pending", "checking": "waiting", "answering": "asking", "revising": "resume", "repairing": "repair"}
 START = {state: ready for ready, state in RESUME.items()}
@@ -1052,7 +1053,8 @@ class Swarms:
 
     async def _send_back(self, run: Run, found: dict, bad: dict, config):
         """Give new test failures to the parts they name, or stop when the workers had their tries."""
-        notes = "\n\n".join(await asyncio.gather(*(asyncio.to_thread(self._explain, run, result, config) for result in bad.values())))
+        async with asyncio.timeout(READ_FAILURES_S):
+            notes = "\n\n".join(await asyncio.gather(*(asyncio.to_thread(self._explain, run, result, config) for result in bad.values())))
         parts = [version for version in bad if version] or run.owners(notes)
         if self.runs[run.id].revision != run.revision or self.runs[run.id].state != "testing":
             return  # the operator changed the plan while the failing tests were being read
