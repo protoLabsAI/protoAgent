@@ -785,6 +785,7 @@ def run_in_session(
     delay_seconds: float = 0.0,
     job_id: str | None = None,
     enqueue_key: str | None = None,
+    home_copy: bool = True,
 ) -> dict:
     """Enqueue ``prompt`` as a one-shot agent turn in ``session_id`` — non-blocking.
 
@@ -822,6 +823,8 @@ def run_in_session(
             behind it under the same owner instead of superseding it.
         enqueue_key: optional durable enqueue receipt key. Reusing it acknowledges
             the original enqueue, even after completion; it never replaces or replays it.
+        home_copy: also post the turn's result to Home. Pass ``False`` when the reply in
+            ``session_id`` is enough.
 
     Returns ``{"ok", "job_id", "fires_at", "message"}``; ``ok=False`` with a readable
     message when the scheduler is unavailable or the inputs are bad.
@@ -842,6 +845,9 @@ def run_in_session(
         scheduler.cancel_job(job_id)
     try:
         options = {"enqueue_key": enqueue_key} if enqueue_key is not None else {}
+        if not home_copy:
+            # A turn that ran in its own origin chat is already delivered; one with no origin goes to Home.
+            options["origin_session"] = session_id
         job = scheduler.add_job(prompt, fires_at, job_id=job_id, context_id=session_id, **options)
     except ValueError as e:
         return {"ok": False, "message": f"could not enqueue turn: {e}"}

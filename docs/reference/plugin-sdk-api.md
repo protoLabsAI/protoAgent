@@ -550,7 +550,7 @@ document use `knowledge_add` instead.
 ### `sdk.run_in_session` {#sdk-run-in-session}
 
 ```python
-sdk.run_in_session(session_id: str, prompt: str, *, delay_seconds: float = 0.0, job_id: str | None = None, enqueue_key: str | None = None) -> dict
+sdk.run_in_session(session_id: str, prompt: str, *, delay_seconds: float = 0.0, job_id: str | None = None, enqueue_key: str | None = None, home_copy: bool = True) -> dict
 ```
 
 Enqueue `prompt` as a one-shot agent turn in `session_id` — non-blocking.
@@ -582,6 +582,7 @@ blocking it.
 - `delay_seconds` — fire at now + this delay (default 0 → the next poll tick, ~1s).
 - `job_id` — a stable id so a re-call REPLACES the pending one-shot (idempotent). Replacement is pending-only ([ADR 0129](/adr/0129-work-consolidation)): a fire already accepted or parked keeps its occurrence and execution owner, and the re-added turn queues behind it under the same owner instead of superseding it.
 - `enqueue_key` — optional durable enqueue receipt key. Reusing it acknowledges the original enqueue, even after completion; it never replaces or replays it.
+- `home_copy` — also post the turn's result to Home. Pass `False` when the reply in `session_id` is enough.
 
 Returns `{"ok", "job_id", "fires_at", "message"}`; `ok=False` with a readable
 message when the scheduler is unavailable or the inputs are bad.

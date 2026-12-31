@@ -1289,7 +1289,8 @@ def wakes(monkeypatch):
     sent = []
 
     class Scheduler:
-        def add_job(self, prompt, schedule, *, job_id, context_id, enqueue_key):
+        def add_job(self, prompt, schedule, *, job_id, context_id, enqueue_key, origin_session):
+            assert origin_session == context_id  # the chat gets the reply; Home gets no copy
             if all(enqueue_key != s["key"] for s in sent):
                 sent.append(dict(prompt=prompt, chat=context_id, key=enqueue_key))
             return SimpleNamespace(id=job_id, next_fire=schedule)

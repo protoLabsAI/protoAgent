@@ -1,0 +1,1 @@
+- **A swarm's reply shows up once.** When a swarm finished, the agent's answer in your chat was also copied to Home under an internal ID. It now stays in the chat that started the swarm.
