@@ -88,9 +88,9 @@ Choosing it approves the command and switches the Zed thread to allow-all. The s
 
 This state is per thread and held in memory only, so a new Zed thread asks again. If the
 instance forbids bypass (`filesystem.bypass_allowed: false`), the server keeps asking and so
-does the shim; it says so once and never works around the refusal. **Permanent deletes
-always ask.** They are never offered "for this session" and never auto-approved, which
-matches the server's delete floor.
+does the shim; it says so once and never works around the refusal. **The shim never
+auto-approves a permanent delete.** The server asks for each one unless its own
+`filesystem.delete_requires_approval` is off, and they are never offered "for this session".
 
 **Registering a folder outside the onboarding root always asks, too.** That approval brings
 its own choices (`options`: Allow read-only / Allow read-write / Deny, with

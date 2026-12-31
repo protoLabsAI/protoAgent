@@ -3114,9 +3114,7 @@ class LangGraphConfig:
             filesystem_write_requires_approval=filesystem.get(
                 "write_requires_approval", cls.filesystem_write_requires_approval
             ),
-            filesystem_delete_requires_approval=filesystem.get(
-                "delete_requires_approval", cls.filesystem_delete_requires_approval
-            ),
+            filesystem_delete_requires_approval=approvals["delete_requires_approval"],
             filesystem_bypass_allowed=approvals["bypass_allowed"],
             filesystem_run_auto_approve=approvals["run_auto_approve"],
             filesystem_run_command_env_passthrough=[

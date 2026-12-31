@@ -66,13 +66,15 @@ def _load_secrets_doc(config_dir: Path) -> dict:
 
 
 def shell_approval_settings(filesystem: dict) -> dict:
-    """Resolve the three agent-only settings identically for parsing and saving."""
+    """Resolve the agent-only approval settings identically for parsing and saving."""
     from graph.config import LangGraphConfig
 
     return {
         "run_requires_approval": filesystem.get("run_requires_approval", LangGraphConfig.filesystem_run_requires_approval),
         "bypass_allowed": filesystem.get("bypass_allowed", LangGraphConfig.filesystem_bypass_allowed),
         "run_auto_approve": [str(x) for x in (filesystem.get("run_auto_approve") or []) if x is not None],
+        # A blank value is not a decision to stop asking, so only an explicit false turns this off.
+        "delete_requires_approval": True if (ask := filesystem.get("delete_requires_approval")) is None else ask,
     }
 
 
