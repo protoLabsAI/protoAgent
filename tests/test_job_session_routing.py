@@ -135,6 +135,22 @@ def test_independent_producers_get_distinct_job_sessions(tmp_path, monkeypatch):
     assert ACTIVITY_CONTEXT not in (a.context_id, b.context_id)
 
 
+@pytest.mark.parametrize("home_copy", [True, False])
+def test_a_chat_reply_is_copied_to_home_only_when_asked(tmp_path, monkeypatch, home_copy):
+    import runtime.state as rs
+    from a2a_impl.executor import TurnOutcome
+    from graph.sdk import run_in_session
+    from server import a2a
+
+    monkeypatch.setenv("PROTOAGENT_FLAG_HOME_CONVERSATION", "on")
+    monkeypatch.setattr(rs.STATE, "scheduler", _make_scheduler(tmp_path), raising=False)
+    assert run_in_session("chat-1", "report", job_id="swarm-1", enqueue_key="swarm-1", home_copy=home_copy)["ok"]
+    reply = TurnOutcome(
+        task_id="t", context_id="chat-1", state="completed", text="Done.", origin="scheduler", trigger="swarm-1"
+    )
+    assert bool(a2a._scheduled_delivery_payload(reply)) is home_copy
+
+
 def test_react_on_activity_default_enqueues_an_isolated_job_session(tmp_path, monkeypatch):
     """Through the real react_on glue: the Activity DEFAULT requests an isolated owner
     (ADR 0129) while an explicit chat target remains a deliberate continuation."""

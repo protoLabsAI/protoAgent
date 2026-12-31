@@ -743,7 +743,7 @@ class Swarms:
         try:
             if run.chat in (sdk.deleted_chat_sessions([run.chat]) or ()):
                 return
-            sent = sdk.run_in_session(run.chat, news, job_id=key, enqueue_key=key)
+            sent = sdk.run_in_session(run.chat, news, job_id=key, enqueue_key=key, home_copy=False)
             if not sent["ok"]:
                 log.warning("Swarm %s could not report to its chat: %s", run.id, sent["message"])
         except Exception:  # noqa: BLE001 - a report must never break the run it describes
