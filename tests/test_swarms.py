@@ -3,7 +3,9 @@
 import asyncio
 import io
 import json
+import sys
 import threading
+import traceback
 import zipfile
 from types import SimpleNamespace
 
@@ -99,6 +101,13 @@ async def swarm(tmp_path, monkeypatch):
                     await asyncio.sleep(0)
                 return run
         except TimeoutError:
+            # Seen only in CI, now and then: a step that never comes back. Show what everything waits on.
+            stacks = io.StringIO()
+            for job in asyncio.all_tasks():
+                job.print_stack(file=stacks)
+            for frame in sys._current_frames().values():
+                stacks.write("\nThread:\n" + "".join(traceback.format_stack(frame)))
+            print(stacks.getvalue())
             pytest.fail(f"Still {run['state']}, not {state}: {run['problem']} {run['events'][-4:]}")
 
     async def change(action, revision=1, **kw):
@@ -1651,6 +1660,22 @@ async def test_failures_that_stay_stop_for_the_operator_without_a_review(tested)
     await h.begin()
     run = await h.wait("blocked")
     assert (await h.change("accept", revision=run["revision"])).json()["state"] == "done"
+
+
+async def test_reading_the_failing_tests_cannot_stall_the_swarm(tested, app_project, monkeypatch):
+    from plugins.swarms import engine
+
+    h, stuck = tested, threading.Event()
+    (app_project / "page.test.js").write_text("expects a title")
+    h.said = [verdict("failed", ["page.test.js > title in index.html"])]
+    monkeypatch.setattr(engine, "READ_FAILURES_S", 0.05)
+    monkeypatch.setattr(engine.project_files, "read_files", lambda *_, **__: stuck.wait(20) and {})
+    try:
+        await h.begin()
+        await h.wait("done")
+        assert h.review["tests"][""]["status"] == "failed"  # the reviewer decides, knowing that the tests fail
+    finally:
+        stuck.set()
 
 
 @pytest.mark.parametrize("broken", ["read_files", "_send_back"])
