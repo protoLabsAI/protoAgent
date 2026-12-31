@@ -160,6 +160,7 @@ FROM_YAML_EXAMPLE_FIELDS = {
     "filesystem_projects": [],
     "filesystem_run_requires_approval": True,
     "filesystem_write_requires_approval": False,
+    "filesystem_delete_requires_approval": True,
     "filesystem_run_auto_approve": [],
     "filesystem_shell_first": False,
     "filesystem_run_command_env_passthrough": [],
@@ -1567,10 +1568,13 @@ def test_push_all_notices_setting_roundtrip(tmp_path):
 def test_existing_file_approval_is_opt_in(tmp_path):
     assert LangGraphConfig().filesystem_write_requires_approval is False
     path = tmp_path / "langgraph-config.yaml"
-    save_yaml_doc({"filesystem": {"write_requires_approval": True}}, path)
+    assert LangGraphConfig().filesystem_delete_requires_approval is True
+    save_yaml_doc({"filesystem": {"write_requires_approval": True, "delete_requires_approval": False}}, path)
     cfg = LangGraphConfig.from_yaml(str(path))
     assert cfg.filesystem_write_requires_approval is True
+    assert cfg.filesystem_delete_requires_approval is False
     assert config_to_dict(cfg)["filesystem"]["write_requires_approval"] is True
+    assert config_to_dict(cfg)["filesystem"]["delete_requires_approval"] is False
 
 
 @pytest.mark.parametrize("filesystem,enabled,threshold", [

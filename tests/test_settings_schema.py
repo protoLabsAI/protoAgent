@@ -368,6 +368,7 @@ def test_filesystem_and_tools_sections_surfaced_under_capabilities():
         ("filesystem.allow_run", True),
         ("filesystem.run_requires_approval", True),
         ("filesystem.write_requires_approval", False),
+        ("filesystem.delete_requires_approval", True),
         ("filesystem.bypass_allowed", True),
     ):
         f = by_key[key]

@@ -1,0 +1,1 @@
+- **You can let an agent delete files without asking.** Turn off "Ask before deleting files" in that agent's filesystem settings. It stays on by default, and bypass mode still doesn't skip it.

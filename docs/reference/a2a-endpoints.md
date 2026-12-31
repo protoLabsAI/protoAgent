@@ -281,7 +281,8 @@ This approves **every shell command for that turn**, not just the command named
 in the message. It is honoured only when the host's `filesystem.bypass_allowed`
 is `true` (the default); set it to `false` to prevent caller bypass. Each command
 whose approval is bypassed is logged at WARNING. `delete_file` and onboarding
-approvals **always ask**, regardless of this flag.
+approvals **always ask**, regardless of this flag. Only the host's own
+`filesystem.delete_requires_approval: false` stops `delete_file` asking.
 
 Prefer the host's [safe-command allowlist](/guides/sandboxing#run-auto-approve)
 for routine reads. These filesystem approval policies are **host-wide, not

@@ -1400,6 +1400,17 @@ FIELDS: list[Field] = [
         depends_on={"key": "filesystem.enabled"},
     ),
     Field(
+        "filesystem.delete_requires_approval",
+        "filesystem_delete_requires_approval",
+        "Ask before deleting files",
+        "bool",
+        "Filesystem",
+        "Ask for your approval before the agent deletes a file. Off: it deletes files on its own in every "
+        "folder where it is allowed to delete.",
+        info="Applies to delete_file. The /bypass toggle never skips it.",
+        depends_on={"key": "filesystem.enabled"},
+    ),
+    Field(
         "filesystem.bypass_allowed",
         "filesystem_bypass_allowed",
         "Allow /bypass",

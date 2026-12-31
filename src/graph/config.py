@@ -2206,6 +2206,9 @@ class LangGraphConfig:
     filesystem_run_requires_approval: bool = True
     # Opt in to approval for replacing or editing existing files in writable projects.
     filesystem_write_requires_approval: bool = False
+    # ``delete_file`` asks by default, and /bypass can't skip it (ADR 0083 D5). Only this
+    # setting can: an agent trusted with full file access may delete without asking.
+    filesystem_delete_requires_approval: bool = True
     # Escape hatch (off by default per-turn): when True (default), an operator may toggle
     # bypass-permissions mode per-turn via A2A ``message.metadata.bypass_permissions`` to
     # auto-approve ``run_command`` — for trusted-autonomous / container runs. Set False to
@@ -3110,6 +3113,9 @@ class LangGraphConfig:
             filesystem_run_requires_approval=approvals["run_requires_approval"],
             filesystem_write_requires_approval=filesystem.get(
                 "write_requires_approval", cls.filesystem_write_requires_approval
+            ),
+            filesystem_delete_requires_approval=filesystem.get(
+                "delete_requires_approval", cls.filesystem_delete_requires_approval
             ),
             filesystem_bypass_allowed=approvals["bypass_allowed"],
             filesystem_run_auto_approve=approvals["run_auto_approve"],

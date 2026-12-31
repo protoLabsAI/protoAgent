@@ -123,7 +123,7 @@ thread.
 - **Refusals win.** `filesystem.bypass_allowed: false` still wins: a park that arrives
   despite the flag is prompted normally, noted once in the transcript, and never worked
   around.
-- **Deletes always ask.** `delete_file`'s permanent-delete floor (ADR 0083 D5) is never
+- **Deletes always ask.** `delete_file`'s approval (ADR 0083 D5, unless the agent's `delete_requires_approval` is off) is never
   offered `allow_always` and never auto-approved, so the shim cannot mask it.
 - **Other approvals** (plugins) are offered only once / deny.
 
