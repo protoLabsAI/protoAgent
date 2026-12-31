@@ -68,13 +68,19 @@ async def _sqlite_write_lock(engine: AsyncEngine):
     this process can sleep through every gap between back-to-back transactions and
     raise ``database is locked`` after ``busy_timeout``. The shared per-file lock
     from :mod:`infra.sqlite_locks` makes that waiter block until the holder releases.
-    Acquired off the event loop so the lock never stalls other coroutines.
+    Waits without blocking the event loop and without leaving the lock held when a
+    waiting writer is cancelled.
     """
     if engine.dialect.name == "sqlite":
         database = engine.url.database
         if database and database != ":memory:":
             lock = file_lock(database)
-            await asyncio.to_thread(lock.acquire)
+            # Poll non-blockingly from the event loop: awaiting a blocking acquire
+            # in a worker thread can be cancelled after the thread acquires the
+            # lock, leaving it held forever. There is no suspension point between
+            # a successful acquire and entering the release guard below.
+            while not lock.acquire(blocking=False):
+                await asyncio.sleep(0.005)
             try:
                 yield
             finally:
@@ -230,6 +236,10 @@ class ValidatingPushNotificationConfigStore(DatabasePushNotificationConfigStore)
             )
         async with _sqlite_write_lock(self.engine):
             await super().set_info(task_id, notification_config, context)
+
+    async def delete_info(self, *args, **kwargs) -> None:
+        async with _sqlite_write_lock(self.engine):
+            await super().delete_info(*args, **kwargs)
 
 
 class ValidatingPushNotificationSender(BasePushNotificationSender):
@@ -1360,28 +1370,29 @@ async def sweep_expired_tasks(
     else:
         kept_chat = is_chat  # no chat was ever deleted on this instance
 
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_maker() as session:
-        # Preserve resumable HITL/auth pauses (their checkpoint outlives the TTL).
-        # A NULL/absent state is not a preserved pause, so still sweep it (the
-        # JSON-path is NULL for a stateless row, and ``NOT IN`` wouldn't match it).
-        state = TaskModel.status["state"].as_string()
-        stmt = (
-            delete(TaskModel)
-            .where(TaskModel.last_updated < cutoff)
-            .where(or_(state.is_(None), state.notin_(_PRESERVED_STATES)))
-            .where(not_(kept_chat))
-            .where(or_(
-                not_(listed_outside_thread(TaskModel.context_id)),
-                TaskModel.last_updated < conversation_cutoff,
-            ))
-        )
-        spared = sorted(_RESTART_SPARED_TASK_IDS)
-        if spared:
-            stmt = stmt.where(TaskModel.id.notin_(spared))
-        result = await session.execute(stmt)
-        await session.commit()
-        return result.rowcount or 0
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_maker() as session:
+            # Preserve resumable HITL/auth pauses (their checkpoint outlives the TTL).
+            # A NULL/absent state is not a preserved pause, so still sweep it (the
+            # JSON-path is NULL for a stateless row, and ``NOT IN`` wouldn't match it).
+            state = TaskModel.status["state"].as_string()
+            stmt = (
+                delete(TaskModel)
+                .where(TaskModel.last_updated < cutoff)
+                .where(or_(state.is_(None), state.notin_(_PRESERVED_STATES)))
+                .where(not_(kept_chat))
+                .where(or_(
+                    not_(listed_outside_thread(TaskModel.context_id)),
+                    TaskModel.last_updated < conversation_cutoff,
+                ))
+            )
+            spared = sorted(_RESTART_SPARED_TASK_IDS)
+            if spared:
+                stmt = stmt.where(TaskModel.id.notin_(spared))
+            result = await session.execute(stmt)
+            await session.commit()
+            return result.rowcount or 0
 
 
 async def sweep_orphaned_push_configs(task_engine: AsyncEngine, push_engine: AsyncEngine) -> int:
@@ -1400,21 +1411,22 @@ async def sweep_orphaned_push_configs(task_engine: AsyncEngine, push_engine: Asy
     async with tsm() as s:
         live = {r[0] for r in (await s.execute(select(TaskModel.id))).all()}
 
-    psm = async_sessionmaker(push_engine, expire_on_commit=False)
-    async with psm() as s:
-        try:
-            rows = (await s.execute(text("SELECT DISTINCT task_id FROM push_notification_configs"))).all()
-        except Exception:  # noqa: BLE001 — table absent/renamed (SDK change): no-op
-            return 0
-        orphans = [r[0] for r in rows if r[0] not in live]
-        if not orphans:
-            return 0
-        stmt = text("DELETE FROM push_notification_configs WHERE task_id IN :ids").bindparams(
-            bindparam("ids", expanding=True)
-        )
-        res = await s.execute(stmt, {"ids": orphans})
-        await s.commit()
-        return res.rowcount or len(orphans)
+    async with _sqlite_write_lock(push_engine):
+        psm = async_sessionmaker(push_engine, expire_on_commit=False)
+        async with psm() as s:
+            try:
+                rows = (await s.execute(text("SELECT DISTINCT task_id FROM push_notification_configs"))).all()
+            except Exception:  # noqa: BLE001 — table absent/renamed (SDK change): no-op
+                return 0
+            orphans = [r[0] for r in rows if r[0] not in live]
+            if not orphans:
+                return 0
+            stmt = text("DELETE FROM push_notification_configs WHERE task_id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            )
+            res = await s.execute(stmt, {"ids": orphans})
+            await s.commit()
+            return res.rowcount or len(orphans)
 
 
 # Non-terminal states a restart leaves dead: a queued (``submitted``) or
@@ -1545,23 +1557,24 @@ async def reconcile_interrupted_tasks(
     if spare:
         query = query.where(TaskModel.id.notin_(sorted(spare)))
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    reconciled = 0
-    async with session_maker() as session:
-        # Per row, not one bulk UPDATE: each failed turn also gains the restart notice as
-        # its LAST answer artifact (#5832), appended to whatever it already streamed. The
-        # transcript the console rebuilds reads artifacts, not the status message, so
-        # without it a restart-killed turn just ends on its tool cards. Same plain
-        # ``artifacts`` column ``finalize_interrupted_task`` writes.
-        for row in (await session.execute(query)).all():
-            artifacts = _with_restart_notice(row.id, row.artifacts)
-            result = await session.execute(
-                update(TaskModel)
-                .where(TaskModel.id == row.id)
-                .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-                .values(status=blob, artifacts=artifacts, last_updated=now)
-            )
-            reconciled += result.rowcount or 0
-        await session.commit()
+    async with _sqlite_write_lock(engine):
+        reconciled = 0
+        async with session_maker() as session:
+            # Per row, not one bulk UPDATE: each failed turn also gains the restart notice as
+            # its LAST answer artifact (#5832), appended to whatever it already streamed. The
+            # transcript the console rebuilds reads artifacts, not the status message, so
+            # without it a restart-killed turn just ends on its tool cards. Same plain
+            # ``artifacts`` column ``finalize_interrupted_task`` writes.
+            for row in (await session.execute(query)).all():
+                artifacts = _with_restart_notice(row.id, row.artifacts)
+                result = await session.execute(
+                    update(TaskModel)
+                    .where(TaskModel.id == row.id)
+                    .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
+                    .values(status=blob, artifacts=artifacts, last_updated=now)
+                )
+                reconciled += result.rowcount or 0
+            await session.commit()
     return reconciled
 
 
@@ -1633,47 +1646,48 @@ async def finalize_interrupted_task(
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
     # Retry only persistence, never the checkpoint drive or its side effects.
     for _attempt in range(3):
-        async with session_maker() as session:
-            stmt = (
-                update(TaskModel)
-                .where(TaskModel.id == str(task_id))
-                .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-            )
-            values = {"status": blob, "last_updated": now}
-            if state == "completed":
-                row = (await session.execute(
-                    select(TaskModel.artifacts, TaskModel.last_updated)
+        async with _sqlite_write_lock(engine):
+            async with session_maker() as session:
+                stmt = (
+                    update(TaskModel)
                     .where(TaskModel.id == str(task_id))
                     .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-                )).first()
-                if row is None:
-                    _RESTART_SPARED_TASK_IDS.discard(str(task_id))
-                    return False
-                artifacts = list(row.artifacts or [])
-                answer_id = f"{task_id}-answer"
-                # HITL continuations have separate answer artifacts. Replace only
-                # the latest leg, keeping earlier answers and unrelated artifacts.
-                index = next((
-                    i for i in range(len(artifacts) - 1, -1, -1)
-                    if artifacts[i].get("artifactId") == answer_id
-                    or artifacts[i].get("artifactId", "").startswith(f"{answer_id}-resumed-")
-                ), None)
-                if index is None:
-                    artifacts.append({"artifactId": answer_id, "parts": [{"text": text}]})
-                else:
-                    artifact = dict(artifacts[index])
-                    artifact["parts"] = [{"text": text}] + [
-                        part for part in artifact.get("parts", []) if "text" not in part
-                    ]
-                    artifacts[index] = artifact
-                values["artifacts"] = artifacts
-                # Don't overwrite output saved by another writer since the read.
-                stmt = stmt.where(TaskModel.last_updated.is_not_distinct_from(row.last_updated))
-            result = await session.execute(stmt.values(**values))
-            await session.commit()
-        if result.rowcount or state != "completed":
-            _RESTART_SPARED_TASK_IDS.discard(str(task_id))
-            return bool(result.rowcount)
+                )
+                values = {"status": blob, "last_updated": now}
+                if state == "completed":
+                    row = (await session.execute(
+                        select(TaskModel.artifacts, TaskModel.last_updated)
+                        .where(TaskModel.id == str(task_id))
+                        .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
+                    )).first()
+                    if row is None:
+                        _RESTART_SPARED_TASK_IDS.discard(str(task_id))
+                        return False
+                    artifacts = list(row.artifacts or [])
+                    answer_id = f"{task_id}-answer"
+                    # HITL continuations have separate answer artifacts. Replace only
+                    # the latest leg, keeping earlier answers and unrelated artifacts.
+                    index = next((
+                        i for i in range(len(artifacts) - 1, -1, -1)
+                        if artifacts[i].get("artifactId") == answer_id
+                        or artifacts[i].get("artifactId", "").startswith(f"{answer_id}-resumed-")
+                    ), None)
+                    if index is None:
+                        artifacts.append({"artifactId": answer_id, "parts": [{"text": text}]})
+                    else:
+                        artifact = dict(artifacts[index])
+                        artifact["parts"] = [{"text": text}] + [
+                            part for part in artifact.get("parts", []) if "text" not in part
+                        ]
+                        artifacts[index] = artifact
+                    values["artifacts"] = artifacts
+                    # Don't overwrite output saved by another writer since the read.
+                    stmt = stmt.where(TaskModel.last_updated.is_not_distinct_from(row.last_updated))
+                result = await session.execute(stmt.values(**values))
+                await session.commit()
+            if result.rowcount or state != "completed":
+                _RESTART_SPARED_TASK_IDS.discard(str(task_id))
+                return bool(result.rowcount)
     # Keep the reaper exemption until recovery makes an explicit disposition.
     return False
 
@@ -1707,41 +1721,42 @@ async def reopen_restart_failed_task(
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_maker() as session:
-        result = await session.execute(
-            update(TaskModel)
-            .where(TaskModel.id == str(task_id))
-            .where(TaskModel.status["state"].as_string() == "TASK_STATE_FAILED")
-            .where(TaskModel.status["message"]["parts"][0]["text"].as_string() == RESTART_INTERRUPTED_TEXT)
-            .values(status=blob, last_updated=now)
-        )
-        await session.commit()
-        reopened = bool(result.rowcount)
-        if not reopened and context_id:
-            gone = (
-                await session.execute(select(TaskModel.id).where(TaskModel.id == str(task_id)))
-            ).first() is None
-            if gone:
-                try:
-                    # Shaped like every row the executor saves for a scheduler fire:
-                    # operator-tier owner (a NULL owner is invisible to the
-                    # reconciler's GetTask, which filters on the caller's partition)
-                    # and protocol_version 1.0 (the SDK's proto-vs-legacy
-                    # deserialization discriminator — NULL reads as a 0.3 row).
-                    await session.execute(
-                        insert(TaskModel).values(
-                            id=str(task_id), context_id=str(context_id), kind="task",
-                            owner=OPERATOR_OWNER, status=blob, last_updated=now,
-                            protocol_version="1.0",
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_maker() as session:
+            result = await session.execute(
+                update(TaskModel)
+                .where(TaskModel.id == str(task_id))
+                .where(TaskModel.status["state"].as_string() == "TASK_STATE_FAILED")
+                .where(TaskModel.status["message"]["parts"][0]["text"].as_string() == RESTART_INTERRUPTED_TEXT)
+                .values(status=blob, last_updated=now)
+            )
+            await session.commit()
+            reopened = bool(result.rowcount)
+            if not reopened and context_id:
+                gone = (
+                    await session.execute(select(TaskModel.id).where(TaskModel.id == str(task_id)))
+                ).first() is None
+                if gone:
+                    try:
+                        # Shaped like every row the executor saves for a scheduler fire:
+                        # operator-tier owner (a NULL owner is invisible to the
+                        # reconciler's GetTask, which filters on the caller's partition)
+                        # and protocol_version 1.0 (the SDK's proto-vs-legacy
+                        # deserialization discriminator — NULL reads as a 0.3 row).
+                        await session.execute(
+                            insert(TaskModel).values(
+                                id=str(task_id), context_id=str(context_id), kind="task",
+                                owner=OPERATOR_OWNER, status=blob, last_updated=now,
+                                protocol_version="1.0",
+                            )
                         )
-                    )
-                    await session.commit()
-                    reopened = True
-                except IntegrityError:
-                    # Re-created between the check and the insert: whatever wrote it
-                    # owns its state now — never clobber it.
-                    await session.rollback()
+                        await session.commit()
+                        reopened = True
+                    except IntegrityError:
+                        # Re-created between the check and the insert: whatever wrote it
+                        # owns its state now — never clobber it.
+                        await session.rollback()
     if reopened:
         _RESTART_SPARED_TASK_IDS.add(str(task_id))
     return reopened
@@ -1886,78 +1901,79 @@ async def reap_orphaned_working_tasks(
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     state = TaskModel.status["state"].as_string()
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    reaped = 0
-    spared = frozenset(_RESTART_SPARED_TASK_IDS)
-    async with session_maker() as session:
-        rows = (
-            await session.execute(
-                select(
-                    TaskModel.id,
-                    TaskModel.history,
-                    TaskModel.artifacts,
-                    TaskModel.last_updated,
-                    TaskModel.status,
-                ).where(state == "TASK_STATE_WORKING")
-            )
-        ).all()
-        for task_id, history, artifacts, last_updated, status_json in rows:
-            if task_id in spared:
-                continue  # under D7 recovery — see the docstring; released on finalize
-            # A NULL `last_updated` used to be skipped outright, which made this reaper
-            # unable to do its own job on exactly the rows most likely to need it: a task
-            # whose producer died is not more likely to have written that column. It was
-            # left "for restart reconciliation", and a restart is the one event this
-            # reaper exists to not depend on — so without a restart the row stayed
-            # WORKING forever and the console spinner never settled.
-            #
-            # The A2A TaskStatus carries its own `timestamp`, written by the SDK whenever
-            # the status is set, so it is a real age for the row even when the column is
-            # NULL. Only when BOTH are missing is there genuinely nothing to age against,
-            # and inventing an age there would risk failing a task created milliseconds
-            # ago — so that (now much narrower) case still declines.
-            lu = _row_age_anchor(last_updated, status_json)
-            if lu is None:
-                continue
-            age_s = (now - lu).total_seconds()
-            if _produced_output(history, artifacts):
-                # Productive: the stall guard owns the live stream; only reap a producer
-                # that vanished and left the task idle past the (longer) idle threshold.
-                if not idle_after_s or age_s < idle_after_s:
-                    continue
-                reason = (
-                    "Task failed: its producer went silent and could not be recovered "
-                    f"(no update for {int(age_s)}s, past the {idle_after_s}s idle threshold)."
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        reaped = 0
+        spared = frozenset(_RESTART_SPARED_TASK_IDS)
+        async with session_maker() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        TaskModel.id,
+                        TaskModel.history,
+                        TaskModel.artifacts,
+                        TaskModel.last_updated,
+                        TaskModel.status,
+                    ).where(state == "TASK_STATE_WORKING")
                 )
-            else:
-                # Orphan-at-birth: WORKING but never persisted a frame or artifact of its own.
-                if not birth_grace_s or age_s < birth_grace_s:
+            ).all()
+            for task_id, history, artifacts, last_updated, status_json in rows:
+                if task_id in spared:
+                    continue  # under D7 recovery — see the docstring; released on finalize
+                # A NULL `last_updated` used to be skipped outright, which made this reaper
+                # unable to do its own job on exactly the rows most likely to need it: a task
+                # whose producer died is not more likely to have written that column. It was
+                # left "for restart reconciliation", and a restart is the one event this
+                # reaper exists to not depend on — so without a restart the row stayed
+                # WORKING forever and the console spinner never settled.
+                #
+                # The A2A TaskStatus carries its own `timestamp`, written by the SDK whenever
+                # the status is set, so it is a real age for the row even when the column is
+                # NULL. Only when BOTH are missing is there genuinely nothing to age against,
+                # and inventing an age there would risk failing a task created milliseconds
+                # ago — so that (now much narrower) case still declines.
+                lu = _row_age_anchor(last_updated, status_json)
+                if lu is None:
                     continue
-                reason = (
-                    "Task failed: it never produced any output "
-                    f"(no frames or artifacts after {int(age_s)}s, past the {birth_grace_s}s "
-                    "startup grace) — its producer did not survive."
+                age_s = (now - lu).total_seconds()
+                if _produced_output(history, artifacts):
+                    # Productive: the stall guard owns the live stream; only reap a producer
+                    # that vanished and left the task idle past the (longer) idle threshold.
+                    if not idle_after_s or age_s < idle_after_s:
+                        continue
+                    reason = (
+                        "Task failed: its producer went silent and could not be recovered "
+                        f"(no update for {int(age_s)}s, past the {idle_after_s}s idle threshold)."
+                    )
+                else:
+                    # Orphan-at-birth: WORKING but never persisted a frame or artifact of its own.
+                    if not birth_grace_s or age_s < birth_grace_s:
+                        continue
+                    reason = (
+                        "Task failed: it never produced any output "
+                        f"(no frames or artifacts after {int(age_s)}s, past the {birth_grace_s}s "
+                        "startup grace) — its producer did not survive."
+                    )
+                # Compare-and-swap against the value we scanned, NOT just "still WORKING":
+                # a task that became productive between the scan and here (its producer
+                # revived and streamed a frame) is still WORKING but has moved on. The SDK
+                # rewrites ``last_updated`` from ``status.timestamp`` on every ``save`` — so
+                # appended history/artifacts and any status transition all bump it. Predicating
+                # on the exact scanned ``last_updated`` (plus WORKING) fails the UPDATE to zero
+                # rows if ANYTHING changed under us, so a re-productive turn is never clobbered
+                # to FAILED. ``last_updated`` is the raw scanned value (not the tz-normalized
+                # ``lu``) so it round-trips to the same stored representation. None rows are
+                # skipped above, so this never compares against NULL.
+                res = await session.execute(
+                    update(TaskModel)
+                    .where(TaskModel.id == task_id)
+                    .where(state == "TASK_STATE_WORKING")
+                    .where(TaskModel.last_updated == last_updated)
+                    .values(status=_failed_status_blob(now, reason), last_updated=now)
                 )
-            # Compare-and-swap against the value we scanned, NOT just "still WORKING":
-            # a task that became productive between the scan and here (its producer
-            # revived and streamed a frame) is still WORKING but has moved on. The SDK
-            # rewrites ``last_updated`` from ``status.timestamp`` on every ``save`` — so
-            # appended history/artifacts and any status transition all bump it. Predicating
-            # on the exact scanned ``last_updated`` (plus WORKING) fails the UPDATE to zero
-            # rows if ANYTHING changed under us, so a re-productive turn is never clobbered
-            # to FAILED. ``last_updated`` is the raw scanned value (not the tz-normalized
-            # ``lu``) so it round-trips to the same stored representation. None rows are
-            # skipped above, so this never compares against NULL.
-            res = await session.execute(
-                update(TaskModel)
-                .where(TaskModel.id == task_id)
-                .where(state == "TASK_STATE_WORKING")
-                .where(TaskModel.last_updated == last_updated)
-                .values(status=_failed_status_blob(now, reason), last_updated=now)
-            )
-            reaped += res.rowcount or 0
-        if reaped:
-            await session.commit()
+                reaped += res.rowcount or 0
+            if reaped:
+                await session.commit()
     return reaped
 
 
@@ -1976,20 +1992,21 @@ async def drop_legacy_task_table(engine: AsyncEngine) -> bool:
     ``create_all`` rebuilds the correct schema. No-op when the table is absent
     (fresh db) or already on the SDK schema. Returns True when a drop occurred.
     """
-    async with engine.begin() as conn:
-        cols = [r[1] for r in (await conn.execute(text("PRAGMA table_info('tasks')"))).fetchall()]
-        if not cols or "id" in cols:
-            return False  # no table yet, or already the SDK schema — nothing to do
-        n = (await conn.execute(text("SELECT count(*) FROM tasks"))).scalar()
-        await conn.execute(text("DROP TABLE tasks"))
-        log.warning(
-            "[a2a] dropped legacy pre-SDK 'tasks' table (%s row(s), columns=%s) so the SDK "
-            "DatabaseTaskStore can recreate its schema — fixes 'no such column: tasks.id' on "
-            "instances upgraded across the #443 store migration",
-            n,
-            cols,
-        )
-        return True
+    async with _sqlite_write_lock(engine):
+        async with engine.begin() as conn:
+            cols = [r[1] for r in (await conn.execute(text("PRAGMA table_info('tasks')"))).fetchall()]
+            if not cols or "id" in cols:
+                return False  # no table yet, or already the SDK schema — nothing to do
+            n = (await conn.execute(text("SELECT count(*) FROM tasks"))).scalar()
+            await conn.execute(text("DROP TABLE tasks"))
+            log.warning(
+                "[a2a] dropped legacy pre-SDK 'tasks' table (%s row(s), columns=%s) so the SDK "
+                "DatabaseTaskStore can recreate its schema — fixes 'no such column: tasks.id' on "
+                "instances upgraded across the #443 store migration",
+                n,
+                cols,
+            )
+            return True
 
 
 async def initialize_a2a_stores(
