@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+from contextlib import asynccontextmanager
 from copy import copy
 from dataclasses import dataclass
 import logging
@@ -52,10 +53,34 @@ from a2a.server.tasks.push_notification_sender import PushNotificationEvent
 from a2a.types import Task, TaskPushNotificationConfig
 
 from a2a_impl.conversation_policy import CONVERSATION_WINDOW_DAYS, listed_outside_thread
+from infra.sqlite_locks import file_lock
 
 log = logging.getLogger(__name__)
 
 _DEFAULT_TTL_S = 24 * 60 * 60  # 24h, matching the bespoke stores
+
+
+@asynccontextmanager
+async def _sqlite_write_lock(engine: AsyncEngine):
+    """Serialize same-process SQLite writers on one database file.
+
+    SQLite's busy handler only polls, so a writer waiting on another connection in
+    this process can sleep through every gap between back-to-back transactions and
+    raise ``database is locked`` after ``busy_timeout``. The shared per-file lock
+    from :mod:`infra.sqlite_locks` makes that waiter block until the holder releases.
+    Acquired off the event loop so the lock never stalls other coroutines.
+    """
+    if engine.dialect.name == "sqlite":
+        database = engine.url.database
+        if database and database != ":memory:":
+            lock = file_lock(database)
+            await asyncio.to_thread(lock.acquire)
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+    yield
 
 
 # ── SSRF guard for push-notification callback URLs ──────────────────────────────
@@ -203,7 +228,8 @@ class ValidatingPushNotificationConfigStore(DatabasePushNotificationConfigStore)
                 "(resolves to loopback/private/link-local/multicast/reserved "
                 "and is not allowlisted)"
             )
-        await super().set_info(task_id, notification_config, context)
+        async with _sqlite_write_lock(self.engine):
+            await super().set_info(task_id, notification_config, context)
 
 
 class ValidatingPushNotificationSender(BasePushNotificationSender):
@@ -640,18 +666,19 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
     live thinking bubble are unchanged."""
 
     async def initialize(self) -> None:
-        await super().initialize()
-        # create_all cannot add columns to existing SDK tables. No stored task is rewritten.
-        from sqlalchemy import inspect
+        async with _sqlite_write_lock(self.engine):
+            await super().initialize()
+            # create_all cannot add columns to existing SDK tables. No stored task is rewritten.
+            from sqlalchemy import inspect
 
-        async with self.engine.begin() as conn:
-            columns = await conn.run_sync(
-                lambda c: {x["name"] for x in inspect(c).get_columns(self.task_model.__tablename__)}
-            )
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            for name, sql_type in {**_PRIVATE_COLUMNS, "requester_binding": "TEXT", "delivery_record": "TEXT"}.items():
-                if name not in columns:
-                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+            async with self.engine.begin() as conn:
+                columns = await conn.run_sync(
+                    lambda c: {x["name"] for x in inspect(c).get_columns(self.task_model.__tablename__)}
+                )
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                for name, sql_type in {**_PRIVATE_COLUMNS, "requester_binding": "TEXT", "delivery_record": "TEXT"}.items():
+                    if name not in columns:
+                        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
 
     async def bind_requester(self, task, binding, context):
         """Dormant acceptance seam. Bind once, before publishing any task handle."""
@@ -664,20 +691,21 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
             raise PermissionError("Incomplete requester binding")
         await self._ensure_initialized()
         encoded = json.dumps(binding, sort_keys=True)
-        async with self.async_session_maker.begin() as session:
-            existing = await session.get(self.task_model, task.id)
-            if existing is None:
-                await session.merge(self._to_orm(task, self.owner_resolver(context)))
-                await session.flush()
-            elif existing.owner != self.owner_resolver(context) or existing.context_id != task.context_id:
-                raise PermissionError("Requester ownership mismatch")
-            row = (await session.execute(text(
-                "SELECT requester_binding FROM tasks WHERE id=:id"
-            ), {"id": task.id})).first()
-            if existing is not None and row.requester_binding != encoded:
-                raise PermissionError("Requester binding is immutable")
-            await session.execute(text("UPDATE tasks SET requester_binding=:b WHERE id=:id"),
-                                  {"b": encoded, "id": task.id})
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                existing = await session.get(self.task_model, task.id)
+                if existing is None:
+                    await session.merge(self._to_orm(task, self.owner_resolver(context)))
+                    await session.flush()
+                elif existing.owner != self.owner_resolver(context) or existing.context_id != task.context_id:
+                    raise PermissionError("Requester ownership mismatch")
+                row = (await session.execute(text(
+                    "SELECT requester_binding FROM tasks WHERE id=:id"
+                ), {"id": task.id})).first()
+                if existing is not None and row.requester_binding != encoded:
+                    raise PermissionError("Requester binding is immutable")
+                await session.execute(text("UPDATE tasks SET requester_binding=:b WHERE id=:id"),
+                                      {"b": encoded, "id": task.id})
 
     async def delivery_data(self, task_id):
         """Server-only binding and sealed delivery; never part of SDK serialization."""
@@ -690,14 +718,15 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
 
     async def cas_delivery(self, task_id, binding, previous, record):
         """Seal/claim a delivery before publication; concurrent/restarted retries reuse it."""
-        async with self.engine.begin() as conn:
-            result = await conn.execute(text(
-                "UPDATE tasks SET delivery_record=:record WHERE id=:id "
-                "AND requester_binding=:binding AND delivery_record IS :previous"
-            ), {"id": task_id, "binding": json.dumps(binding, sort_keys=True),
-                "previous": json.dumps(previous, sort_keys=True) if previous else None,
-                "record": json.dumps(record, sort_keys=True)})
-            return result.rowcount == 1
+        async with _sqlite_write_lock(self.engine):
+            async with self.engine.begin() as conn:
+                result = await conn.execute(text(
+                    "UPDATE tasks SET delivery_record=:record WHERE id=:id "
+                    "AND requester_binding=:binding AND delivery_record IS :previous"
+                ), {"id": task_id, "binding": json.dumps(binding, sort_keys=True),
+                    "previous": json.dumps(previous, sort_keys=True) if previous else None,
+                    "record": json.dumps(record, sort_keys=True)})
+                return result.rowcount == 1
 
     async def _reader(self, context, *, human_only=False, sibling_of=None, private=False):
         """An isolated SDK reader preserves SDK pagination and owner semantics."""
@@ -747,31 +776,32 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         if not public_visible and (task.history or task.artifacts or task.metadata.fields or task.status.ByteSize()):
             raise ValueError("Private-only tasks require an empty public shell")
         await self._ensure_initialized()
-        async with self.async_session_maker.begin() as session:
-            conn = await session.connection()
-            await self._check_write(session, conn, task, context, private=True)
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            previous_visibility = (await session.execute(
-                text(f"SELECT public_visible FROM {table} WHERE id=:id"), {"id": task.id}
-            )).first()
-            # NULL partitions are existing public tasks, not new private-only shells.
-            if previous_visibility is not None and (
-                (1 if previous_visibility.public_visible is None else previous_visibility.public_visible)
-                != int(public_visible)
-            ):
-                raise PermissionError("Task visibility cannot change")
-            existing = await session.get(self.task_model, task.id)
-            # A public task with an attached private payload remains an ordinary task.
-            owner = existing.owner if existing else (
-                self.owner_resolver(context) if public_visible else HUMAN_OPERATOR_OWNER
-            )
-            await session.merge(self._to_orm(task, owner))
-            await session.flush()
-            await session.execute(text(
-                f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                "private_payload=:payload, public_visible=:visible WHERE id=:id"
-            ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                "payload": encoded, "visible": int(public_visible), "id": task.id})
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                conn = await session.connection()
+                await self._check_write(session, conn, task, context, private=True)
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                previous_visibility = (await session.execute(
+                    text(f"SELECT public_visible FROM {table} WHERE id=:id"), {"id": task.id}
+                )).first()
+                # NULL partitions are existing public tasks, not new private-only shells.
+                if previous_visibility is not None and (
+                    (1 if previous_visibility.public_visible is None else previous_visibility.public_visible)
+                    != int(public_visible)
+                ):
+                    raise PermissionError("Task visibility cannot change")
+                existing = await session.get(self.task_model, task.id)
+                # A public task with an attached private payload remains an ordinary task.
+                owner = existing.owner if existing else (
+                    self.owner_resolver(context) if public_visible else HUMAN_OPERATOR_OWNER
+                )
+                await session.merge(self._to_orm(task, owner))
+                await session.flush()
+                await session.execute(text(
+                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                    "private_payload=:payload, public_visible=:visible WHERE id=:id"
+                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                    "payload": encoded, "visible": int(public_visible), "id": task.id})
 
     async def scheduling_payloads(self, context_id, context):
         """Read the complete private scheduling partition, independent of UI history limits."""
@@ -841,29 +871,30 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         await self._ensure_initialized()
         if self.engine.dialect.name != "sqlite":
             raise NotImplementedError("Durable scheduling requires the SQLite task store")
-        async with self.async_session_maker.begin() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
-            payloads = await self._scheduling_payloads(session, context_id, context)
-            before = {key: json.dumps(value, allow_nan=False) for key, value in payloads.items()}
-            result = mutate(payloads)
-            conn = await session.connection()
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            for key, value in payloads.items():
-                encoded = json.dumps(value, allow_nan=False)
-                if before.get(key) == encoded:
-                    continue
-                task = a2a_pb2.Task(id=key, context_id=context_id)
-                await self._check_write(session, conn, task, context, private=True)
-                if key not in before:
-                    # INSERT, never merge: an unrelated/inaccessible id must fail closed.
-                    session.add(self._to_orm(task, HUMAN_OPERATOR_OWNER))
-                    await session.flush()
-                await session.execute(text(
-                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                    "private_payload=:payload, public_visible=0 WHERE id=:id"
-                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                    "payload": encoded, "id": key})
-            return result
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                await session.execute(text("BEGIN IMMEDIATE"))
+                payloads = await self._scheduling_payloads(session, context_id, context)
+                before = {key: json.dumps(value, allow_nan=False) for key, value in payloads.items()}
+                result = mutate(payloads)
+                conn = await session.connection()
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                for key, value in payloads.items():
+                    encoded = json.dumps(value, allow_nan=False)
+                    if before.get(key) == encoded:
+                        continue
+                    task = a2a_pb2.Task(id=key, context_id=context_id)
+                    await self._check_write(session, conn, task, context, private=True)
+                    if key not in before:
+                        # INSERT, never merge: an unrelated/inaccessible id must fail closed.
+                        session.add(self._to_orm(task, HUMAN_OPERATOR_OWNER))
+                        await session.flush()
+                    await session.execute(text(
+                        f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                        "private_payload=:payload, public_visible=0 WHERE id=:id"
+                    ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                        "payload": encoded, "id": key})
+                return result
 
     async def cas_private_payload(
         self, task_id: str, *, guard: dict, updates: dict, context: ServerCallContext,
@@ -893,33 +924,34 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
             owners.append(FEDERATION_OWNER)
         if _human_operator(context):
             owners.append(HUMAN_OPERATOR_OWNER)
-        async with self.async_session_maker.begin() as session:
-            conn = await session.connection()
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            row = (await session.execute(text(
-                f"SELECT private_payload, private_version, owner FROM {table} WHERE id=:id"
-            ), {"id": task_id})).first()
-            if (
-                row is None or row.private_version != PRIVATE_SCHEMA_VERSION
-                or row.private_payload is None or row.owner not in owners
-            ):
-                return False
-            payload = json.loads(row.private_payload)
-            if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in guard.items()):
-                return False
-            encoded = json.dumps({**payload, **updates}, allow_nan=False)
-            # Single guarded UPDATE: the json_extract predicates re-check the guard atomically,
-            # so a writer that changed a guarded field between the read above and here matches
-            # no row (rowcount 0) instead of being clobbered — an optimistic CAS, no lost update.
-            params: dict = {"p": encoded, "id": task_id, "ver": PRIVATE_SCHEMA_VERSION}
-            where = ["id=:id", "private_version=:ver", "private_payload IS NOT NULL"]
-            for i, (k, v) in enumerate(guard.items()):
-                where.append(f"json_extract(private_payload,'$.{k}')=:g_{i}")
-                params[f"g_{i}"] = v
-            result = await session.execute(
-                text(f"UPDATE {table} SET private_payload=:p WHERE {' AND '.join(where)}"), params
-            )
-            return (result.rowcount or 0) == 1
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                conn = await session.connection()
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                row = (await session.execute(text(
+                    f"SELECT private_payload, private_version, owner FROM {table} WHERE id=:id"
+                ), {"id": task_id})).first()
+                if (
+                    row is None or row.private_version != PRIVATE_SCHEMA_VERSION
+                    or row.private_payload is None or row.owner not in owners
+                ):
+                    return False
+                payload = json.loads(row.private_payload)
+                if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in guard.items()):
+                    return False
+                encoded = json.dumps({**payload, **updates}, allow_nan=False)
+                # Single guarded UPDATE: the json_extract predicates re-check the guard atomically,
+                # so a writer that changed a guarded field between the read above and here matches
+                # no row (rowcount 0) instead of being clobbered — an optimistic CAS, no lost update.
+                params: dict = {"p": encoded, "id": task_id, "ver": PRIVATE_SCHEMA_VERSION}
+                where = ["id=:id", "private_version=:ver", "private_payload IS NOT NULL"]
+                for i, (k, v) in enumerate(guard.items()):
+                    where.append(f"json_extract(private_payload,'$.{k}')=:g_{i}")
+                    params[f"g_{i}"] = v
+                result = await session.execute(
+                    text(f"UPDATE {table} SET private_payload=:p WHERE {' AND '.join(where)}"), params
+                )
+                return (result.rowcount or 0) == 1
 
     async def _check_write(self, session, conn, task, context, *, private=False):
         # Refuse stale writes to protected/retired rows; never turn a private shell public.
@@ -1029,45 +1061,46 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         except Exception:  # noqa: BLE001 — dropping previews must never lose a save
             log.exception("[a2a] tool-args history drop failed; saving with previews")
         await self._ensure_initialized()
-        async with self.async_session_maker.begin() as session:
-            protected_owner = await self._check_write(session, await session.connection(), task, context)
-            owner = protected_owner if protected_owner is not None else self.owner_resolver(context)
-            from a2a_impl.hitl_routing import private_input_ref
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                protected_owner = await self._check_write(session, await session.connection(), task, context)
+                owner = protected_owner if protected_owner is not None else self.owner_resolver(context)
+                from a2a_impl.hitl_routing import private_input_ref
 
-            if any(private_input_ref(message) for message in task.history):
-                if not _human_operator(context):
-                    raise PermissionError("Private task access requires a human operator")
-                existing = await session.get(self.task_model, task.id)
-                owner = existing.owner if existing is not None else HUMAN_OPERATOR_OWNER
-            model = self._to_orm(task, owner)
-            if owner == HUMAN_OPERATOR_OWNER:
-                if not _human_operator(context):
-                    raise PermissionError("Private task access requires a human operator")
-                conn = await session.connection()
-                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-                raw = (await session.execute(
-                    text(f"SELECT private_payload FROM {table} WHERE id=:id"), {"id": task.id}
-                )).scalar_one_or_none()
-                payload = json.loads(raw) if raw else {}
-                payload["sdk_task"] = {
-                    name: getattr(model, "task_metadata" if name == "metadata" else name)
-                    for name in ("status", "artifacts", "history", "metadata")
-                }
-                model.status = {k: v for k, v in model.status.items() if k in ("state", "timestamp")}
-                model.artifacts = []
-                model.history = [
-                    m for m, message in zip(model.history or [], task.history) if private_input_ref(message)
-                ]
-                model.task_metadata = {}
-                await session.merge(model)
-                await session.flush()
-                await session.execute(text(
-                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                    "private_payload=:payload, public_visible=1 WHERE id=:id"
-                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                    "payload": json.dumps(payload), "id": task.id})
-            else:
-                await session.merge(model)
+                if any(private_input_ref(message) for message in task.history):
+                    if not _human_operator(context):
+                        raise PermissionError("Private task access requires a human operator")
+                    existing = await session.get(self.task_model, task.id)
+                    owner = existing.owner if existing is not None else HUMAN_OPERATOR_OWNER
+                model = self._to_orm(task, owner)
+                if owner == HUMAN_OPERATOR_OWNER:
+                    if not _human_operator(context):
+                        raise PermissionError("Private task access requires a human operator")
+                    conn = await session.connection()
+                    table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                    raw = (await session.execute(
+                        text(f"SELECT private_payload FROM {table} WHERE id=:id"), {"id": task.id}
+                    )).scalar_one_or_none()
+                    payload = json.loads(raw) if raw else {}
+                    payload["sdk_task"] = {
+                        name: getattr(model, "task_metadata" if name == "metadata" else name)
+                        for name in ("status", "artifacts", "history", "metadata")
+                    }
+                    model.status = {k: v for k, v in model.status.items() if k in ("state", "timestamp")}
+                    model.artifacts = []
+                    model.history = [
+                        m for m, message in zip(model.history or [], task.history) if private_input_ref(message)
+                    ]
+                    model.task_metadata = {}
+                    await session.merge(model)
+                    await session.flush()
+                    await session.execute(text(
+                        f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                        "private_payload=:payload, public_visible=1 WHERE id=:id"
+                    ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                        "payload": json.dumps(payload), "id": task.id})
+                else:
+                    await session.merge(model)
 
     # Owner scoping: the SDK filters every read by the caller's owner. An operator-tier
     # caller also reads federation-owned tasks, as it always could.
@@ -1091,12 +1124,14 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         return page
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
-        # Keep ordinary deletion semantics; only a human can remove the new partition.
-        await super().delete(task_id, context)
-        if _human_operator(context):
-            private_store = copy(self)
-            private_store.owner_resolver = lambda _: HUMAN_OPERATOR_OWNER
-            await DatabaseTaskStore.delete(private_store, task_id, context)
+        await self._ensure_initialized()
+        async with _sqlite_write_lock(self.engine):
+            # Keep ordinary deletion semantics; only a human can remove the new partition.
+            await super().delete(task_id, context)
+            if _human_operator(context):
+                private_store = copy(self)
+                private_store.owner_resolver = lambda _: HUMAN_OPERATOR_OWNER
+                await DatabaseTaskStore.delete(private_store, task_id, context)
 
     async def list_owner_scoped(self, params, context: ServerCallContext):
         """List only verified-human private tasks for the guarded resume fallback."""
