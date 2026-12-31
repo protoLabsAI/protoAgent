@@ -1,4 +1,4 @@
-"""Protect the last console-approved shell policy from edits to the agent YAML."""
+"""Protect the last console-approved shell and delete policy from edits to the agent YAML."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("protoagent.config")
 
-_KEYS = ("run_requires_approval", "bypass_allowed", "run_auto_approve")
+_KEYS = ("run_requires_approval", "bypass_allowed", "run_auto_approve", "delete_requires_approval")
 
 
 def baseline_path(leaf: Path) -> Path:
@@ -41,15 +41,19 @@ def _read(leaf: Path) -> dict | None:
         and all(isinstance(entry, str) for entry in data["run_auto_approve"])
     ):
         raise ConfigLoadError(f"{path}: invalid approval baseline")
+    # Baselines saved before this key existed: deletes always asked then.
+    if not isinstance(data.setdefault("delete_requires_approval", True), bool):
+        raise ConfigLoadError(f"{path}: invalid approval baseline")
     return data
 
 
 def _write(leaf: Path, values: dict) -> None:
-    # Both shell tools use truthiness for the two switches.
+    # The tools use truthiness for the switches.
     policy = {
         "run_requires_approval": bool(values["run_requires_approval"]),
         "bypass_allowed": bool(values["bypass_allowed"]),
         "run_auto_approve": values["run_auto_approve"],
+        "delete_requires_approval": bool(values["delete_requires_approval"]),
     }
     atomic_write(baseline_path(leaf), json.dumps(policy) + "\n", mode=0o600)
 
@@ -59,6 +63,7 @@ def _corrections(current: dict, baseline: dict) -> dict:
         "run_requires_approval": baseline["run_requires_approval"] and not current["run_requires_approval"],
         "bypass_allowed": not baseline["bypass_allowed"] and current["bypass_allowed"],
         "run_auto_approve": not set(current["run_auto_approve"]).issubset(baseline["run_auto_approve"]),
+        "delete_requires_approval": baseline["delete_requires_approval"] and not current["delete_requires_approval"],
     }
     return {key: baseline[key] for key, changed in weaker.items() if changed}
 
@@ -118,6 +123,8 @@ def record_save(leaf: Path, updates: dict) -> str | None:
     effective = current | kept
     _write(leaf, effective)
     if kept:
+        if set(kept) == {"delete_requires_approval"}:
+            return "The config file was changed outside the console, so asking before deletes was kept on."
         if effective["run_requires_approval"]:
             return "The config file was changed outside the console, so shell approval was kept on."
         return "The config file was changed outside the console. The saved bypass and auto-approval limits were kept."

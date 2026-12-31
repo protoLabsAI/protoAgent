@@ -365,7 +365,7 @@ def _build_projects_section(projects, bound_tool_names: frozenset[str] | None = 
         "Paths are fenced to these roots. Project permissions still apply; read-only roots cannot be modified.",
     ]
     if "delete_file" in available:
-        lines.append("`delete_file` always asks first and is unavailable in no-delete projects.")
+        lines.append("`delete_file` may ask the operator first and is unavailable in no-delete projects.")
     lines.append("")
     rendered = 0
     for p in projects:

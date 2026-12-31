@@ -222,6 +222,8 @@ function ToolsBody() {
                             "filesystem.run_requires_approval",
                             "filesystem.bypass_allowed",
                             "filesystem.run_auto_approve",
+                            "filesystem.write_requires_approval",
+                            "filesystem.delete_requires_approval",
                             // The code pane toolset (ADR 0112 amendment) — show_code + the
                             // console's project editor and diff viewer, off by default.
                             "filesystem.code_pane",

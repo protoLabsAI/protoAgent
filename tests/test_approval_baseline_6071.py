@@ -99,6 +99,24 @@ def test_console_can_weaken_only_submitted_fields(leaf):
     assert restarted.filesystem_run_auto_approve == []
 
 
+def test_only_settings_can_stop_the_delete_prompt(leaf):
+    import json
+
+    from graph.approval_baseline import baseline_path
+
+    _load(leaf)
+    saved = json.loads(baseline_path(leaf).read_text(encoding="utf-8"))
+    del saved["delete_requires_approval"]  # a baseline written before the setting existed
+    baseline_path(leaf).write_text(json.dumps(saved), encoding="utf-8")
+    _edit(leaf, delete_requires_approval=False)
+    assert _load(leaf).filesystem_delete_requires_approval is True
+
+    assert agent_init._apply_settings_changes(config={"filesystem": {"delete_requires_approval": False}})[0]
+    assert _load(leaf).filesystem_delete_requires_approval is False
+    _edit(leaf, delete_requires_approval=None)  # blank in the file: ask again
+    assert _load(leaf).filesystem_delete_requires_approval is True
+
+
 def test_stricter_edits_apply_but_only_a_save_changes_the_baseline(leaf):
     original = dict(run_requires_approval=False, bypass_allowed=True, run_auto_approve=["git diff", "git status"])
     _edit(leaf, **original)

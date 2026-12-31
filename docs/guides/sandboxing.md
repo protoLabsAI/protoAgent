@@ -89,7 +89,7 @@ launcher counts as the launcher (`/bin/sh`), and a wrapper — `sudo`, `env`, `x
 - **Even git reads repository config.** `.git/config` can set `core.fsmonitor`, diff/textconv
   drivers and clean filters that `git status`/`git diff` execute. In a writable project the
   agent can edit that file, so the same caveat applies.
-- **`delete_file` is unaffected** — it always asks, whatever this list says.
+- **`delete_file` is unaffected** — it asks whatever this list says, unless `filesystem.delete_requires_approval` is off.
 - `/bypass` still skips the gate for everything; the allowlist is only consulted when you'd
   otherwise be asked.
 

@@ -13,8 +13,8 @@ Security (ADR 0007 §4):
 - ``write_file`` / ``edit_file`` require the project's ``write: true`` (a monitor
   fork runs every project read-only).
 - ``delete_file`` adds the third Cowork mount mode (ADR 0083 D5): refused when
-  ``write: false`` OR ``no_delete: true``, and otherwise always HITL-approved — a
-  permanent-delete floor the per-turn ``/bypass`` toggle can't skip.
+  ``write: false`` OR ``no_delete: true``, and otherwise HITL-approved unless the operator
+  turned ``filesystem.delete_requires_approval`` off. The per-turn ``/bypass`` can't skip it.
 - ``run_command`` is the dual-use power tool (like ``execute_code``): fenced
   ``cwd``, but arbitrary argv — gated behind ``filesystem.allow_run``.
 - Returns clean error strings (never raises into the runner); ``AuditMiddleware``
@@ -1290,6 +1290,7 @@ def build_fs_tools(config) -> list:
     bypass_allowed = bool(getattr(config, "filesystem_bypass_allowed", True))
     # Opt-in write gate (#6070): edit_file matches first, then asks. See ask_before_write.
     write_requires_approval = bool(getattr(config, "filesystem_write_requires_approval", False))
+    delete_requires_approval = bool(getattr(config, "filesystem_delete_requires_approval", True))
     # Safe-command allowlist (``filesystem.run_auto_approve``): argv-prefix entries whose
     # matching commands skip the approval prompt. Validated HERE — at every graph build,
     # so a settings save (hot reload) re-validates — with unusable entries dropped + warned.
@@ -1865,8 +1866,8 @@ def build_fs_tools(config) -> list:
         # The approval is a permanent-delete floor that even bypass-permissions mode can't skip.
         """Permanently delete ONE file (not a directory) in a managed project (relative path).
 
-        Refused in read-only and no-delete projects; otherwise it ALWAYS pauses for operator
-        approval, even in bypass mode. Use ``run_command`` for directory trees.
+        Refused in read-only and no-delete projects. Pauses for operator approval, even in
+        bypass mode, unless the operator turned that off in Settings. Use ``run_command`` for directory trees.
         """
         registry = registry_ref.get()
         try:
@@ -1882,27 +1883,28 @@ def build_fs_tools(config) -> list:
             return f"Error: {path} is a directory — delete_file removes a single file (use run_command for trees)."
         if not target.is_file():
             return f"Error: no such file: {path}"
-        # Permanent-delete floor (ADR 0083 D5, #2012): ALWAYS ask, regardless of the per-turn
-        # /bypass toggle that skips run_command's gate — an irreversible op gets no auto-skip.
-        from langgraph.types import interrupt
+        # Permanent-delete floor (ADR 0083 D5, #2012): ask regardless of the per-turn /bypass
+        # toggle that skips run_command's gate. Only the operator's saved setting turns it off.
+        if delete_requires_approval:
+            from langgraph.types import interrupt
 
-        decision = interrupt(
-            {
-                "kind": "approval",
-                "title": "Approve permanent file delete?",
-                "detail": path,
-                "project": project,
-                # A floor bypass can't skip — tell clients not to offer a standing "yes".
-                "session_allow": False,
-            }
-        )
-        if not _approved(decision):
-            # RETURN (not raise) a decline, same as run_command: a decline is the operator's
-            # choice, not a tool error, and raising rendered an undismissable red block.
-            return (
-                f"Delete declined by the operator — not deleted: {path!r}. "
-                "Do not retry; wait for the operator's next instruction or ask how to proceed."
+            decision = interrupt(
+                {
+                    "kind": "approval",
+                    "title": "Approve permanent file delete?",
+                    "detail": path,
+                    "project": project,
+                    # A floor bypass can't skip — tell clients not to offer a standing "yes".
+                    "session_allow": False,
+                }
             )
+            if not _approved(decision):
+                # RETURN (not raise) a decline, same as run_command: a decline is the operator's
+                # choice, not a tool error, and raising rendered an undismissable red block.
+                return (
+                    f"Delete declined by the operator — not deleted: {path!r}. "
+                    "Do not retry; wait for the operator's next instruction or ask how to proceed."
+                )
         try:
             with _edit_lock(target), turn_undo.record_write(state, registry, project, path, target, None):
                 target.unlink()

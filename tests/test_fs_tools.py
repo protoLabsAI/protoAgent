@@ -29,6 +29,7 @@ class _Cfg:
     filesystem_run_requires_approval: bool = True
     filesystem_bypass_allowed: bool = True
     filesystem_write_requires_approval: bool = False
+    filesystem_delete_requires_approval: bool = True
     filesystem_projects: list = field(default_factory=list)
     tools_memoize_reads_enabled: bool = False
     filesystem_run_command_env_passthrough: list = field(default_factory=list)
@@ -1037,6 +1038,19 @@ def test_delete_file_floor_not_bypassable(workspace, monkeypatch):
         out = t["delete_file"].invoke({"project": "a", "path": "README.md"})
     assert "declined by the operator" in out  # gate fired despite bypass
     assert (a / "README.md").exists()  # floor held
+
+
+@pytest.mark.parametrize("no_delete", [False, True])
+def test_delete_file_runs_without_asking_when_the_operator_allows_it(workspace, monkeypatch, no_delete):
+    import langgraph.types
+
+    _, a, _ = workspace
+    monkeypatch.setattr(langgraph.types, "interrupt", lambda payload: pytest.fail("asked"))
+    project = {"name": "a", "path": str(a), "write": True, "no_delete": no_delete}
+    t = _tools(_Cfg(filesystem_projects=[project], filesystem_delete_requires_approval=False))
+    out = t["delete_file"].invoke({"project": "a", "path": "README.md"})
+    assert ("forbids deletes" if no_delete else "Deleted") in out
+    assert (a / "README.md").exists() is no_delete  # a no-delete project still refuses
 
 
 def test_delete_file_refuses_directory(workspace, monkeypatch):

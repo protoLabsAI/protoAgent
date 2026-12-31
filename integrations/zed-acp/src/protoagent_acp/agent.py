@@ -1059,7 +1059,7 @@ class ProtoAgentACP:
         detail = str(hitl.get("detail") or hitl.get("command") or "")
         tool = self._pending_tool(s, hitl)
         # Only a shell-command approval can be allowed for the session: that is the one gate
-        # the server's bypass skips. delete_file's permanent-delete floor ALWAYS asks (ADR
+        # the server's bypass skips. delete_file's permanent-delete floor ignores bypass (ADR
         # 0083 D5) and anything else (a plugin's approval) has no server-side bypass, so
         # neither is ever offered allow_always nor auto-approved here.
         # A park that brings its own choices, or says it can't be session-allowed (it moves
