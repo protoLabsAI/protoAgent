@@ -1,5 +1,14 @@
 [
   {
+    "version": "v0.278.0",
+    "date": "2027-01-01",
+    "changes": [
+      "You can let an agent delete files without asking (#6130).",
+      "A swarm's reply shows up once (#6129).",
+      "A swarm can't get stuck while reading failing tests (#6131)."
+    ]
+  },
+  {
     "version": "v0.277.0",
     "date": "2026-12-30",
     "changes": [
