@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.278.0] - 2027-01-01
+
+### Added
+- **You can let an agent delete files without asking (#6130).** Turn off "Ask before deleting files" in that agent's filesystem settings. It stays on by default, and bypass mode still doesn't skip it.
+
+### Fixed
+- **A swarm's reply shows up once (#6129).** When a swarm finished, the agent's answer in your chat was also copied to Home under an internal ID. It now stays in the chat that started the swarm.
+
+- **A swarm can't get stuck while reading failing tests (#6131).** If that step stalls for a minute, the reviewer gets the test results and decides, instead of the swarm staying on "testing".
+
 ## [0.277.0] - 2026-12-30
 
 ### Changed
