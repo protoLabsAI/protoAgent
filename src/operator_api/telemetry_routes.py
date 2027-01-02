@@ -138,6 +138,7 @@ def _local_insights_payload() -> dict:
     shared with the fleet rollup for the same byte-identical degradation."""
     if STATE.telemetry_store is None:
         return {"enabled": False, "insights": None}
+    from graph.config import model_field_primary
     from observability import pricing
 
     s = STATE.telemetry_store.summary()
@@ -146,9 +147,8 @@ def _local_insights_payload() -> dict:
     # the dominant model's input rate (the per-turn store keeps no per-call
     # model breakdown of cache reads).
     by_model = s.get("by_model") or []
-    dom_model = (
-        by_model[0]["model"] if by_model else ((STATE.graph_config.model_name if STATE.graph_config else "") or "")
-    )
+    configured = model_field_primary(STATE.graph_config.model_name) if STATE.graph_config else ""
+    dom_model = by_model[0]["model"] if by_model else configured
     cache_saved = pricing.cache_read_savings_usd(dom_model, s.get("cache_read_input_tokens", 0))
     cache_engaging, cold_lanes = _cache_verdict(by_model)
     return {

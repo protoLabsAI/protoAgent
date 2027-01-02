@@ -536,11 +536,11 @@ def register_config_routes(app) -> None:
         Offloaded to a thread — a real completion is a blocking network call,
         and we never want the connection test to freeze the event loop.
         """
-        from graph.config import resolve_model_route
+        from graph.config import model_field_primary, resolve_model_route
         from graph.config_io import validate_model_connection
 
         body = req or ModelsProbeRequest()
-        model = body.model or (STATE.graph_config.model_name if STATE.graph_config else "")
+        model = body.model or (model_field_primary(STATE.graph_config.model_name) if STATE.graph_config else "")
         from graph.providers import is_native_oauth_provider
         from graph.providers.discovery import validate_oauth_connection
 
