@@ -2356,6 +2356,8 @@ async def _run_native_turn(
                 # no `done` — exactly as an ask in the initial turn parks it.
                 return
             step.text = extract_output(cont["raw"])
+    if _last_config is config and drive.text == final_text:  # no goal judged or continued this turn
+        await _raise_if_cut_off(config)
     final_text = drive.text
 
     # The once-per-decision reminder (#5678 7b): a first operator turn that leaves an open
@@ -2549,6 +2551,37 @@ _STREAM_STALL_MSG = _stall_msg("")
 _STALL_SECONDS_RE = re.compile(r"produced no output for (\d+)s")
 
 
+class ReplyCutOff(RuntimeError):
+    """The turn's last reply hit the output limit before it said anything (#6134)."""
+
+
+_CUT_OFF_MSG = (
+    "The model reached its output limit before it gave an answer, so this turn did not finish. "
+    "Ask for a smaller step, or raise the output limit in the model settings."
+)
+
+
+async def _raise_if_cut_off(config: dict) -> None:
+    """Fail a turn whose last reply was cut at the output limit with no text and no tool call.
+
+    Without this the turn ended as completed, with an earlier tool's raw output as its answer.
+    A cut reply that did say something is left alone: a short answer under a small limit is
+    still an answer.
+    """
+    from graph.middleware.completion_guard import CAP_FINISH_REASONS, finish_reason
+    from langchain_core.messages import AIMessage
+
+    try:
+        messages = (await STATE.graph.aget_state(config)).values.get("messages") or []
+    except Exception:  # noqa: BLE001 — no readable checkpoint: nothing to judge
+        return
+    last = messages[-1] if messages else None
+    if not isinstance(last, AIMessage) or last.tool_calls or finish_reason(last) not in CAP_FINISH_REASONS:
+        return
+    if not extract_output(last.text).strip():
+        raise ReplyCutOff(_CUT_OFF_MSG)
+
+
 def _is_provider_stream_drop(exc: BaseException) -> bool:
     """The provider dropped the stream and the per-call reconnects
     (graph.llm._astream) were exhausted, or content had already streamed — a clean
@@ -2699,6 +2732,9 @@ async def _fail_turn(exc: BaseException, session_id: str, *, tag: str, thread_id
             type(exc).__name__,
             exc,
         )
+    elif isinstance(exc, ReplyCutOff):
+        msg = str(exc)
+        log.warning("[%s] the last reply hit the output limit with no answer (session=%s) — failing the turn", tag, session_id)
     else:
         log.error("[%s] unhandled exception for session=%s: %s", tag, session_id, exc, exc_info=exc)
         msg = str(exc)
