@@ -385,6 +385,8 @@ async def _native_turn(
                         "usage": _turn_telemetry.sum_usage(usage_cb.usage_metadata),
                     }
                 ]
+    if last_config is config and drive.text == response:  # no goal judged or continued this turn
+        await _chat()._raise_if_cut_off(config)
     response = drive.text
 
     reply = {"role": "assistant", "content": response, "usage": _turn_telemetry.sum_usage(usage_cb.usage_metadata)}
