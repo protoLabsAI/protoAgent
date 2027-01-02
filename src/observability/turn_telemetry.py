@@ -175,6 +175,13 @@ def _turn_error(state: str, error: str, *, incognito: bool = False) -> str:
     return safe_error_text(text, max_len=_ERROR_MAX)
 
 
+def _configured_model() -> str:
+    """The configured lead model as ONE id: ``model.name`` may be an ordered chain (ADR 0133)."""
+    from graph.config import model_field_primary
+
+    return model_field_primary(STATE.graph_config.model_name) if STATE.graph_config else ""
+
+
 def _turn_account(model: str, requested: str) -> tuple[str, str]:
     try:
         from graph.delegation_usage import provider_account
@@ -185,7 +192,7 @@ def _turn_account(model: str, requested: str) -> tuple[str, str]:
         # bare model agrees with the observed model (fallback may have changed it).
         _, _, provider, bare = resolve_slot_target(model, config)
         if not provider:
-            target = requested or (config.model_name if config else "")
+            target = requested or _configured_model()
             _, _, candidate, target_model = resolve_slot_target(target, config)
             if candidate:
                 if target_model != bare:
@@ -307,8 +314,7 @@ def record_turn(
     # `peer:<delegate>` markers a delegation contributes (#3016); `models` below keeps
     # them, which is where peer spend stays legible. See `drop_peer_markers` for why.
     real_models = drop_peer_markers(models)
-    configured_model = (STATE.graph_config.model_name if STATE.graph_config else "") or ""
-    primary_model = real_models[0] if real_models else (_display_model(requested_model) or configured_model)
+    primary_model = real_models[0] if real_models else (_display_model(requested_model) or _configured_model())
 
     if not account_key and not primary_model.startswith("acp:"):
         provider_id, account_key = _turn_account(primary_model, requested_model)
