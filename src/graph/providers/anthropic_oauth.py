@@ -246,25 +246,6 @@ def oauth_default_headers() -> dict[str, str]:
     }
 
 
-def _stream_args_tool_names(tools: Any) -> set[str]:
-    """Names of the ``tools`` whose source tool declares ``metadata={"stream_args": …}``.
-
-    ADR 0118 D3: a write tool (show/update/rewrite_artifact) tags the string argument the
-    server streams as a live inline preview. Only the source ``BaseTool`` carries that
-    metadata — by the time the Anthropic request payload is built the tools are wire-format
-    dicts (name + schema) — so we read it off the bound objects and match by name later.
-    Resolving from the bound set (not a hard-coded list) keeps any future ``stream_args``
-    tool in sync automatically. Mirrors ``server.turn_stream._stream_args_map``.
-    """
-    names: set[str] = set()
-    for tool in tools or []:
-        meta = getattr(tool, "metadata", None)
-        name = getattr(tool, "name", None)
-        if isinstance(meta, dict) and isinstance(name, str) and meta.get("stream_args"):
-            names.add(name)
-    return names
-
-
 try:
     import anthropic
     from langchain_anthropic import ChatAnthropic
@@ -308,26 +289,11 @@ try:
         """
 
         oauth_token: str = ""
-        # Names of bound tools that declared ``stream_args`` — captured in ``bind_tools``
-        # (where the source tool's metadata is still visible) and consumed in
-        # ``_get_request_payload`` to flip on ``eager_input_streaming`` (ADR 0118 D3, #4120).
-        _stream_args_tool_names: set[str] = PrivateAttr(default_factory=set)
         # model.strip_prior_turn_thinking (#4415) — set by build_anthropic_oauth_llm.
         _strip_prior_thinking: bool = PrivateAttr(default=False)
         # Ask for thinking text on a model that thinks with no ``thinking`` field (#6017) —
         # set by build_anthropic_oauth_llm.
         _show_default_thinking: bool = PrivateAttr(default=False)
-
-        def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-            """Record which bound tools declare ``stream_args`` before binding.
-
-            Tool metadata lives only on the source ``BaseTool`` objects passed here; the
-            request payload sees Anthropic-format dicts, so we remember the names now and
-            match by name in ``_get_request_payload`` to enable input streaming on exactly
-            those tools (#4120). Otherwise a pass-through to stock ``ChatAnthropic``.
-            """
-            self._stream_args_tool_names = _stream_args_tool_names(tools)
-            return super().bind_tools(tools, **kwargs)
 
         @cached_property
         def _client_params(self) -> dict[str, Any]:
@@ -441,14 +407,15 @@ try:
                     payload = strip_prior_turn_thinking(payload)
                 except Exception:  # noqa: BLE001 — an optimisation, never a failure
                     log.warning("[anthropic-oauth] prior-turn thinking strip skipped", exc_info=True)
-            # Stream the arguments of write tools as they arrive so the D3 inline preview
-            # streams, instead of landing in one burst at message end (#4120). Scoped to
-            # tools whose source tool declared ``stream_args`` (resolved by name from the
-            # set captured in ``bind_tools``); a plain tool is left untouched.
-            if self._stream_args_tool_names:
-                for tool in payload.get("tools") or []:
-                    if isinstance(tool, dict) and tool.get("name") in self._stream_args_tool_names:
-                        tool["eager_input_streaming"] = True
+            # Stream every tool's arguments as they are written. Without this Anthropic holds
+            # them back until the argument is complete: a long ``write_file`` was silent for its
+            # whole generation (44s measured for 4.4k tokens, 0.2s with it), so past about 11k
+            # tokens the stall guard aborted a healthy call. It also feeds the live artifact
+            # preview (ADR 0118 D3, #4120). Typed entries are Anthropic's own server tools.
+            # A call cut off at max_tokens is refused by ``CutToolCallMiddleware``.
+            for tool in payload.get("tools") or []:
+                if isinstance(tool, dict) and tool.get("type", "custom") == "custom":
+                    tool["eager_input_streaming"] = True
             return payload
 
         def _lane_key(self) -> str:

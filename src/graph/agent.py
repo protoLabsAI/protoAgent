@@ -767,6 +767,12 @@ def _build_middleware(
 
     middleware.append(CodexReasoningReplayRecoveryMiddleware())
 
+    # A call cut off at the output limit is refused, never run on half its arguments.
+    # Ahead of plugin middleware, so a plugin never sees the partial arguments either.
+    from graph.middleware.cut_tool_call import CutToolCallMiddleware
+
+    middleware.append(CutToolCallMiddleware())
+
     # Plugin-contributed middleware (ADR 0032) — appended after the core chain but
     # before MessageCapture, so their before/after-model + tool hooks run and the
     # turn is still captured. Each is already an instance (factories resolved in
@@ -1653,6 +1659,9 @@ async def _run_subagent_inner(
     # anthropic-oauth refuses a prompt with no identity line, and the Codex
     # backend rejects the system-role item this stack emits.
     sub_middleware.extend(provider_shape_middleware(config))
+    from graph.middleware.cut_tool_call import CutToolCallMiddleware
+
+    sub_middleware.append(CutToolCallMiddleware())  # as on the lead stack
     # Keep receipt capture inside subagent fences and result transformations.
     sub_middleware.append(NativeToolReceiptMiddleware())
 
