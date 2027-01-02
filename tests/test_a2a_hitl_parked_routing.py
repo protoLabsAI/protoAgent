@@ -1450,3 +1450,56 @@ async def test_a_private_segment_exit_never_leaks_and_closes_the_delivery(
 
     await client.aclose()
     await store.engine.dispose()
+
+
+async def test_task_store_writes_wait_for_same_process_writer(tmp_path):
+    """A resumed turn's write must queue behind another writer, not hit busy_timeout.
+
+    Regression for #5990: two writers on the A2A SQLite task store in one process
+    raced during resume. SQLite's busy handler only polls, so a writer could sleep
+    through every gap while another connection kept re-beginning and then fail with
+    ``database is locked`` after five seconds. The shared per-file write lock makes
+    it block until the holder commits.
+    """
+    import threading
+
+    from a2a.types import Task
+    from a2a_impl import stores
+
+    path = str(tmp_path / "resume-write.db")
+    store1 = stores.ReasoningCoalescingTaskStore(stores.make_sqlite_engine(path),
+                                                owner_resolver=stores.resolve_task_owner)
+    store2 = stores.ReasoningCoalescingTaskStore(stores.make_sqlite_engine(path),
+                                                owner_resolver=stores.resolve_task_owner)
+    operator = ServerCallContext(state={"principal_kind": "shared-operator-bearer"})
+    await store1.initialize()
+    await store2.initialize()
+    entered, release = threading.Event(), threading.Event()
+
+    def mutate(payloads):
+        entered.set()
+        assert release.wait(10), "test did not release the writer"
+        return None
+
+    def hold_write_transaction():
+        asyncio.run(store1.update_scheduling_payloads(CTX, operator, mutate))
+
+    writer = threading.Thread(target=hold_write_transaction, daemon=True)
+    writer.start()
+    try:
+        assert await asyncio.to_thread(entered.wait, 5), "writer did not start"
+        task = Task(id="resume-lock", context_id=CTX)
+        save = asyncio.create_task(store2.save(task, operator))
+        # Longer than make_sqlite_engine's 5 s busy timeout: without serialization
+        # the second writer gives up with OperationalError before this elapses.
+        await asyncio.sleep(5.5)
+        release.set()
+        await save
+        writer.join(5)
+        assert not writer.is_alive()
+        assert (await store2.get("resume-lock", operator)).id == "resume-lock"
+    finally:
+        release.set()
+        writer.join(5)
+        await store1.engine.dispose()
+        await store2.engine.dispose()

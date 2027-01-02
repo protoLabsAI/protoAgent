@@ -34,7 +34,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from a2a_impl.stores import CHAT_SESSION_LIST_TABLE, CHAT_TOMBSTONE_TABLE
+from a2a_impl.stores import CHAT_SESSION_LIST_TABLE, CHAT_TOMBSTONE_TABLE, _sqlite_write_lock
 from runtime.state import STATE
 
 log = logging.getLogger("protoagent.server")
@@ -178,30 +178,31 @@ async def register_session(session_id: str, *, title: str | None = None, created
     created = _utc(created_at) or now
     event: tuple[str, str | None] | None = None
     try:
-        async with engine.begin() as conn:
-            table = await _ensure(conn)
-            if await _tombstoned(conn, [sid]):
-                return  # a deleted chat must not be re-registered as an open tab
-            row = (
-                await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
-            ).first()
-            if row is None:
-                await conn.execute(
-                    insert(table).values(context_id=sid, created_at=created, title=title, closed_at=None)
-                )
-                event = (CREATED, title)
-            else:
-                was_closed = row.closed_at is not None
-                new_title = title if title is not None else row.title
-                title_changed = title is not None and title != row.title
-                if was_closed or title_changed:
+        async with _sqlite_write_lock(engine):
+            async with engine.begin() as conn:
+                table = await _ensure(conn)
+                if await _tombstoned(conn, [sid]):
+                    return  # a deleted chat must not be re-registered as an open tab
+                row = (
+                    await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
+                ).first()
+                if row is None:
                     await conn.execute(
-                        update(table).where(table.c.context_id == sid).values(title=new_title, closed_at=None)
+                        insert(table).values(context_id=sid, created_at=created, title=title, closed_at=None)
                     )
-                if was_closed:
-                    event = (REOPENED, new_title)
-                elif title_changed:
-                    event = (RENAMED, new_title)
+                    event = (CREATED, title)
+                else:
+                    was_closed = row.closed_at is not None
+                    new_title = title if title is not None else row.title
+                    title_changed = title is not None and title != row.title
+                    if was_closed or title_changed:
+                        await conn.execute(
+                            update(table).where(table.c.context_id == sid).values(title=new_title, closed_at=None)
+                        )
+                    if was_closed:
+                        event = (REOPENED, new_title)
+                    elif title_changed:
+                        event = (RENAMED, new_title)
     except Exception:  # noqa: BLE001 — a store failure must never break the route
         log.warning("[session-registry] register failed for %s", sid, exc_info=True)
         return
@@ -224,17 +225,18 @@ async def rename_session(session_id: str, title: str) -> None:
     now = datetime.now(timezone.utc)
     event: tuple[str, str | None] | None = None
     try:
-        async with engine.begin() as conn:
-            table = await _ensure(conn)
-            if await _tombstoned(conn, [sid]):
-                return  # a deleted chat must not reappear via a stale rename
-            row = (await conn.execute(select(table.c.title).where(table.c.context_id == sid))).first()
-            if row is None:
-                await conn.execute(insert(table).values(context_id=sid, created_at=now, title=clean, closed_at=None))
-                event = (CREATED, clean)
-            elif clean != row.title:
-                await conn.execute(update(table).where(table.c.context_id == sid).values(title=clean))
-                event = (RENAMED, clean)
+        async with _sqlite_write_lock(engine):
+            async with engine.begin() as conn:
+                table = await _ensure(conn)
+                if await _tombstoned(conn, [sid]):
+                    return  # a deleted chat must not reappear via a stale rename
+                row = (await conn.execute(select(table.c.title).where(table.c.context_id == sid))).first()
+                if row is None:
+                    await conn.execute(insert(table).values(context_id=sid, created_at=now, title=clean, closed_at=None))
+                    event = (CREATED, clean)
+                elif clean != row.title:
+                    await conn.execute(update(table).where(table.c.context_id == sid).values(title=clean))
+                    event = (RENAMED, clean)
     except Exception:  # noqa: BLE001
         log.warning("[session-registry] rename failed for %s", sid, exc_info=True)
         return
@@ -256,18 +258,19 @@ async def close_session(session_id: str) -> None:
     now = datetime.now(timezone.utc)
     published = False
     try:
-        async with engine.begin() as conn:
-            table = await _ensure(conn)
-            row = (
-                await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
-            ).first()
-            if row is None:
-                await conn.execute(insert(table).values(context_id=sid, created_at=now, title=None, closed_at=now))
-                published = True
-            elif row.closed_at is None:
-                await conn.execute(update(table).where(table.c.context_id == sid).values(closed_at=now))
-                published = True
-            title = row.title if row else None
+        async with _sqlite_write_lock(engine):
+            async with engine.begin() as conn:
+                table = await _ensure(conn)
+                row = (
+                    await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
+                ).first()
+                if row is None:
+                    await conn.execute(insert(table).values(context_id=sid, created_at=now, title=None, closed_at=now))
+                    published = True
+                elif row.closed_at is None:
+                    await conn.execute(update(table).where(table.c.context_id == sid).values(closed_at=now))
+                    published = True
+                title = row.title if row else None
     except Exception:  # noqa: BLE001
         log.warning("[session-registry] close failed for %s", sid, exc_info=True)
         return
@@ -288,15 +291,16 @@ async def reopen_session(session_id: str) -> None:
     published = False
     title = None
     try:
-        async with engine.begin() as conn:
-            table = await _ensure(conn)
-            row = (
-                await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
-            ).first()
-            if row is not None and row.closed_at is not None:
-                await conn.execute(update(table).where(table.c.context_id == sid).values(closed_at=None))
-                published = True
-                title = row.title
+        async with _sqlite_write_lock(engine):
+            async with engine.begin() as conn:
+                table = await _ensure(conn)
+                row = (
+                    await conn.execute(select(table.c.title, table.c.closed_at).where(table.c.context_id == sid))
+                ).first()
+                if row is not None and row.closed_at is not None:
+                    await conn.execute(update(table).where(table.c.context_id == sid).values(closed_at=None))
+                    published = True
+                    title = row.title
     except Exception:  # noqa: BLE001
         log.warning("[session-registry] reopen failed for %s", sid, exc_info=True)
         return
@@ -316,9 +320,10 @@ async def delete_session(session_id: str) -> None:
         from sqlalchemy import delete
 
         try:
-            async with engine.begin() as conn:
-                table = await _ensure(conn)
-                await conn.execute(delete(table).where(table.c.context_id == sid))
+            async with _sqlite_write_lock(engine):
+                async with engine.begin() as conn:
+                    table = await _ensure(conn)
+                    await conn.execute(delete(table).where(table.c.context_id == sid))
         except Exception:  # noqa: BLE001 — the delete already happened; the row drop is best-effort
             log.warning("[session-registry] list-row delete failed for %s", sid, exc_info=True)
     _publish(DELETED, sid)
@@ -348,30 +353,31 @@ async def migrate_sessions(items: list[dict]) -> int:
     from sqlalchemy import insert, select
 
     created: list[tuple[str, str, str | None]] = []  # (topic, sid, title)
-    async with engine.begin() as conn:
-        table = await _ensure(conn)
-        existing = {
-            r.context_id for r in (await conn.execute(select(table.c.context_id))).fetchall()
-        }
-        # A pre-S6 device's tabs may include chats the operator has since DELETED on another
-        # device; migrating them would resurrect those as tabs everywhere.
-        candidates = [str((item or {}).get("session_id") or "").strip() for item in items]
-        tombstoned = await _tombstoned(conn, [s for s in candidates if s])
-        now = datetime.now(timezone.utc)
-        for item in items:
-            sid = str((item or {}).get("session_id") or "").strip()
-            if not sid or sid in existing or sid in tombstoned or not _is_chat_session(sid):
-                continue
-            existing.add(sid)
-            title = _clean_title((item or {}).get("title"))
-            created_at = _utc((item or {}).get("created_at")) or now
-            is_closed = bool((item or {}).get("closed"))
-            await conn.execute(
-                insert(table).values(
-                    context_id=sid, created_at=created_at, title=title, closed_at=now if is_closed else None
+    async with _sqlite_write_lock(engine):
+        async with engine.begin() as conn:
+            table = await _ensure(conn)
+            existing = {
+                r.context_id for r in (await conn.execute(select(table.c.context_id))).fetchall()
+            }
+            # A pre-S6 device's tabs may include chats the operator has since DELETED on another
+            # device; migrating them would resurrect those as tabs everywhere.
+            candidates = [str((item or {}).get("session_id") or "").strip() for item in items]
+            tombstoned = await _tombstoned(conn, [s for s in candidates if s])
+            now = datetime.now(timezone.utc)
+            for item in items:
+                sid = str((item or {}).get("session_id") or "").strip()
+                if not sid or sid in existing or sid in tombstoned or not _is_chat_session(sid):
+                    continue
+                existing.add(sid)
+                title = _clean_title((item or {}).get("title"))
+                created_at = _utc((item or {}).get("created_at")) or now
+                is_closed = bool((item or {}).get("closed"))
+                await conn.execute(
+                    insert(table).values(
+                        context_id=sid, created_at=created_at, title=title, closed_at=now if is_closed else None
+                    )
                 )
-            )
-            created.append((CLOSED if is_closed else CREATED, sid, title))
+                created.append((CLOSED if is_closed else CREATED, sid, title))
     for topic, sid, title in created:
         _publish(topic, sid, title=title)
     return len(created)

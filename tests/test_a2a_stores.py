@@ -1681,3 +1681,33 @@ async def test_private_task_owner_survives_restart_and_pagination(tmp_path, prin
         assert owners == {"ordinary": stores.OPERATOR_OWNER, "private": stores.HUMAN_OPERATOR_OWNER}
     finally:
         await engine.dispose()
+
+@pytest.mark.asyncio
+async def test_sqlite_write_lock_cancellation_does_not_leak(tmp_path):
+    """A cancelled writer waiting for the SQLite lock must not keep it held (#5990)."""
+    import asyncio
+    from contextlib import suppress
+
+    engine = make_sqlite_engine(str(tmp_path / "cancel-lock.db"))
+    await stores.ReasoningCoalescingTaskStore(engine, owner_resolver=stores.resolve_task_owner).initialize()
+    lock = stores.file_lock(tmp_path / "cancel-lock.db")
+    entered = asyncio.Event()
+
+    async def wait_for_lock():
+        async with stores._sqlite_write_lock(engine):
+            entered.set()
+
+    assert lock.acquire(blocking=False)
+    waiter = asyncio.create_task(wait_for_lock())
+    await asyncio.sleep(0.05)
+    waiter.cancel()
+    with suppress(asyncio.CancelledError):
+        await waiter
+    lock.release()
+    await asyncio.sleep(0.05)
+    try:
+        assert not entered.is_set()
+        assert lock.acquire(blocking=False), "cancelled waiter leaked the SQLite write lock"
+        lock.release()
+    finally:
+        await engine.dispose()

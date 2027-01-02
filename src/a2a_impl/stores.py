@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+from contextlib import asynccontextmanager
 from copy import copy
 from dataclasses import dataclass
 import logging
@@ -52,10 +53,40 @@ from a2a.server.tasks.push_notification_sender import PushNotificationEvent
 from a2a.types import Task, TaskPushNotificationConfig
 
 from a2a_impl.conversation_policy import CONVERSATION_WINDOW_DAYS, listed_outside_thread
+from infra.sqlite_locks import file_lock
 
 log = logging.getLogger(__name__)
 
 _DEFAULT_TTL_S = 24 * 60 * 60  # 24h, matching the bespoke stores
+
+
+@asynccontextmanager
+async def _sqlite_write_lock(engine: AsyncEngine):
+    """Serialize same-process SQLite writers on one database file.
+
+    SQLite's busy handler only polls, so a writer waiting on another connection in
+    this process can sleep through every gap between back-to-back transactions and
+    raise ``database is locked`` after ``busy_timeout``. The shared per-file lock
+    from :mod:`infra.sqlite_locks` makes that waiter block until the holder releases.
+    Waits without blocking the event loop and without leaving the lock held when a
+    waiting writer is cancelled.
+    """
+    if engine.dialect.name == "sqlite":
+        database = engine.url.database
+        if database and database != ":memory:":
+            lock = file_lock(database)
+            # Poll non-blockingly from the event loop: awaiting a blocking acquire
+            # in a worker thread can be cancelled after the thread acquires the
+            # lock, leaving it held forever. There is no suspension point between
+            # a successful acquire and entering the release guard below.
+            while not lock.acquire(blocking=False):
+                await asyncio.sleep(0.005)
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+    yield
 
 
 # ── SSRF guard for push-notification callback URLs ──────────────────────────────
@@ -203,7 +234,12 @@ class ValidatingPushNotificationConfigStore(DatabasePushNotificationConfigStore)
                 "(resolves to loopback/private/link-local/multicast/reserved "
                 "and is not allowlisted)"
             )
-        await super().set_info(task_id, notification_config, context)
+        async with _sqlite_write_lock(self.engine):
+            await super().set_info(task_id, notification_config, context)
+
+    async def delete_info(self, *args, **kwargs) -> None:
+        async with _sqlite_write_lock(self.engine):
+            await super().delete_info(*args, **kwargs)
 
 
 class ValidatingPushNotificationSender(BasePushNotificationSender):
@@ -640,18 +676,19 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
     live thinking bubble are unchanged."""
 
     async def initialize(self) -> None:
-        await super().initialize()
-        # create_all cannot add columns to existing SDK tables. No stored task is rewritten.
-        from sqlalchemy import inspect
+        async with _sqlite_write_lock(self.engine):
+            await super().initialize()
+            # create_all cannot add columns to existing SDK tables. No stored task is rewritten.
+            from sqlalchemy import inspect
 
-        async with self.engine.begin() as conn:
-            columns = await conn.run_sync(
-                lambda c: {x["name"] for x in inspect(c).get_columns(self.task_model.__tablename__)}
-            )
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            for name, sql_type in {**_PRIVATE_COLUMNS, "requester_binding": "TEXT", "delivery_record": "TEXT"}.items():
-                if name not in columns:
-                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+            async with self.engine.begin() as conn:
+                columns = await conn.run_sync(
+                    lambda c: {x["name"] for x in inspect(c).get_columns(self.task_model.__tablename__)}
+                )
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                for name, sql_type in {**_PRIVATE_COLUMNS, "requester_binding": "TEXT", "delivery_record": "TEXT"}.items():
+                    if name not in columns:
+                        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
 
     async def bind_requester(self, task, binding, context):
         """Dormant acceptance seam. Bind once, before publishing any task handle."""
@@ -664,20 +701,21 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
             raise PermissionError("Incomplete requester binding")
         await self._ensure_initialized()
         encoded = json.dumps(binding, sort_keys=True)
-        async with self.async_session_maker.begin() as session:
-            existing = await session.get(self.task_model, task.id)
-            if existing is None:
-                await session.merge(self._to_orm(task, self.owner_resolver(context)))
-                await session.flush()
-            elif existing.owner != self.owner_resolver(context) or existing.context_id != task.context_id:
-                raise PermissionError("Requester ownership mismatch")
-            row = (await session.execute(text(
-                "SELECT requester_binding FROM tasks WHERE id=:id"
-            ), {"id": task.id})).first()
-            if existing is not None and row.requester_binding != encoded:
-                raise PermissionError("Requester binding is immutable")
-            await session.execute(text("UPDATE tasks SET requester_binding=:b WHERE id=:id"),
-                                  {"b": encoded, "id": task.id})
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                existing = await session.get(self.task_model, task.id)
+                if existing is None:
+                    await session.merge(self._to_orm(task, self.owner_resolver(context)))
+                    await session.flush()
+                elif existing.owner != self.owner_resolver(context) or existing.context_id != task.context_id:
+                    raise PermissionError("Requester ownership mismatch")
+                row = (await session.execute(text(
+                    "SELECT requester_binding FROM tasks WHERE id=:id"
+                ), {"id": task.id})).first()
+                if existing is not None and row.requester_binding != encoded:
+                    raise PermissionError("Requester binding is immutable")
+                await session.execute(text("UPDATE tasks SET requester_binding=:b WHERE id=:id"),
+                                      {"b": encoded, "id": task.id})
 
     async def delivery_data(self, task_id):
         """Server-only binding and sealed delivery; never part of SDK serialization."""
@@ -690,14 +728,15 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
 
     async def cas_delivery(self, task_id, binding, previous, record):
         """Seal/claim a delivery before publication; concurrent/restarted retries reuse it."""
-        async with self.engine.begin() as conn:
-            result = await conn.execute(text(
-                "UPDATE tasks SET delivery_record=:record WHERE id=:id "
-                "AND requester_binding=:binding AND delivery_record IS :previous"
-            ), {"id": task_id, "binding": json.dumps(binding, sort_keys=True),
-                "previous": json.dumps(previous, sort_keys=True) if previous else None,
-                "record": json.dumps(record, sort_keys=True)})
-            return result.rowcount == 1
+        async with _sqlite_write_lock(self.engine):
+            async with self.engine.begin() as conn:
+                result = await conn.execute(text(
+                    "UPDATE tasks SET delivery_record=:record WHERE id=:id "
+                    "AND requester_binding=:binding AND delivery_record IS :previous"
+                ), {"id": task_id, "binding": json.dumps(binding, sort_keys=True),
+                    "previous": json.dumps(previous, sort_keys=True) if previous else None,
+                    "record": json.dumps(record, sort_keys=True)})
+                return result.rowcount == 1
 
     async def _reader(self, context, *, human_only=False, sibling_of=None, private=False):
         """An isolated SDK reader preserves SDK pagination and owner semantics."""
@@ -747,31 +786,32 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         if not public_visible and (task.history or task.artifacts or task.metadata.fields or task.status.ByteSize()):
             raise ValueError("Private-only tasks require an empty public shell")
         await self._ensure_initialized()
-        async with self.async_session_maker.begin() as session:
-            conn = await session.connection()
-            await self._check_write(session, conn, task, context, private=True)
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            previous_visibility = (await session.execute(
-                text(f"SELECT public_visible FROM {table} WHERE id=:id"), {"id": task.id}
-            )).first()
-            # NULL partitions are existing public tasks, not new private-only shells.
-            if previous_visibility is not None and (
-                (1 if previous_visibility.public_visible is None else previous_visibility.public_visible)
-                != int(public_visible)
-            ):
-                raise PermissionError("Task visibility cannot change")
-            existing = await session.get(self.task_model, task.id)
-            # A public task with an attached private payload remains an ordinary task.
-            owner = existing.owner if existing else (
-                self.owner_resolver(context) if public_visible else HUMAN_OPERATOR_OWNER
-            )
-            await session.merge(self._to_orm(task, owner))
-            await session.flush()
-            await session.execute(text(
-                f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                "private_payload=:payload, public_visible=:visible WHERE id=:id"
-            ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                "payload": encoded, "visible": int(public_visible), "id": task.id})
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                conn = await session.connection()
+                await self._check_write(session, conn, task, context, private=True)
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                previous_visibility = (await session.execute(
+                    text(f"SELECT public_visible FROM {table} WHERE id=:id"), {"id": task.id}
+                )).first()
+                # NULL partitions are existing public tasks, not new private-only shells.
+                if previous_visibility is not None and (
+                    (1 if previous_visibility.public_visible is None else previous_visibility.public_visible)
+                    != int(public_visible)
+                ):
+                    raise PermissionError("Task visibility cannot change")
+                existing = await session.get(self.task_model, task.id)
+                # A public task with an attached private payload remains an ordinary task.
+                owner = existing.owner if existing else (
+                    self.owner_resolver(context) if public_visible else HUMAN_OPERATOR_OWNER
+                )
+                await session.merge(self._to_orm(task, owner))
+                await session.flush()
+                await session.execute(text(
+                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                    "private_payload=:payload, public_visible=:visible WHERE id=:id"
+                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                    "payload": encoded, "visible": int(public_visible), "id": task.id})
 
     async def scheduling_payloads(self, context_id, context):
         """Read the complete private scheduling partition, independent of UI history limits."""
@@ -841,29 +881,30 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         await self._ensure_initialized()
         if self.engine.dialect.name != "sqlite":
             raise NotImplementedError("Durable scheduling requires the SQLite task store")
-        async with self.async_session_maker.begin() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
-            payloads = await self._scheduling_payloads(session, context_id, context)
-            before = {key: json.dumps(value, allow_nan=False) for key, value in payloads.items()}
-            result = mutate(payloads)
-            conn = await session.connection()
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            for key, value in payloads.items():
-                encoded = json.dumps(value, allow_nan=False)
-                if before.get(key) == encoded:
-                    continue
-                task = a2a_pb2.Task(id=key, context_id=context_id)
-                await self._check_write(session, conn, task, context, private=True)
-                if key not in before:
-                    # INSERT, never merge: an unrelated/inaccessible id must fail closed.
-                    session.add(self._to_orm(task, HUMAN_OPERATOR_OWNER))
-                    await session.flush()
-                await session.execute(text(
-                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                    "private_payload=:payload, public_visible=0 WHERE id=:id"
-                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                    "payload": encoded, "id": key})
-            return result
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                await session.execute(text("BEGIN IMMEDIATE"))
+                payloads = await self._scheduling_payloads(session, context_id, context)
+                before = {key: json.dumps(value, allow_nan=False) for key, value in payloads.items()}
+                result = mutate(payloads)
+                conn = await session.connection()
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                for key, value in payloads.items():
+                    encoded = json.dumps(value, allow_nan=False)
+                    if before.get(key) == encoded:
+                        continue
+                    task = a2a_pb2.Task(id=key, context_id=context_id)
+                    await self._check_write(session, conn, task, context, private=True)
+                    if key not in before:
+                        # INSERT, never merge: an unrelated/inaccessible id must fail closed.
+                        session.add(self._to_orm(task, HUMAN_OPERATOR_OWNER))
+                        await session.flush()
+                    await session.execute(text(
+                        f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                        "private_payload=:payload, public_visible=0 WHERE id=:id"
+                    ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                        "payload": encoded, "id": key})
+                return result
 
     async def cas_private_payload(
         self, task_id: str, *, guard: dict, updates: dict, context: ServerCallContext,
@@ -893,33 +934,34 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
             owners.append(FEDERATION_OWNER)
         if _human_operator(context):
             owners.append(HUMAN_OPERATOR_OWNER)
-        async with self.async_session_maker.begin() as session:
-            conn = await session.connection()
-            table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-            row = (await session.execute(text(
-                f"SELECT private_payload, private_version, owner FROM {table} WHERE id=:id"
-            ), {"id": task_id})).first()
-            if (
-                row is None or row.private_version != PRIVATE_SCHEMA_VERSION
-                or row.private_payload is None or row.owner not in owners
-            ):
-                return False
-            payload = json.loads(row.private_payload)
-            if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in guard.items()):
-                return False
-            encoded = json.dumps({**payload, **updates}, allow_nan=False)
-            # Single guarded UPDATE: the json_extract predicates re-check the guard atomically,
-            # so a writer that changed a guarded field between the read above and here matches
-            # no row (rowcount 0) instead of being clobbered — an optimistic CAS, no lost update.
-            params: dict = {"p": encoded, "id": task_id, "ver": PRIVATE_SCHEMA_VERSION}
-            where = ["id=:id", "private_version=:ver", "private_payload IS NOT NULL"]
-            for i, (k, v) in enumerate(guard.items()):
-                where.append(f"json_extract(private_payload,'$.{k}')=:g_{i}")
-                params[f"g_{i}"] = v
-            result = await session.execute(
-                text(f"UPDATE {table} SET private_payload=:p WHERE {' AND '.join(where)}"), params
-            )
-            return (result.rowcount or 0) == 1
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                conn = await session.connection()
+                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                row = (await session.execute(text(
+                    f"SELECT private_payload, private_version, owner FROM {table} WHERE id=:id"
+                ), {"id": task_id})).first()
+                if (
+                    row is None or row.private_version != PRIVATE_SCHEMA_VERSION
+                    or row.private_payload is None or row.owner not in owners
+                ):
+                    return False
+                payload = json.loads(row.private_payload)
+                if not isinstance(payload, dict) or any(payload.get(k) != v for k, v in guard.items()):
+                    return False
+                encoded = json.dumps({**payload, **updates}, allow_nan=False)
+                # Single guarded UPDATE: the json_extract predicates re-check the guard atomically,
+                # so a writer that changed a guarded field between the read above and here matches
+                # no row (rowcount 0) instead of being clobbered — an optimistic CAS, no lost update.
+                params: dict = {"p": encoded, "id": task_id, "ver": PRIVATE_SCHEMA_VERSION}
+                where = ["id=:id", "private_version=:ver", "private_payload IS NOT NULL"]
+                for i, (k, v) in enumerate(guard.items()):
+                    where.append(f"json_extract(private_payload,'$.{k}')=:g_{i}")
+                    params[f"g_{i}"] = v
+                result = await session.execute(
+                    text(f"UPDATE {table} SET private_payload=:p WHERE {' AND '.join(where)}"), params
+                )
+                return (result.rowcount or 0) == 1
 
     async def _check_write(self, session, conn, task, context, *, private=False):
         # Refuse stale writes to protected/retired rows; never turn a private shell public.
@@ -1029,45 +1071,46 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         except Exception:  # noqa: BLE001 — dropping previews must never lose a save
             log.exception("[a2a] tool-args history drop failed; saving with previews")
         await self._ensure_initialized()
-        async with self.async_session_maker.begin() as session:
-            protected_owner = await self._check_write(session, await session.connection(), task, context)
-            owner = protected_owner if protected_owner is not None else self.owner_resolver(context)
-            from a2a_impl.hitl_routing import private_input_ref
+        async with _sqlite_write_lock(self.engine):
+            async with self.async_session_maker.begin() as session:
+                protected_owner = await self._check_write(session, await session.connection(), task, context)
+                owner = protected_owner if protected_owner is not None else self.owner_resolver(context)
+                from a2a_impl.hitl_routing import private_input_ref
 
-            if any(private_input_ref(message) for message in task.history):
-                if not _human_operator(context):
-                    raise PermissionError("Private task access requires a human operator")
-                existing = await session.get(self.task_model, task.id)
-                owner = existing.owner if existing is not None else HUMAN_OPERATOR_OWNER
-            model = self._to_orm(task, owner)
-            if owner == HUMAN_OPERATOR_OWNER:
-                if not _human_operator(context):
-                    raise PermissionError("Private task access requires a human operator")
-                conn = await session.connection()
-                table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
-                raw = (await session.execute(
-                    text(f"SELECT private_payload FROM {table} WHERE id=:id"), {"id": task.id}
-                )).scalar_one_or_none()
-                payload = json.loads(raw) if raw else {}
-                payload["sdk_task"] = {
-                    name: getattr(model, "task_metadata" if name == "metadata" else name)
-                    for name in ("status", "artifacts", "history", "metadata")
-                }
-                model.status = {k: v for k, v in model.status.items() if k in ("state", "timestamp")}
-                model.artifacts = []
-                model.history = [
-                    m for m, message in zip(model.history or [], task.history) if private_input_ref(message)
-                ]
-                model.task_metadata = {}
-                await session.merge(model)
-                await session.flush()
-                await session.execute(text(
-                    f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
-                    "private_payload=:payload, public_visible=1 WHERE id=:id"
-                ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
-                    "payload": json.dumps(payload), "id": task.id})
-            else:
-                await session.merge(model)
+                if any(private_input_ref(message) for message in task.history):
+                    if not _human_operator(context):
+                        raise PermissionError("Private task access requires a human operator")
+                    existing = await session.get(self.task_model, task.id)
+                    owner = existing.owner if existing is not None else HUMAN_OPERATOR_OWNER
+                model = self._to_orm(task, owner)
+                if owner == HUMAN_OPERATOR_OWNER:
+                    if not _human_operator(context):
+                        raise PermissionError("Private task access requires a human operator")
+                    conn = await session.connection()
+                    table = conn.dialect.identifier_preparer.quote(self.task_model.__tablename__)
+                    raw = (await session.execute(
+                        text(f"SELECT private_payload FROM {table} WHERE id=:id"), {"id": task.id}
+                    )).scalar_one_or_none()
+                    payload = json.loads(raw) if raw else {}
+                    payload["sdk_task"] = {
+                        name: getattr(model, "task_metadata" if name == "metadata" else name)
+                        for name in ("status", "artifacts", "history", "metadata")
+                    }
+                    model.status = {k: v for k, v in model.status.items() if k in ("state", "timestamp")}
+                    model.artifacts = []
+                    model.history = [
+                        m for m, message in zip(model.history or [], task.history) if private_input_ref(message)
+                    ]
+                    model.task_metadata = {}
+                    await session.merge(model)
+                    await session.flush()
+                    await session.execute(text(
+                        f"UPDATE {table} SET private_version=:version, private_audience=:audience, "
+                        "private_payload=:payload, public_visible=1 WHERE id=:id"
+                    ), {"version": PRIVATE_SCHEMA_VERSION, "audience": PRIVATE_AUDIENCE,
+                        "payload": json.dumps(payload), "id": task.id})
+                else:
+                    await session.merge(model)
 
     # Owner scoping: the SDK filters every read by the caller's owner. An operator-tier
     # caller also reads federation-owned tasks, as it always could.
@@ -1091,12 +1134,14 @@ class ReasoningCoalescingTaskStore(DatabaseTaskStore):
         return page
 
     async def delete(self, task_id: str, context: ServerCallContext) -> None:
-        # Keep ordinary deletion semantics; only a human can remove the new partition.
-        await super().delete(task_id, context)
-        if _human_operator(context):
-            private_store = copy(self)
-            private_store.owner_resolver = lambda _: HUMAN_OPERATOR_OWNER
-            await DatabaseTaskStore.delete(private_store, task_id, context)
+        await self._ensure_initialized()
+        async with _sqlite_write_lock(self.engine):
+            # Keep ordinary deletion semantics; only a human can remove the new partition.
+            await super().delete(task_id, context)
+            if _human_operator(context):
+                private_store = copy(self)
+                private_store.owner_resolver = lambda _: HUMAN_OPERATOR_OWNER
+                await DatabaseTaskStore.delete(private_store, task_id, context)
 
     async def list_owner_scoped(self, params, context: ServerCallContext):
         """List only verified-human private tasks for the guarded resume fallback."""
@@ -1325,28 +1370,29 @@ async def sweep_expired_tasks(
     else:
         kept_chat = is_chat  # no chat was ever deleted on this instance
 
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_maker() as session:
-        # Preserve resumable HITL/auth pauses (their checkpoint outlives the TTL).
-        # A NULL/absent state is not a preserved pause, so still sweep it (the
-        # JSON-path is NULL for a stateless row, and ``NOT IN`` wouldn't match it).
-        state = TaskModel.status["state"].as_string()
-        stmt = (
-            delete(TaskModel)
-            .where(TaskModel.last_updated < cutoff)
-            .where(or_(state.is_(None), state.notin_(_PRESERVED_STATES)))
-            .where(not_(kept_chat))
-            .where(or_(
-                not_(listed_outside_thread(TaskModel.context_id)),
-                TaskModel.last_updated < conversation_cutoff,
-            ))
-        )
-        spared = sorted(_RESTART_SPARED_TASK_IDS)
-        if spared:
-            stmt = stmt.where(TaskModel.id.notin_(spared))
-        result = await session.execute(stmt)
-        await session.commit()
-        return result.rowcount or 0
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_maker() as session:
+            # Preserve resumable HITL/auth pauses (their checkpoint outlives the TTL).
+            # A NULL/absent state is not a preserved pause, so still sweep it (the
+            # JSON-path is NULL for a stateless row, and ``NOT IN`` wouldn't match it).
+            state = TaskModel.status["state"].as_string()
+            stmt = (
+                delete(TaskModel)
+                .where(TaskModel.last_updated < cutoff)
+                .where(or_(state.is_(None), state.notin_(_PRESERVED_STATES)))
+                .where(not_(kept_chat))
+                .where(or_(
+                    not_(listed_outside_thread(TaskModel.context_id)),
+                    TaskModel.last_updated < conversation_cutoff,
+                ))
+            )
+            spared = sorted(_RESTART_SPARED_TASK_IDS)
+            if spared:
+                stmt = stmt.where(TaskModel.id.notin_(spared))
+            result = await session.execute(stmt)
+            await session.commit()
+            return result.rowcount or 0
 
 
 async def sweep_orphaned_push_configs(task_engine: AsyncEngine, push_engine: AsyncEngine) -> int:
@@ -1365,21 +1411,22 @@ async def sweep_orphaned_push_configs(task_engine: AsyncEngine, push_engine: Asy
     async with tsm() as s:
         live = {r[0] for r in (await s.execute(select(TaskModel.id))).all()}
 
-    psm = async_sessionmaker(push_engine, expire_on_commit=False)
-    async with psm() as s:
-        try:
-            rows = (await s.execute(text("SELECT DISTINCT task_id FROM push_notification_configs"))).all()
-        except Exception:  # noqa: BLE001 — table absent/renamed (SDK change): no-op
-            return 0
-        orphans = [r[0] for r in rows if r[0] not in live]
-        if not orphans:
-            return 0
-        stmt = text("DELETE FROM push_notification_configs WHERE task_id IN :ids").bindparams(
-            bindparam("ids", expanding=True)
-        )
-        res = await s.execute(stmt, {"ids": orphans})
-        await s.commit()
-        return res.rowcount or len(orphans)
+    async with _sqlite_write_lock(push_engine):
+        psm = async_sessionmaker(push_engine, expire_on_commit=False)
+        async with psm() as s:
+            try:
+                rows = (await s.execute(text("SELECT DISTINCT task_id FROM push_notification_configs"))).all()
+            except Exception:  # noqa: BLE001 — table absent/renamed (SDK change): no-op
+                return 0
+            orphans = [r[0] for r in rows if r[0] not in live]
+            if not orphans:
+                return 0
+            stmt = text("DELETE FROM push_notification_configs WHERE task_id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            )
+            res = await s.execute(stmt, {"ids": orphans})
+            await s.commit()
+            return res.rowcount or len(orphans)
 
 
 # Non-terminal states a restart leaves dead: a queued (``submitted``) or
@@ -1510,23 +1557,24 @@ async def reconcile_interrupted_tasks(
     if spare:
         query = query.where(TaskModel.id.notin_(sorted(spare)))
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    reconciled = 0
-    async with session_maker() as session:
-        # Per row, not one bulk UPDATE: each failed turn also gains the restart notice as
-        # its LAST answer artifact (#5832), appended to whatever it already streamed. The
-        # transcript the console rebuilds reads artifacts, not the status message, so
-        # without it a restart-killed turn just ends on its tool cards. Same plain
-        # ``artifacts`` column ``finalize_interrupted_task`` writes.
-        for row in (await session.execute(query)).all():
-            artifacts = _with_restart_notice(row.id, row.artifacts)
-            result = await session.execute(
-                update(TaskModel)
-                .where(TaskModel.id == row.id)
-                .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-                .values(status=blob, artifacts=artifacts, last_updated=now)
-            )
-            reconciled += result.rowcount or 0
-        await session.commit()
+    async with _sqlite_write_lock(engine):
+        reconciled = 0
+        async with session_maker() as session:
+            # Per row, not one bulk UPDATE: each failed turn also gains the restart notice as
+            # its LAST answer artifact (#5832), appended to whatever it already streamed. The
+            # transcript the console rebuilds reads artifacts, not the status message, so
+            # without it a restart-killed turn just ends on its tool cards. Same plain
+            # ``artifacts`` column ``finalize_interrupted_task`` writes.
+            for row in (await session.execute(query)).all():
+                artifacts = _with_restart_notice(row.id, row.artifacts)
+                result = await session.execute(
+                    update(TaskModel)
+                    .where(TaskModel.id == row.id)
+                    .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
+                    .values(status=blob, artifacts=artifacts, last_updated=now)
+                )
+                reconciled += result.rowcount or 0
+            await session.commit()
     return reconciled
 
 
@@ -1598,47 +1646,48 @@ async def finalize_interrupted_task(
     session_maker = async_sessionmaker(engine, expire_on_commit=False)
     # Retry only persistence, never the checkpoint drive or its side effects.
     for _attempt in range(3):
-        async with session_maker() as session:
-            stmt = (
-                update(TaskModel)
-                .where(TaskModel.id == str(task_id))
-                .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-            )
-            values = {"status": blob, "last_updated": now}
-            if state == "completed":
-                row = (await session.execute(
-                    select(TaskModel.artifacts, TaskModel.last_updated)
+        async with _sqlite_write_lock(engine):
+            async with session_maker() as session:
+                stmt = (
+                    update(TaskModel)
                     .where(TaskModel.id == str(task_id))
                     .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
-                )).first()
-                if row is None:
-                    _RESTART_SPARED_TASK_IDS.discard(str(task_id))
-                    return False
-                artifacts = list(row.artifacts or [])
-                answer_id = f"{task_id}-answer"
-                # HITL continuations have separate answer artifacts. Replace only
-                # the latest leg, keeping earlier answers and unrelated artifacts.
-                index = next((
-                    i for i in range(len(artifacts) - 1, -1, -1)
-                    if artifacts[i].get("artifactId") == answer_id
-                    or artifacts[i].get("artifactId", "").startswith(f"{answer_id}-resumed-")
-                ), None)
-                if index is None:
-                    artifacts.append({"artifactId": answer_id, "parts": [{"text": text}]})
-                else:
-                    artifact = dict(artifacts[index])
-                    artifact["parts"] = [{"text": text}] + [
-                        part for part in artifact.get("parts", []) if "text" not in part
-                    ]
-                    artifacts[index] = artifact
-                values["artifacts"] = artifacts
-                # Don't overwrite output saved by another writer since the read.
-                stmt = stmt.where(TaskModel.last_updated.is_not_distinct_from(row.last_updated))
-            result = await session.execute(stmt.values(**values))
-            await session.commit()
-        if result.rowcount or state != "completed":
-            _RESTART_SPARED_TASK_IDS.discard(str(task_id))
-            return bool(result.rowcount)
+                )
+                values = {"status": blob, "last_updated": now}
+                if state == "completed":
+                    row = (await session.execute(
+                        select(TaskModel.artifacts, TaskModel.last_updated)
+                        .where(TaskModel.id == str(task_id))
+                        .where(TaskModel.status["state"].as_string().in_(_INTERRUPTED_STATES))
+                    )).first()
+                    if row is None:
+                        _RESTART_SPARED_TASK_IDS.discard(str(task_id))
+                        return False
+                    artifacts = list(row.artifacts or [])
+                    answer_id = f"{task_id}-answer"
+                    # HITL continuations have separate answer artifacts. Replace only
+                    # the latest leg, keeping earlier answers and unrelated artifacts.
+                    index = next((
+                        i for i in range(len(artifacts) - 1, -1, -1)
+                        if artifacts[i].get("artifactId") == answer_id
+                        or artifacts[i].get("artifactId", "").startswith(f"{answer_id}-resumed-")
+                    ), None)
+                    if index is None:
+                        artifacts.append({"artifactId": answer_id, "parts": [{"text": text}]})
+                    else:
+                        artifact = dict(artifacts[index])
+                        artifact["parts"] = [{"text": text}] + [
+                            part for part in artifact.get("parts", []) if "text" not in part
+                        ]
+                        artifacts[index] = artifact
+                    values["artifacts"] = artifacts
+                    # Don't overwrite output saved by another writer since the read.
+                    stmt = stmt.where(TaskModel.last_updated.is_not_distinct_from(row.last_updated))
+                result = await session.execute(stmt.values(**values))
+                await session.commit()
+            if result.rowcount or state != "completed":
+                _RESTART_SPARED_TASK_IDS.discard(str(task_id))
+                return bool(result.rowcount)
     # Keep the reaper exemption until recovery makes an explicit disposition.
     return False
 
@@ -1672,41 +1721,42 @@ async def reopen_restart_failed_task(
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with session_maker() as session:
-        result = await session.execute(
-            update(TaskModel)
-            .where(TaskModel.id == str(task_id))
-            .where(TaskModel.status["state"].as_string() == "TASK_STATE_FAILED")
-            .where(TaskModel.status["message"]["parts"][0]["text"].as_string() == RESTART_INTERRUPTED_TEXT)
-            .values(status=blob, last_updated=now)
-        )
-        await session.commit()
-        reopened = bool(result.rowcount)
-        if not reopened and context_id:
-            gone = (
-                await session.execute(select(TaskModel.id).where(TaskModel.id == str(task_id)))
-            ).first() is None
-            if gone:
-                try:
-                    # Shaped like every row the executor saves for a scheduler fire:
-                    # operator-tier owner (a NULL owner is invisible to the
-                    # reconciler's GetTask, which filters on the caller's partition)
-                    # and protocol_version 1.0 (the SDK's proto-vs-legacy
-                    # deserialization discriminator — NULL reads as a 0.3 row).
-                    await session.execute(
-                        insert(TaskModel).values(
-                            id=str(task_id), context_id=str(context_id), kind="task",
-                            owner=OPERATOR_OWNER, status=blob, last_updated=now,
-                            protocol_version="1.0",
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_maker() as session:
+            result = await session.execute(
+                update(TaskModel)
+                .where(TaskModel.id == str(task_id))
+                .where(TaskModel.status["state"].as_string() == "TASK_STATE_FAILED")
+                .where(TaskModel.status["message"]["parts"][0]["text"].as_string() == RESTART_INTERRUPTED_TEXT)
+                .values(status=blob, last_updated=now)
+            )
+            await session.commit()
+            reopened = bool(result.rowcount)
+            if not reopened and context_id:
+                gone = (
+                    await session.execute(select(TaskModel.id).where(TaskModel.id == str(task_id)))
+                ).first() is None
+                if gone:
+                    try:
+                        # Shaped like every row the executor saves for a scheduler fire:
+                        # operator-tier owner (a NULL owner is invisible to the
+                        # reconciler's GetTask, which filters on the caller's partition)
+                        # and protocol_version 1.0 (the SDK's proto-vs-legacy
+                        # deserialization discriminator — NULL reads as a 0.3 row).
+                        await session.execute(
+                            insert(TaskModel).values(
+                                id=str(task_id), context_id=str(context_id), kind="task",
+                                owner=OPERATOR_OWNER, status=blob, last_updated=now,
+                                protocol_version="1.0",
+                            )
                         )
-                    )
-                    await session.commit()
-                    reopened = True
-                except IntegrityError:
-                    # Re-created between the check and the insert: whatever wrote it
-                    # owns its state now — never clobber it.
-                    await session.rollback()
+                        await session.commit()
+                        reopened = True
+                    except IntegrityError:
+                        # Re-created between the check and the insert: whatever wrote it
+                        # owns its state now — never clobber it.
+                        await session.rollback()
     if reopened:
         _RESTART_SPARED_TASK_IDS.add(str(task_id))
     return reopened
@@ -1851,78 +1901,79 @@ async def reap_orphaned_working_tasks(
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     state = TaskModel.status["state"].as_string()
-    session_maker = async_sessionmaker(engine, expire_on_commit=False)
-    reaped = 0
-    spared = frozenset(_RESTART_SPARED_TASK_IDS)
-    async with session_maker() as session:
-        rows = (
-            await session.execute(
-                select(
-                    TaskModel.id,
-                    TaskModel.history,
-                    TaskModel.artifacts,
-                    TaskModel.last_updated,
-                    TaskModel.status,
-                ).where(state == "TASK_STATE_WORKING")
-            )
-        ).all()
-        for task_id, history, artifacts, last_updated, status_json in rows:
-            if task_id in spared:
-                continue  # under D7 recovery — see the docstring; released on finalize
-            # A NULL `last_updated` used to be skipped outright, which made this reaper
-            # unable to do its own job on exactly the rows most likely to need it: a task
-            # whose producer died is not more likely to have written that column. It was
-            # left "for restart reconciliation", and a restart is the one event this
-            # reaper exists to not depend on — so without a restart the row stayed
-            # WORKING forever and the console spinner never settled.
-            #
-            # The A2A TaskStatus carries its own `timestamp`, written by the SDK whenever
-            # the status is set, so it is a real age for the row even when the column is
-            # NULL. Only when BOTH are missing is there genuinely nothing to age against,
-            # and inventing an age there would risk failing a task created milliseconds
-            # ago — so that (now much narrower) case still declines.
-            lu = _row_age_anchor(last_updated, status_json)
-            if lu is None:
-                continue
-            age_s = (now - lu).total_seconds()
-            if _produced_output(history, artifacts):
-                # Productive: the stall guard owns the live stream; only reap a producer
-                # that vanished and left the task idle past the (longer) idle threshold.
-                if not idle_after_s or age_s < idle_after_s:
-                    continue
-                reason = (
-                    "Task failed: its producer went silent and could not be recovered "
-                    f"(no update for {int(age_s)}s, past the {idle_after_s}s idle threshold)."
+    async with _sqlite_write_lock(engine):
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        reaped = 0
+        spared = frozenset(_RESTART_SPARED_TASK_IDS)
+        async with session_maker() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        TaskModel.id,
+                        TaskModel.history,
+                        TaskModel.artifacts,
+                        TaskModel.last_updated,
+                        TaskModel.status,
+                    ).where(state == "TASK_STATE_WORKING")
                 )
-            else:
-                # Orphan-at-birth: WORKING but never persisted a frame or artifact of its own.
-                if not birth_grace_s or age_s < birth_grace_s:
+            ).all()
+            for task_id, history, artifacts, last_updated, status_json in rows:
+                if task_id in spared:
+                    continue  # under D7 recovery — see the docstring; released on finalize
+                # A NULL `last_updated` used to be skipped outright, which made this reaper
+                # unable to do its own job on exactly the rows most likely to need it: a task
+                # whose producer died is not more likely to have written that column. It was
+                # left "for restart reconciliation", and a restart is the one event this
+                # reaper exists to not depend on — so without a restart the row stayed
+                # WORKING forever and the console spinner never settled.
+                #
+                # The A2A TaskStatus carries its own `timestamp`, written by the SDK whenever
+                # the status is set, so it is a real age for the row even when the column is
+                # NULL. Only when BOTH are missing is there genuinely nothing to age against,
+                # and inventing an age there would risk failing a task created milliseconds
+                # ago — so that (now much narrower) case still declines.
+                lu = _row_age_anchor(last_updated, status_json)
+                if lu is None:
                     continue
-                reason = (
-                    "Task failed: it never produced any output "
-                    f"(no frames or artifacts after {int(age_s)}s, past the {birth_grace_s}s "
-                    "startup grace) — its producer did not survive."
+                age_s = (now - lu).total_seconds()
+                if _produced_output(history, artifacts):
+                    # Productive: the stall guard owns the live stream; only reap a producer
+                    # that vanished and left the task idle past the (longer) idle threshold.
+                    if not idle_after_s or age_s < idle_after_s:
+                        continue
+                    reason = (
+                        "Task failed: its producer went silent and could not be recovered "
+                        f"(no update for {int(age_s)}s, past the {idle_after_s}s idle threshold)."
+                    )
+                else:
+                    # Orphan-at-birth: WORKING but never persisted a frame or artifact of its own.
+                    if not birth_grace_s or age_s < birth_grace_s:
+                        continue
+                    reason = (
+                        "Task failed: it never produced any output "
+                        f"(no frames or artifacts after {int(age_s)}s, past the {birth_grace_s}s "
+                        "startup grace) — its producer did not survive."
+                    )
+                # Compare-and-swap against the value we scanned, NOT just "still WORKING":
+                # a task that became productive between the scan and here (its producer
+                # revived and streamed a frame) is still WORKING but has moved on. The SDK
+                # rewrites ``last_updated`` from ``status.timestamp`` on every ``save`` — so
+                # appended history/artifacts and any status transition all bump it. Predicating
+                # on the exact scanned ``last_updated`` (plus WORKING) fails the UPDATE to zero
+                # rows if ANYTHING changed under us, so a re-productive turn is never clobbered
+                # to FAILED. ``last_updated`` is the raw scanned value (not the tz-normalized
+                # ``lu``) so it round-trips to the same stored representation. None rows are
+                # skipped above, so this never compares against NULL.
+                res = await session.execute(
+                    update(TaskModel)
+                    .where(TaskModel.id == task_id)
+                    .where(state == "TASK_STATE_WORKING")
+                    .where(TaskModel.last_updated == last_updated)
+                    .values(status=_failed_status_blob(now, reason), last_updated=now)
                 )
-            # Compare-and-swap against the value we scanned, NOT just "still WORKING":
-            # a task that became productive between the scan and here (its producer
-            # revived and streamed a frame) is still WORKING but has moved on. The SDK
-            # rewrites ``last_updated`` from ``status.timestamp`` on every ``save`` — so
-            # appended history/artifacts and any status transition all bump it. Predicating
-            # on the exact scanned ``last_updated`` (plus WORKING) fails the UPDATE to zero
-            # rows if ANYTHING changed under us, so a re-productive turn is never clobbered
-            # to FAILED. ``last_updated`` is the raw scanned value (not the tz-normalized
-            # ``lu``) so it round-trips to the same stored representation. None rows are
-            # skipped above, so this never compares against NULL.
-            res = await session.execute(
-                update(TaskModel)
-                .where(TaskModel.id == task_id)
-                .where(state == "TASK_STATE_WORKING")
-                .where(TaskModel.last_updated == last_updated)
-                .values(status=_failed_status_blob(now, reason), last_updated=now)
-            )
-            reaped += res.rowcount or 0
-        if reaped:
-            await session.commit()
+                reaped += res.rowcount or 0
+            if reaped:
+                await session.commit()
     return reaped
 
 
@@ -1941,20 +1992,21 @@ async def drop_legacy_task_table(engine: AsyncEngine) -> bool:
     ``create_all`` rebuilds the correct schema. No-op when the table is absent
     (fresh db) or already on the SDK schema. Returns True when a drop occurred.
     """
-    async with engine.begin() as conn:
-        cols = [r[1] for r in (await conn.execute(text("PRAGMA table_info('tasks')"))).fetchall()]
-        if not cols or "id" in cols:
-            return False  # no table yet, or already the SDK schema — nothing to do
-        n = (await conn.execute(text("SELECT count(*) FROM tasks"))).scalar()
-        await conn.execute(text("DROP TABLE tasks"))
-        log.warning(
-            "[a2a] dropped legacy pre-SDK 'tasks' table (%s row(s), columns=%s) so the SDK "
-            "DatabaseTaskStore can recreate its schema — fixes 'no such column: tasks.id' on "
-            "instances upgraded across the #443 store migration",
-            n,
-            cols,
-        )
-        return True
+    async with _sqlite_write_lock(engine):
+        async with engine.begin() as conn:
+            cols = [r[1] for r in (await conn.execute(text("PRAGMA table_info('tasks')"))).fetchall()]
+            if not cols or "id" in cols:
+                return False  # no table yet, or already the SDK schema — nothing to do
+            n = (await conn.execute(text("SELECT count(*) FROM tasks"))).scalar()
+            await conn.execute(text("DROP TABLE tasks"))
+            log.warning(
+                "[a2a] dropped legacy pre-SDK 'tasks' table (%s row(s), columns=%s) so the SDK "
+                "DatabaseTaskStore can recreate its schema — fixes 'no such column: tasks.id' on "
+                "instances upgraded across the #443 store migration",
+                n,
+                cols,
+            )
+            return True
 
 
 async def initialize_a2a_stores(
