@@ -767,6 +767,12 @@ def _build_middleware(
 
     middleware.append(CodexReasoningReplayRecoveryMiddleware())
 
+    # A call cut off at the output limit is refused, never run on half its arguments.
+    # Ahead of plugin middleware, so a plugin never sees the partial arguments either.
+    from graph.middleware.cut_tool_call import CutToolCallMiddleware
+
+    middleware.append(CutToolCallMiddleware())
+
     # Plugin-contributed middleware (ADR 0032) — appended after the core chain but
     # before MessageCapture, so their before/after-model + tool hooks run and the
     # turn is still captured. Each is already an instance (factories resolved in
@@ -786,10 +792,6 @@ def _build_middleware(
 
     middleware.extend(provider_shape_middleware(config))
     middleware.append(MessageCaptureMiddleware())
-    # A call cut off at the output limit is refused, never run on half its arguments.
-    from graph.middleware.cut_tool_call import CutToolCallMiddleware
-
-    middleware.append(CutToolCallMiddleware())
     # Innermost tool hook: policy short-circuits must never become receipts.
     if config.audit_middleware:
         middleware.append(NativeToolReceiptMiddleware())
