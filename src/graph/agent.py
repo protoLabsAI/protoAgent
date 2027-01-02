@@ -786,6 +786,10 @@ def _build_middleware(
 
     middleware.extend(provider_shape_middleware(config))
     middleware.append(MessageCaptureMiddleware())
+    # A call cut off at the output limit is refused, never run on half its arguments.
+    from graph.middleware.cut_tool_call import CutToolCallMiddleware
+
+    middleware.append(CutToolCallMiddleware())
     # Innermost tool hook: policy short-circuits must never become receipts.
     if config.audit_middleware:
         middleware.append(NativeToolReceiptMiddleware())
@@ -1653,6 +1657,9 @@ async def _run_subagent_inner(
     # anthropic-oauth refuses a prompt with no identity line, and the Codex
     # backend rejects the system-role item this stack emits.
     sub_middleware.extend(provider_shape_middleware(config))
+    from graph.middleware.cut_tool_call import CutToolCallMiddleware
+
+    sub_middleware.append(CutToolCallMiddleware())  # as on the lead stack
     # Keep receipt capture inside subagent fences and result transformations.
     sub_middleware.append(NativeToolReceiptMiddleware())
 
